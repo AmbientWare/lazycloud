@@ -45,9 +45,7 @@ func TestContainerPrincipalNeedsTheAssignedHostAndARunningTask(t *testing.T) {
 	if _, err := e.ContainerPrincipal(ctx, f.host, container, &task); !errors.Is(err, ErrTaskNotRunningHere) {
 		t.Fatalf("a finished task = %v", err)
 	}
-	if _, err := pool.Exec(ctx, "update containers set state = 'stopped', stopped_at = now()"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now()")
 	if _, err := e.ContainerPrincipal(ctx, f.host, container, nil); !errors.Is(err, ErrNotAssigned) {
 		t.Fatalf("a stopped container = %v", err)
 	}
@@ -98,20 +96,7 @@ func TestSpawnedTasksRecordTheirLineage(t *testing.T) {
 
 func callbackEvents(t *testing.T, pool *pgxpool.Pool, task TaskID) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "select event || ':' || attempt from task_callbacks where task_id = $1 order by id", uuid.UUID(task))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var events []string
-	for rows.Next() {
-		var event string
-		if err := rows.Scan(&event); err != nil {
-			t.Fatal(err)
-		}
-		events = append(events, event)
-	}
-	return events
+	return dbtest.One[[]string](t, pool, "select array_agg(event || ':' || attempt order by id) from task_callbacks where task_id = $1", uuid.UUID(task))
 }
 
 func TestTransitionsRecordTheReleaseCallbacks(t *testing.T) {
@@ -126,9 +111,8 @@ func TestTransitionsRecordTheReleaseCallbacks(t *testing.T) {
 	if got := callbackEvents(t, pool, f.task); len(got) != 1 || got[0] != "retry:1" {
 		t.Fatalf("after a retried failure: %v", got)
 	}
-	var stored []byte
-	if err := pool.QueryRow(ctx, "select failure from task_callbacks where task_id = $1", uuid.UUID(f.task)).Scan(&stored); err != nil || len(stored) == 0 {
-		t.Fatalf("retry failure = %s, %v", stored, err)
+	if stored := dbtest.One[[]byte](t, pool, "select failure from task_callbacks where task_id = $1", uuid.UUID(f.task)); len(stored) == 0 {
+		t.Fatalf("retry failure = %s", stored)
 	}
 
 	if _, err := e.CancelTask(ctx, f.workspace, f.task); err != nil {

@@ -1,6 +1,6 @@
 -- name: StartingContainersOnHost :many
 select c.id, c.workspace_id, w.name as workspace_name, c.slots, c.cpu_millis, c.memory_bytes,
-       r.spec, release_mounters(r.spec) as mounters, r.source_sha256, c.purpose, c.command, c.block_network, c.allow_list,
+       r.spec, release_mounters(r.spec) as mounters, r.source_sha256, p.changes_sha256, c.purpose, c.command, c.block_network, c.allow_list,
        r.workload_id, wl.kind as workload_kind, c.traceparent, c.assigned_at,
        (d.id is not null)::bool as database, coalesce(d.engine, '')::text as database_engine,
        coalesce(d.major_version, 0)::integer as database_major_version, coalesce(root.engine_uid, 0)::integer as database_engine_uid,
@@ -11,10 +11,20 @@ join hosts h on h.id = c.host_id
 join releases r on r.id = c.release_id
 join workloads wl on wl.id = r.workload_id
 join workspaces w on w.id = c.workspace_id
+left join previews p on p.release_id = r.id
 left join databases d on d.workload_id = r.workload_id
 left join databases root on root.id = coalesce(d.replica_of, d.id)
 left join block_volumes v on v.id = d.block_volume_id
 where c.host_id = @host_id and c.state = 'starting'
+order by c.id;
+
+-- name: ContainersToChangeOnHost :many
+select c.id, c.workspace_id, r.source_sha256, p.changes_sha256::bytea as changes_sha256, r.spec
+from containers c
+join previews p on p.release_id = c.release_id
+join releases r on r.id = c.release_id
+where c.host_id = @host_id and c.state = 'ready' and c.purpose = 'serve'
+  and p.changes_sha256 is not null and p.changes_sha256 is distinct from c.changes_sha256
 order by c.id;
 
 -- name: IdleDrainingContainersOnHost :many

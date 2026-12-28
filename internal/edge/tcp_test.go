@@ -11,7 +11,6 @@ import (
 	"io"
 	"maps"
 	"math/big"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -58,7 +57,7 @@ update workloads w set active_release_id = c.release_id from containers c where 
 	return container
 }
 
-func tcpCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
+func servingTCP(t *testing.T, e *Edge) (address string, roots *x509.CertPool) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -78,28 +77,30 @@ func tcpCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots := x509.NewCertPool()
+	roots = x509.NewCertPool()
 	roots.AddCert(leaf)
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, roots
-}
-
-func TestATCPPodIsReachedOverTLSHoweverAPostgresClientAsksForIt(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval, TCPURL: "tls://" + tcpTestHost + ":1995"})
-	host := dbtest.NewHost(t, pool, 4000, 1<<32)
-	container := tcpPodContainer(t, pool, host)
-	dbtest.OwnWorkspaces(t, pool)
-	hostStreams := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
-	certificate, roots := tcpCertificate(t)
 	listener := testkit.Listen(t)
 	served := make(chan error, 1)
-	go func() { served <- e.ServeTCP(t.Context(), listener, TCPConfig{Certificate: certificate}) }()
+	go func() {
+		served <- e.ServeTCP(t.Context(), listener, TCPConfig{Certificate: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}})
+	}()
 	t.Cleanup(func() {
 		if err := <-served; err != nil {
 			t.Errorf("serving TCP ended with %v", err)
 		}
 	})
+	return listener.Addr().String(), roots
+}
+
+func TestATCPPodIsReachedOverTLSHoweverAPostgresClientAsksForIt(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdgeConfig(t, pool, Config{TCPURL: "tls://" + tcpTestHost + ":1995"})
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	container := tcpPodContainer(t, pool, host)
+	dbtest.OwnWorkspaces(t, pool)
+	hostStreams := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(host), true })
+	address, roots := servingTCP(t, e)
 
 	type exchange struct{ send, answer string }
 	for _, tc := range []struct {
@@ -121,14 +122,8 @@ func TestATCPPodIsReachedOverTLSHoweverAPostgresClientAsksForIt(t *testing.T) {
 				forwarded <- hostStreams.Forward(&echoingStream{ctx: t.Context(), up: make(chan *hostproto.ForwardUp, 16)})
 			}()
 			testkit.Eventually(t, "the pod's host parks a stream", func() bool { return e.hosts.connected(host) })
-			raw, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
+			raw := dial(t, address)
 			defer func() { _ = raw.Close() }()
-			if err := raw.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
-				t.Fatal(err)
-			}
 			for _, step := range tc.before {
 				if _, err := raw.Write([]byte(step.send)); err != nil {
 					t.Fatal(err)
@@ -211,15 +206,14 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	t.Parallel()
 	pool := dbtest.New(t)
 	ctx := t.Context()
-	e := newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval, TCPURL: "tls://" + tcpTestHost + ":1995"})
+	e := newTestEdgeConfig(t, pool, Config{TCPURL: "tls://" + tcpTestHost + ":1995"})
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	acme, other := dbtest.NewWorkspace(t, pool, "acme"), dbtest.NewWorkspace(t, pool, "other")
 	orders, primary := databaseNode(t, pool, acme, "orders", nil, host)
 	replica, standby := databaseNode(t, pool, acme, "orders_r1", &orders.ID, host)
 	theirsRows, theirs := databaseNode(t, pool, other, "orders", nil, host)
 	dbtest.OwnWorkspaces(t, pool)
-	recording := make(chan struct{})
-	go func() { e.writeRequests(ctx); close(recording) }()
+	writingRequests(t, e)
 	in := func(do func(tx pgx.Tx) error) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, pool, do); err != nil {
@@ -238,29 +232,14 @@ func TestADatabaseAnswersOnTheTCPEdgeOnlyUnderAPublishedAliasWhichItFollows(t *t
 	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
 		return &namingStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 16)}
 	})
-	certificate, roots := tcpCertificate(t)
-	listener := testkit.Listen(t)
-	served := make(chan error, 1)
-	go func() { served <- e.ServeTCP(ctx, listener, TCPConfig{Certificate: certificate}) }()
-	t.Cleanup(func() {
-		<-recording
-		if err := <-served; err != nil {
-			t.Errorf("serving TCP ended with %v", err)
-		}
-	})
+	address, roots := servingTCP(t, e)
 	reached := func(id uuid.UUID, port int) string {
 		t.Helper()
 		testkit.Eventually(t, "the databases' host parks a stream", func() bool { return e.hosts.connected(host) })
-		raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
+		raw := dial(t, address)
 		defer func() { _ = raw.Close() }()
-		if err := raw.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
-			t.Fatal(err)
-		}
 		conn := tls.Client(raw, &tls.Config{RootCAs: roots, ServerName: e.tcp.Host(id, port), MinVersion: tls.VersionTLS12})
-		if err := conn.HandshakeContext(ctx); err != nil {
+		if err := conn.HandshakeContext(t.Context()); err != nil {
 			t.Fatalf("the TLS handshake failed: %v", err)
 		}
 		container := make([]byte, len(uuid.Nil.String()))
@@ -350,7 +329,7 @@ func TestAValkeyClientReachesItsPublicDatabaseWhetherOrNotItSendsTheServerName(t
 	t.Parallel()
 	pool := dbtest.New(t)
 	ctx := t.Context()
-	e := newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval, TCPURL: "tls://" + tcpTestHost + ":1995"})
+	e := newTestEdgeConfig(t, pool, Config{TCPURL: "tls://" + tcpTestHost + ":1995"})
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
 	acme := dbtest.NewWorkspace(t, pool, "acme")
 	rows := dbtest.NewDatabase(t, pool, dbtest.Database{Workspace: acme, Name: "cache", Engine: apitypes.Valkey, Spec: apitypes.WorkloadSpec{
@@ -372,15 +351,7 @@ func TestAValkeyClientReachesItsPublicDatabaseWhetherOrNotItSendsTheServerName(t
 	parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
 		return &echoingStream{ctx: ctx, up: make(chan *hostproto.ForwardUp, 16)}
 	})
-	certificate, _ := tcpCertificate(t)
-	listener := testkit.Listen(t)
-	served := make(chan error, 1)
-	go func() { served <- e.ServeTCP(ctx, listener, TCPConfig{Certificate: certificate}) }()
-	t.Cleanup(func() {
-		if err := <-served; err != nil {
-			t.Errorf("serving TCP ended with %v", err)
-		}
-	})
+	address, _ := servingTCP(t, e)
 
 	user := e.tcp.ValkeyUser(public, podFixturePort, "default")
 	for _, tc := range []struct {
@@ -394,14 +365,8 @@ func TestAValkeyClientReachesItsPublicDatabaseWhetherOrNotItSendsTheServerName(t
 		{"another target's label without a server name", "", resp("AUTH", e.tcp.ValkeyUser(rows.Workload, podFixturePort, "default"), "pw"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
+			raw := dial(t, address)
 			defer func() { _ = raw.Close() }()
-			if err := raw.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
-				t.Fatal(err)
-			}
 			// redis-cli sends no server name and checks no host name.
 			conn := tls.Client(raw, &tls.Config{ServerName: tc.serverName, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
 			if _, err := conn.Write([]byte(tc.send)); err != nil {

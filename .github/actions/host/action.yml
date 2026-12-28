@@ -1,0 +1,31 @@
+name: Host
+description: >-
+  Sets the runner up as a host: the snapshotter, gVisor, the disk engine's
+  tools, and the marker that lets the host suites reset it. It restarts
+  Docker, so nothing may run there yet. Needs Go and an id-token.
+inputs:
+  registry-role:
+    description: The AWS role that pulls test images from the public registry.
+    required: true
+runs:
+  using: composite
+  steps:
+    # The public registry refuses anonymous pulls from a runner's shared
+    # address; the token is asked for in us-east-1 wherever the images are.
+    - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      with:
+        role-to-assume: ${{ inputs.registry-role }}
+        aws-region: us-east-1
+    - name: Sign in to the public registry
+      shell: bash
+      run: |
+        set -o pipefail
+        aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws
+    - shell: bash
+      run: |
+        deploy/local/install-snapshotter.sh
+        deploy/local/install-gvisor.sh
+        deploy/local/install-disk-tools.sh
+        sudo touch /etc/lazycloud-host-test
+        # The object store's name; the runner's resolver has failed to answer it.
+        echo "127.0.0.1 s3.localhost" | sudo tee -a /etc/hosts >/dev/null

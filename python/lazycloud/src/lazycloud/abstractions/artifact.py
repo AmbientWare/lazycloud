@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import mimetypes
+import io
 import shutil
 import tempfile
 import zipfile
@@ -22,17 +22,21 @@ from lazycloud.clients.storage import (
     StorageTransferError,
     upload_file_parts,
 )
+from lazycloud.contracts.api import Artifact as ArtifactInfo
 from lazycloud.contracts.api import (
     CompleteArtifactRequest,
     CreateArtifactRequest,
     ErrorCode,
     PresignArtifactRequest,
 )
-from lazycloud.control import ControlClientConfigMixin, storage_client
+from lazycloud.control import (
+    ControlClientConfigMixin,
+    resolve_control_client_config,
+    storage_client,
+)
 
 DEFAULT_ARTIFACT_CHUNK_SIZE_BYTES = 1024 * 1024
 _REMOTE_STAT_MODE = "0644"
-_UNKNOWN_CONTENT_TYPE = "application/octet-stream"
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,66 @@ class PILImage(Protocol):
     def save(self, fp: str | Path, format: str | None = None, **params: object) -> None: ...
 
 
+class StoredArtifact:
+    """An artifact the platform keeps, by its ID."""
+
+    def __init__(self, artifact_id: str, client: StorageClient) -> None:
+        self.id = artifact_id
+        self._client = client
+
+    def info(self) -> ArtifactInfo:
+        try:
+            return self._client.get_artifact(self._uuid())
+        except ApiError as exc:
+            raise self._refused(exc, ArtifactReadError, "read") from exc
+        except ApiConnectionError as exc:
+            raise ArtifactReadError(str(exc)) from exc
+
+    def exists(self) -> bool:
+        try:
+            self.info()
+        except ArtifactNotFoundError:
+            return False
+        return True
+
+    def public_url(self, expires: int = 3600) -> str:
+        """A URL anyone can download the artifact from for `expires` seconds.
+
+        The platform caps the lifetime at the artifact's remaining retention.
+        """
+        request = PresignArtifactRequest(expires_seconds=expires)
+        try:
+            return self._client.presign_artifact(self._uuid(), request).url
+        except ApiError as exc:
+            raise self._refused(exc, ArtifactReadError, "presign") from exc
+        except ApiConnectionError as exc:
+            raise ArtifactReadError(str(exc)) from exc
+
+    def delete(self) -> None:
+        try:
+            deleted = self._client.delete_artifacts([self._uuid()])
+        except ApiError as exc:
+            raise self._refused(exc, ArtifactDeleteError, "delete") from exc
+        except ApiConnectionError as exc:
+            raise ArtifactDeleteError(str(exc)) from exc
+        if not deleted:
+            raise self._missing()
+
+    def _uuid(self) -> UUID:
+        try:
+            return UUID(self.id)
+        except ValueError as exc:
+            raise self._missing() from exc
+
+    def _missing(self) -> ArtifactNotFoundError:
+        return ArtifactNotFoundError(f"artifact not found: {self.id}")
+
+    def _refused(self, exc: ApiError, error: type[RuntimeError], action: str) -> RuntimeError:
+        if exc.code is ErrorCode.not_found:
+            return self._missing()
+        return error(exc.message or f"failed to {action} artifact")
+
+
 class Artifact(ControlClientConfigMixin):
     _tmp_dir = Path("/tmp/artifacts")
 
@@ -76,21 +140,22 @@ class Artifact(ControlClientConfigMixin):
         self,
         *,
         path: str | Path,
+        name: str | None = None,
         content_type: str | None = None,
         task_id: str | None = None,
         workspace: str | None = None,
     ) -> None:
+        """`name` is the file name it is saved as; the path's own when None."""
         self.prepare_tmp_dir()
         self.path = Path(path)
         if not self.path.exists():
             raise FileNotFoundError(self.path)
         self.value = str(self.path)
+        self.name = name
         self.content_type = content_type
         self._client: StorageClient | None = None
         self.task_id = task_id if task_id is not None else current_task_id()
         self.workspace = workspace
-        self.endpoint: str | None = None
-        self.token: str | None = None
         self.timeout_seconds = 10.0
         self.id: str | None = None
         self.filename = ""
@@ -104,13 +169,29 @@ class Artifact(ControlClientConfigMixin):
         cls,
         path: str | Path,
         *,
+        name: str | None = None,
         content_type: str | None = None,
         task_id: str | None = None,
     ) -> Artifact:
-        return cls(
-            path=path,
-            content_type=content_type,
-            task_id=task_id,
+        return cls(path=path, name=name, content_type=content_type, task_id=task_id)
+
+    @classmethod
+    def from_id(cls, artifact_id: str, *, workspace: str | None = None) -> StoredArtifact:
+        """An artifact saved earlier, by the ID its save returned."""
+        config = resolve_control_client_config(workspace=workspace)
+        return StoredArtifact(artifact_id, storage_client(config))
+
+    @classmethod
+    def from_bytes(
+        cls,
+        content: bytes,
+        *,
+        name: str,
+        content_type: str | None = None,
+        task_id: str | None = None,
+    ) -> Artifact:
+        return cls.from_file(
+            io.BytesIO(content), name=name, content_type=content_type, task_id=task_id
         )
 
     @classmethod
@@ -118,12 +199,15 @@ class Artifact(ControlClientConfigMixin):
         cls,
         file_handle: BinaryIO,
         *,
-        suffix: str = "",
+        name: str,
+        content_type: str | None = None,
+        task_id: str | None = None,
     ) -> Artifact:
-        target = Path(tempfile.mkdtemp(prefix=f"{NAME}-artifact-")) / f"artifact{suffix}"
+        """What is left to read of an open file, saved as `name`."""
+        target = Path(tempfile.mkdtemp(prefix=f"{NAME}-artifact-")) / Path(name).name
         with target.open("wb") as artifact:
             shutil.copyfileobj(file_handle, artifact)
-        return cls.file(target)
+        return cls.file(target, name=name, content_type=content_type, task_id=task_id)
 
     @classmethod
     def from_pil_image(
@@ -161,37 +245,15 @@ class Artifact(ControlClientConfigMixin):
         """The saved artifact's size and times once saved remotely, else the local file's."""
         if not self.id:
             return self._local_stat()
-        try:
-            stored = self._artifact_client().get_artifact(self._remote_id())
-        except ApiError as exc:
-            if exc.code is ErrorCode.not_found:
-                raise ArtifactNotFoundError(exc.message or "artifact not found") from exc
-            raise ArtifactReadError(exc.message or "failed to read artifact") from exc
-        except ApiConnectionError as exc:
-            raise ArtifactReadError(str(exc)) from exc
+        stored = self._stored().info()
         stamp = stored.stored_at or stored.created_at
         return Stat(mode=_REMOTE_STAT_MODE, size=stored.size_bytes, atime=stamp, mtime=stamp)
 
     def delete(self) -> None:
-        if not self.id:
-            raise ArtifactNotSavedError("artifact has not been saved remotely")
-        try:
-            deleted = self._artifact_client().delete_artifacts([self._remote_id()])
-        except ApiError as exc:
-            raise ArtifactDeleteError(exc.message or "failed to delete artifact") from exc
-        except ApiConnectionError as exc:
-            raise ArtifactDeleteError(str(exc)) from exc
-        if not deleted:
-            raise ArtifactNotFoundError("artifact not found")
+        self._stored().delete()
 
     def exists(self) -> bool:
-        if not self.id:
-            return self.path.exists()
-        try:
-            self.stat()
-        except (ArtifactNotSavedError, ArtifactNotFoundError):
-            return False
-        return True
+        return self._stored().exists() if self.id else self.path.exists()
 
     def package(self, *, target_dir: str | Path | None = None) -> Path:
         if not self.path.exists():
@@ -233,22 +295,9 @@ class Artifact(ControlClientConfigMixin):
 
         The platform caps the lifetime at the artifact's remaining retention.
         """
-        if not self.id:
-            if base_url is not None:
-                return self._local_public_url(base_url=base_url)
-            raise ArtifactNotSavedError("artifact has not been saved remotely")
-        request = (
-            PresignArtifactRequest(expires_seconds=expires)
-            if expires > 0
-            else PresignArtifactRequest()
-        )
-        try:
-            response = self._artifact_client().presign_artifact(self._remote_id(), request)
-        except ApiError as exc:
-            if exc.code is ErrorCode.not_found:
-                raise ArtifactNotFoundError(exc.message or "artifact not found") from exc
-            raise ArtifactReadError(exc.message or "failed to presign artifact") from exc
-        return response.url
+        if not self.id and base_url is not None:
+            return self._local_public_url(base_url=base_url)
+        return self._stored().public_url(expires)
 
     def zip_dir(
         self,
@@ -300,15 +349,12 @@ class Artifact(ControlClientConfigMixin):
             raise ArtifactTaskIdError(f"task_id {task_id!r} is not a task id") from exc
         packaged = self.package(target_dir=target_dir)
         stat = self._packaged_stat(packaged)
+        name = self.name or packaged.name
+        request = CreateArtifactRequest(task_id=task, filename=name, size_bytes=stat.size)
+        if self.content_type:
+            request.content_type = self.content_type
         try:
-            created = client.create_artifact(
-                CreateArtifactRequest(
-                    task_id=task,
-                    filename=packaged.name,
-                    content_type=self.content_type or _content_type_from_filename(packaged),
-                    size_bytes=stat.size,
-                )
-            )
+            created = client.create_artifact(request)
             parts = upload_file_parts(packaged, created.upload.parts)
             stored = client.complete_artifact(
                 created.artifact.id,
@@ -365,11 +411,10 @@ class Artifact(ControlClientConfigMixin):
             self._client = storage_client(self._config())
         return self._client
 
-    def _remote_id(self) -> UUID:
-        try:
-            return UUID(self.id)
-        except (TypeError, ValueError) as exc:
-            raise ArtifactNotFoundError(f"artifact {self.id!r} not found") from exc
+    def _stored(self) -> StoredArtifact:
+        if not self.id:
+            raise ArtifactNotSavedError("artifact has not been saved remotely")
+        return StoredArtifact(self.id, self._artifact_client())
 
 
 class ArtifactSaveError(RuntimeError):
@@ -396,11 +441,6 @@ class ArtifactTaskIdError(RuntimeError):
     pass
 
 
-def _content_type_from_filename(path: Path) -> str:
-    guessed, _ = mimetypes.guess_type(path.name)
-    return guessed or _UNKNOWN_CONTENT_TYPE
-
-
 __all__ = [
     "DEFAULT_ARTIFACT_CHUNK_SIZE_BYTES",
     "Artifact",
@@ -414,4 +454,5 @@ __all__ = [
     "PILImage",
     "SavedArtifact",
     "Stat",
+    "StoredArtifact",
 ]

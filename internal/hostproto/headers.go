@@ -1,6 +1,7 @@
 package hostproto
 
 import (
+	"io"
 	"net/http"
 	"strings"
 )
@@ -57,4 +58,29 @@ func IsHopHeader(name string) bool {
 		}
 	}
 	return false
+}
+
+// WithoutBody gives r an empty body that net/http's Transport sends at most
+// once. It sends a request with no body again when the reused connection it
+// went out on closes unanswered, if its method is safe or it names an
+// idempotency key, and by then the workload may have run it. A body the
+// Transport cannot rewind stops that; other requests keep a length of zero.
+func WithoutBody(r *http.Request) {
+	r.Body, r.ContentLength = http.NoBody, 0
+	if !resentByTransport(r) {
+		return
+	}
+	r.Body = io.NopCloser(http.NoBody)
+	// Without this, a method that usually has a body is sent chunked.
+	r.TransferEncoding = []string{"identity"}
+}
+
+func resentByTransport(r *http.Request) bool {
+	switch r.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	_, key := r.Header["Idempotency-Key"]
+	_, xKey := r.Header["X-Idempotency-Key"]
+	return key || xKey
 }

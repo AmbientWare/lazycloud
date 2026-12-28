@@ -24,9 +24,11 @@ order by l.id
 limit @max_entries;
 
 -- name: ReleaseContainer :one
-select id, state, host_id from containers
-where release_id = @release_id::uuid and state <> 'stopped'
-order by created_at desc, id desc
+select c.id, c.state,
+       exists (select 1 from previews p where p.release_id = c.release_id and p.changes_sha256 is distinct from c.changes_sha256)::bool as changes_due
+from containers c
+where c.release_id = @release_id::uuid and c.state <> 'stopped' and c.purpose = 'serve'
+order by c.created_at desc, c.id desc
 limit 1;
 
 -- name: RequestLogsAfter :many

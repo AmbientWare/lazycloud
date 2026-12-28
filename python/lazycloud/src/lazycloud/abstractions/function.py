@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
-    ClassVar,
     Generic,
+    Literal,
     ParamSpec,
     TypeVar,
     overload,
@@ -26,7 +26,6 @@ from lazycloud._shared.deployment_records import (
     DEFAULT_FUNCTION_AUTHORIZED,
     DEFAULT_FUNCTION_MEMORY,
     DEFAULT_FUNCTION_RETRIES,
-    DEFAULT_FUNCTION_TIMEOUT_SECONDS,
     DEFAULT_WORKLOAD_PREEMPTIBLE,
     CpuRequest,
     MemoryRequest,
@@ -34,9 +33,8 @@ from lazycloud._shared.deployment_records import (
 )
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.gpu import gpu_preference
-from lazycloud._shared.image_building.python import python_minor_version
 from lazycloud._shared.resources import parse_memory_mib
-from lazycloud._shared.tasks import RetryPolicy, TaskPolicy
+from lazycloud._shared.tasks import RetryPolicy
 from lazycloud.abstractions.image import ImageBuildResult
 from lazycloud.abstractions.metadata import (
     LifecycleHookInput,
@@ -50,22 +48,24 @@ from lazycloud.abstractions.metadata import (
 from lazycloud.abstractions.volume import VolumeExport, VolumeMount
 from lazycloud.aio import to_thread
 from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-from lazycloud.env import called_on_import, is_local
+from lazycloud.env import is_local, refuse_on_import
 from lazycloud.exceptions import (
     FunctionOperationError,
     SdkError,
 )
-from lazycloud.references import dotted_reference
+from lazycloud.references import dotted_reference, import_folders, module_source
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.shell import ShellSession
     from lazycloud.clients.api import ApiClient
     from lazycloud.contracts.api import (
+        ClientContract,
         Deployment,
         Preview,
         TaskInput,
         WorkloadSpec,
     )
+    from lazycloud.programs import WorkloadSource
     from lazycloud.session.calls import FunctionCaller
     from lazycloud.session.task import FunctionCall
     from lazycloud.terminal import Terminal
@@ -106,14 +106,13 @@ class HandlerCallable(Generic[P, R]):
 
 @dataclass
 class Function(HandlerCallable[P, R], WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Function
     func: Callable[P, R]
     _app_slug: str
     name: str | None = None
     cpu: CpuRequest | None = DEFAULT_CPU
     memory: MemoryRequest | None = DEFAULT_FUNCTION_MEMORY
-    timeout_seconds: int | None = DEFAULT_FUNCTION_TIMEOUT_SECONDS
-    concurrency: int = 1
+    timeout_seconds: int | None = None
+    concurrency: int | None = None
     in_process: bool = False
     cron: str | None = None
     keep_warm: int | None = None
@@ -131,7 +130,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
     on_retry: LifecycleHookInput = None
     on_failure: LifecycleHookInput = None
     on_finish: LifecycleHookInput = None
-    task_policy: TaskPolicy | None = None
+    on_stop: LifecycleHookInput = None
     inputs: SchemaInput = None
     outputs: SchemaInput = None
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
@@ -140,11 +139,14 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
     _terminal: Terminal | _Unset | None = field(default=_UNSET, init=False, repr=False)
     _release: tuple[str, UUID] | None = field(default=None, init=False, repr=False)
 
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Function
+
     def __post_init__(self) -> None:
         update_wrapper(self, self.func)
-        if self.task_policy is not None:
-            self.task_policy = TaskPolicy.model_validate(self.task_policy)
         WorkloadOptions.__post_init__(self)
+        self._retry_policy()
 
     @property
     def terminal(self) -> Terminal | None:
@@ -165,19 +167,24 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
     def handler_reference(self) -> str:
         return dotted_reference(self.func)
 
-    def workload_spec(
-        self, *, handler: str, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
+    def source(self, root: Path) -> WorkloadSource:
+        return module_source(self.handler_reference(), root)
+
+    def client_contract(self) -> ClientContract:
         from lazycloud.client_contracts import build_client_contract
 
+        return build_client_contract(
+            self.func, kind=self.kind, inputs=self.inputs, outputs=self.outputs
+        )
+
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         spec = base_workload_spec(self, kind="function", source_sha256=source_sha256, image=image)
-        spec["runtime"] = "python"
-        spec["handler"] = handler
+        set_python_handler(spec, self.handler_reference())
         spec["retry_policy"] = retry_policy_spec(self._retry_policy())
-        spec["concurrency"] = self.concurrency
-        timeout_seconds = self._effective_timeout_seconds()
-        if timeout_seconds is not None:
-            spec["timeout_seconds"] = timeout_seconds
+        if self.concurrency is not None:
+            spec["concurrency"] = self.concurrency
+        if self.timeout_seconds is not None:
+            spec["timeout_seconds"] = self.timeout_seconds
         if self.keep_warm is not None:
             spec["keep_warm_seconds"] = self.keep_warm
         if self.autoscaler is not None:
@@ -193,11 +200,7 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         hooks = lifecycle_hooks(self)
         if hooks:
             spec["lifecycle_hooks"] = hooks
-        contract = build_client_contract(
-            self.func, kind=DeploymentKind.Function, inputs=self.inputs, outputs=self.outputs
-        )
-        if contract is not None:
-            spec["client_contract"] = contract.model_dump(mode="json", exclude_unset=True)
+        spec["client_contract"] = self.client_contract().model_dump(mode="json", exclude_unset=True)
         return validated_workload_spec(
             spec, label=f"function {self.resource_name}", error=FunctionOperationError
         )
@@ -232,7 +235,8 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         source_root: str | Path | None = None,
     ) -> Deployment:
         """Deploy this function into its app without touching the app's other functions."""
-        from lazycloud.session.deployment import AppFunctions, deploy_functions
+        from lazycloud.programs import AppFunctions
+        from lazycloud.session.deployment import deploy_functions
 
         client, selected_workspace = self._session(workspace)
         return deploy_functions(
@@ -255,11 +259,10 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
 
         return serve_workload(
             self,
-            kind="function",
-            authorized=True,
             timeout=timeout,
-            sync_dir=sync_dir or ".",
+            sync_dir=sync_dir,
             workspace=workspace or self.workspace,
+            terminal=self.terminal,
         )
 
     def shell(
@@ -322,15 +325,25 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         caller, calls = self._map_calls(inputs)
         return caller.spawn(calls)
 
-    def map(self, inputs: Sequence[Any]) -> Iterator[R | None]:
-        """Yield each input's value in input order; a failed task yields None.
+    @overload
+    def map(
+        self, inputs: Sequence[Any], *, return_exceptions: Literal[False] = False
+    ) -> Iterator[R]: ...
 
+    @overload
+    def map(self, inputs: Sequence[Any], *, return_exceptions: bool) -> Iterator[R | Exception]: ...
+
+    def map(self, inputs: Sequence[Any], *, return_exceptions: bool = False) -> Iterator[Any]:
+        """Yield each input's value in input order.
+
+        A failed task raises its error in its place and the other tasks run on;
+        with `return_exceptions` its error is yielded there and the rest follow.
         Ctrl-C while waiting cancels the tasks whose values were not yielded.
         """
         if not inputs:
             return
         caller, calls = self._map_calls(inputs)
-        yield from caller.map(calls)
+        yield from caller.map(calls, return_exceptions=return_exceptions)
 
     def _map_calls(self, inputs: Sequence[Any]) -> tuple[FunctionCaller[R], list[TaskInput]]:
         from lazycloud.session.calls import map_arguments
@@ -350,45 +363,30 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         return caller.input(encoded_args, encoded_kwargs)
 
     def _caller(self) -> FunctionCaller[R]:
-        from lazycloud.session.calls import FunctionCaller
+        from lazycloud.session.calls import FunctionCaller, called_release
 
-        if called_on_import():
-            msg = "remote function invocation is unavailable while importing user code"
-            raise FunctionOperationError(msg)
+        refuse_on_import("remote function invocation")
         client, workspace = self._session()
-        if is_local():
-            self._preview(workspace, client)
         return FunctionCaller(
             client,
             workspace,
             self._app_slug,
             self.resource_name,
             read=self._read_result,
-            release_id=self._release_id(workspace) if is_local() else None,
+            release_id=called_release(
+                self,
+                client=client,
+                workspace=workspace,
+                prepare=lambda: self._prepared(workspace),
+            ),
             terminal=self.terminal,
         )
 
-    def _release_id(self, workspace: str) -> UUID:
-        preview = self._preview(workspace)
-        if preview is not None:
-            return preview
+    def _prepared(self, workspace: str) -> UUID:
         if self._release is None or self._release[0] != workspace:
             self.prepare(workspace=workspace)
         assert self._release is not None
         return self._release[1]
-
-    def _preview(self, workspace: str, client: ApiClient | None = None) -> UUID | None:
-        from lazycloud.abstractions.serve import read_serve_preview
-
-        record = read_serve_preview(
-            kind="function",
-            name=self.resource_name,
-            app=self._app_slug,
-            workspace=workspace,
-            endpoint=self._session(workspace)[0].endpoint,
-            client=client,
-        )
-        return UUID(record.preview_id) if record is not None else None
 
     def _session(self, workspace: str | None = None) -> tuple[ApiClient, str]:
         config = resolve_control_client_config(workspace=workspace or self.workspace)
@@ -397,18 +395,12 @@ class Function(HandlerCallable[P, R], WorkloadOptions):
         return self.client, require_workspace(config)
 
     def _retry_policy(self) -> RetryPolicy:
-        policy = retry_policy_config(
+        return retry_policy_config(
             self.retry_policy,
             retries=self.retries,
             retry_delay_seconds=self.retry_delay_seconds,
             default_retries=DEFAULT_FUNCTION_RETRIES,
         )
-        return policy if policy is not None else RetryPolicy(max_attempts=1)
-
-    def _effective_timeout_seconds(self) -> int | None:
-        if self.task_policy is not None and self.task_policy.timeout_seconds is not None:
-            return self.task_policy.timeout_seconds
-        return self.timeout_seconds
 
 
 def _volume_spec(volume: VolumeMount) -> dict[str, Any]:
@@ -445,8 +437,18 @@ def placement_fields(owner: Any, *, preemptible: bool | None = None) -> dict[str
 
 def autoscaler_spec(value: Autoscaler | Mapping[str, Any]) -> dict[str, Any]:
     return Autoscaler.model_validate(value).model_dump(
-        include={"min_containers", "max_containers", "tasks_per_container"}
+        include={"min_containers", "max_containers", "tasks_per_container"}, exclude_unset=True
     )
+
+
+def set_python_handler(spec: dict[str, Any], reference: str) -> None:
+    spec["runtime"] = "python"
+    spec["handler"] = reference
+    folders = [f"/workspace/{folder.as_posix()}" for folder in import_folders()]
+    if folders:
+        environment = spec.setdefault("environment", {})
+        own = environment.get("PYTHONPATH")
+        environment["PYTHONPATH"] = ":".join([own, *folders] if own else folders)
 
 
 def base_workload_spec(
@@ -461,11 +463,9 @@ def base_workload_spec(
         "kind": kind,
         "name": owner.resource_name,
         "source": {"sha256": source_sha256},
-        "image": {"image_id": image.image_id},
+        "image": image.spec_fields(),
         "resources": _resources(owner.cpu, owner.memory, owner.disk),
     }
-    if image.python_version is not None:
-        spec["image"]["python_version"] = python_minor_version(image.python_version)
     gpu = gpu_preference(owner.gpu)
     if gpu:
         spec["resources"]["gpu"] = list(gpu)
@@ -493,12 +493,13 @@ def base_workload_spec(
 def validated_workload_spec(
     spec: dict[str, Any], *, label: str, error: type[SdkError]
 ) -> WorkloadSpec:
+    from lazycloud._shared.options import option_problems
     from lazycloud.contracts.api import WorkloadSpec
 
     try:
         return WorkloadSpec.model_validate(spec)
     except ValidationError as exc:
-        raise error(f"{label} has invalid options: {exc}") from exc
+        raise error(f"{label} has invalid options: {option_problems(exc)}") from exc
 
 
 def _resources(

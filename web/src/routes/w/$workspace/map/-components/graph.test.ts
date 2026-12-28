@@ -6,6 +6,7 @@ import {
   buildMapGraph,
   LINK_EDGE,
   type LinkData,
+  type MapDepth,
   type Resource,
   type WorkspaceContents,
 } from "./graph";
@@ -56,44 +57,31 @@ function links(graph: ReturnType<typeof buildMapGraph>) {
 }
 
 describe("workspace map data", () => {
-  it("lists the resources in use first and folds the rest into one row", () => {
-    const graph = buildMapGraph(contents(secrets(12, (index) => index >= 9)), 3, canvas);
-    const shown = graph.nodes
-      .filter((node) => node.type === "resource" || node.type === "more")
-      .map((node) => (node.type === "more" ? `+${node.data.count}` : node.data.resource.name));
+  it.each<{ name: string; resources: Resource[]; depth: MapDepth; linked: object[] }>([
+    {
+      name: "the row that holds each resource it uses",
+      resources: secrets(12, (index) => index === 0 || index >= 10),
+      depth: 3,
+      linked: [
+        { target: "secret:SECRET_00", resources: ["secret:SECRET_00"] },
+        { target: "secret:SECRET_10", resources: ["secret:SECRET_10"] },
+        { target: "secret:SECRET_11", resources: ["secret:SECRET_11"] },
+      ],
+    },
+    {
+      name: "the kind when its resources are folded away",
+      resources: secrets(3, () => true),
+      depth: 2,
+      linked: [
+        {
+          target: "kind:secret",
+          resources: ["secret:SECRET_00", "secret:SECRET_01", "secret:SECRET_02"],
+        },
+      ],
+    },
+  ])("links a workload to $name", ({ resources, depth, linked }) => {
+    const graph = buildMapGraph(contents(resources), depth, canvas);
 
-    expect(shown).toEqual(["SECRET_09", "SECRET_10", "SECRET_11", "SECRET_00", "SECRET_01", "+7"]);
-  });
-
-  it("links a workload to the row that holds each resource it uses", () => {
-    const graph = buildMapGraph(
-      contents(secrets(12, (index) => index === 0 || index >= 10)),
-      3,
-      canvas,
-    );
-
-    expect(links(graph)).toEqual([
-      { source: "workload:w1", target: "secret:SECRET_00", resources: ["secret:SECRET_00"] },
-      { source: "workload:w1", target: "secret:SECRET_10", resources: ["secret:SECRET_10"] },
-      { source: "workload:w1", target: "secret:SECRET_11", resources: ["secret:SECRET_11"] },
-    ]);
-  });
-
-  it("links to the kind when its resources are folded away", () => {
-    const graph = buildMapGraph(contents(secrets(3, () => true)), 2, canvas);
-
-    expect(links(graph)).toEqual([
-      {
-        source: "workload:w1",
-        target: "kind:secret",
-        resources: ["secret:SECRET_00", "secret:SECRET_01", "secret:SECRET_02"],
-      },
-    ]);
-  });
-
-  it("shows no data column for a workspace without resources", () => {
-    const graph = buildMapGraph(contents([]), 3, canvas);
-
-    expect(graph.nodes.some((node) => node.type === "data")).toBe(false);
+    expect(links(graph)).toEqual(linked.map((link) => ({ source: "workload:w1", ...link })));
   });
 });

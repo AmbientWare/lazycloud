@@ -3,7 +3,7 @@
 -- cursor. state <> 'stopped' lets the running count read the live-container
 -- index.
 select w.id, a.name as app_name, w.name, w.kind, w.desired_state, a.state as app_state,
-       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at,
+       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at, r.spec,
        (select count(*) from releases wr
         join containers c on c.release_id = wr.id
         where wr.workload_id = w.id and c.state <> 'stopped' and c.state in ('ready', 'draining'))::int as running_containers
@@ -37,7 +37,7 @@ where a.workspace_id = @workspace_id and a.name = @app_name and a.state <> 'dele
 
 -- name: WorkloadView :one
 select w.id, a.name as app_name, w.name, w.kind, w.desired_state, a.state as app_state,
-       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at,
+       r.version, r.id as release_id, w.created_at, r.created_at as deployed_at, r.spec,
        (select count(*) from releases wr
         join containers c on c.release_id = wr.id
         where wr.workload_id = w.id and c.state <> 'stopped' and c.state in ('ready', 'draining'))::int as running_containers

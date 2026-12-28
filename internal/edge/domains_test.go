@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -31,18 +32,20 @@ type cloudflareCall struct {
 	method, path, authorization, hostname string
 }
 
-func TestDomainRegistrationAsksTheProviderOnItsZoneAndARefusedCredentialRegistersNothing(t *testing.T) {
+func TestDomainRegistrationAsksTheProviderOnItsZoneAndARefusedOneRegistersNothing(t *testing.T) {
 	t.Parallel()
 	const zone, token = "023e105f4ecef8ad9ca31a8372d0c353", "platform-domains-token"
 	cases := []struct {
 		name       string
 		status     int
 		body       string
+		freePlan   bool
 		registered bool
 		refusal    apitypes.ErrorCode
 	}{
 		{name: "accepted", status: http.StatusOK, body: cloudflareCreated, registered: true},
 		{name: "credential refused", status: http.StatusForbidden, body: cloudflareAuthenticationError, refusal: apitypes.Unavailable},
+		{name: "a Free plan", freePlan: true, status: http.StatusOK, body: cloudflareCreated, refusal: apitypes.PaymentRequired},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -68,27 +71,33 @@ func TestDomainRegistrationAsksTheProviderOnItsZoneAndARefusedCredentialRegister
 			logger := slog.New(slog.NewJSONHandler(&logged, &slog.HandlerOptions{Level: slog.LevelError}))
 			pool := dbtest.New(t)
 			e := newTestEdgeConfig(t, pool, Config{
-				Domains: NewCloudflare(provider.URL, zone, token, logger), RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval,
+				Domains: NewCloudflare(provider.URL, zone, token, logger),
 			})
 			dbtest.NewWorkspace(t, pool, "ws")
 			dbtest.OwnWorkspaces(t, pool)
 			user := identity.UserID(dbtest.One[uuid.UUID](t, pool, "select user_id from billing_accounts"))
+			if c.freePlan {
+				dbtest.Exec(t, pool, "update billing_accounts set complimentary_since = null")
+			}
 
 			_, err := e.RegisterDomain(t.Context(), user, "Shop.Example.com.")
 			mu.Lock()
 			got := calls
 			mu.Unlock()
-			want := cloudflareCall{http.MethodPost, "/zones/" + zone + "/custom_hostnames", "Bearer " + token, "shop.example.com"}
-			if len(got) != 1 || got[0] != want {
-				t.Fatalf("the provider received %+v; want one %+v", got, want)
+			want := []cloudflareCall{{http.MethodPost, "/zones/" + zone + "/custom_hostnames", "Bearer " + token, "shop.example.com"}}
+			if c.freePlan {
+				want = nil
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the provider received %+v; want %+v", got, want)
 			}
 			if c.registered && err != nil {
 				t.Fatalf("register: %v", err)
 			}
 			if !c.registered && apitypes.CodeOf(err) != c.refusal {
-				t.Fatalf("register with the provider refusing the credential = %v (%s); want %s", err, apitypes.CodeOf(err), c.refusal)
+				t.Fatalf("register = %v (%s); want %s", err, apitypes.CodeOf(err), c.refusal)
 			}
-			if errorLogged := logged.Len() > 0; errorLogged != (c.refusal != "") {
+			if errorLogged := logged.Len() > 0; errorLogged != (c.refusal == apitypes.Unavailable) {
 				t.Fatalf("error-level log %q; want one only when the provider refuses the credential", logged.String())
 			}
 			_, err = e.GetDomain(t.Context(), user, "shop.example.com")

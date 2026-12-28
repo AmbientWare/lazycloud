@@ -1,0 +1,34 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": { "type": "string" },
+    "chapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "start_seconds": { "type": "number" },
+          "title": { "type": "string" }
+        },
+        "required": ["start_seconds", "title"],
+        "additionalProperties": false
+      }
+    },
+    "highlights": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "start_seconds": { "type": "number" },
+          "end_seconds": { "type": "number" },
+          "title": { "type": "string" },
+          "reason": { "type": "string" }
+        },
+        "required": ["start_seconds", "end_seconds", "title", "reason"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["summary", "chapters", "highlights"],
+  "additionalProperties": false
+}

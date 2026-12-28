@@ -9,7 +9,9 @@ flag on top, so infrastructure changes arrive as one reviewable diff.
 
 ## Define an app
 
-```python
+<CodeGroup>
+
+```python Python
 import urllib.request
 
 from lazycloud import App
@@ -41,40 +43,159 @@ def analyze(url: str) -> AnalysisStarted:
     return AnalysisStarted(task_id=call.task_id)
 ```
 
+```go Go
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"time"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("page_stats")
+
+type PageInput struct {
+	URL string `json:"url"`
+}
+
+type PageStats struct {
+	Bytes int `json:"bytes"`
+	Words int `json:"words"`
+	Links int `json:"links"`
+}
+
+type AnalysisStarted struct {
+	TaskID string `json:"task_id"`
+}
+
+var analyzePage = app.Function("analyze_page", func(ctx context.Context, in PageInput) (PageStats, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, in.URL, nil)
+	if err != nil {
+		return PageStats{}, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return PageStats{}, err
+	}
+	defer response.Body.Close()
+	html, err := io.ReadAll(response.Body)
+	if err != nil {
+		return PageStats{}, err
+	}
+	return PageStats{
+		Bytes: len(html),
+		Words: len(bytes.Fields(html)),
+		Links: bytes.Count(html, []byte("<a ")),
+	}, nil
+}, lazycloud.FunctionOptions{CPU: 1, Memory: "512Mi", Timeout: 2 * time.Minute})
+
+var analyze = app.Endpoint("analyze", func(ctx context.Context, in PageInput) (AnalysisStarted, error) {
+	call, err := analyzePage.Spawn(ctx, in)
+	if err != nil {
+		return AnalysisStarted{}, err
+	}
+	return AnalysisStarted{TaskID: call.ID()}, nil
+}, lazycloud.EndpointOptions{Methods: []string{"POST"}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 The endpoint answers at once with a task ID, and `analyze_page` fetches the page
 in its own cloud container, so a slow site never holds the request open.
 
-App names use lowercase letters, digits, and underscores, start with a letter,
-and run up to 63 characters. Workload names default to the Python name and are
-unique per kind within an app. Values that change between workspaces live
-outside the decorator, credentials in [secrets](/concepts/secrets) and files in
+App names use lowercase letters, digits, and underscores, with no hyphens, start with
+a letter, and run up to 63 characters. A workload's name is unique per kind within an app.
+Python takes it from the function unless you pass `name`, and Go from the first
+argument. Values that change between workspaces live outside the definition,
+credentials in [secrets](/concepts/secrets) and files in
 [volumes](/concepts/volumes).
+
+Your code loads on your machine when you deploy, and again in every container.
+Whatever sits at module level in Python, or in package variables and `init` in
+Go, runs both times, so connections and models belong in
+[`on_start`](/concepts/functions#load-a-model-once-per-container). The SDK
+refuses to call a function remotely while the code loads.
 
 ## Deploy
 
+With the code above saved as `app.py` or `app.go`:
+
 ```bash
-uv run lazycloud deploy page_stats            # every workload in the app
-uv run lazycloud deploy page_stats:analyze    # just the endpoint
+lazycloud deploy                # every workload in the file named app
+lazycloud deploy app:analyze    # just the endpoint
 ```
 
-From Python, `app.deploy()` and `analyze.deploy()` do the same.
 [Handler references](/cli/overview#handler-references) covers the syntax.
 
+Your own code can deploy too, the whole app or one workload such as
+`analyze.deploy()`. Add this to the end of `app.py`, or replace `main` in `app.go`:
+
+<CodeGroup>
+
+```python Python
+if __name__ == "__main__":
+    deployed = app.deploy()
+    print("deployed", len(deployed.releases), "workloads")
+```
+
+```go Go
+func deploy(ctx context.Context) error {
+	deployed, err := app.Deploy(ctx, lazycloud.DeployOptions{})
+	if err != nil {
+		return err
+	}
+	fmt.Println("deployed", len(deployed.Releases), "workloads")
+	return nil
+}
+
+func main() { lazycloud.Main(deploy, app) }
+```
+
+</CodeGroup>
+
+Then run the program from its project's directory:
+
+<CodeGroup>
+
+```bash Python
+uv run python app.py
+```
+
+```bash Go
+go run .
+```
+
+</CodeGroup>
+
+A Go program has the `lazycloud` CLI compile and upload it, both here and for a call
+such as `analyzePage.Remote`, so [the CLI](/cli/overview) has to be on your `PATH`.
+A Go test, or a program that doesn't start with `lazycloud.Main`, sets `app.File` to
+the app's file first, such as `"app.go"`.
+
 ## Split an app across files
+
+<Tabs>
+<Tab title="Python">
 
 Each module imports the app and registers its own workloads:
 
 ```python
-# page_stats/app.py
+# stats/base.py
 from lazycloud import App
 
 app = App("page_stats")
 ```
 
 ```python
-# page_stats/api.py
-from page_stats.app import app
-from page_stats.workers import AnalysisStarted, analyze_page
+# stats/api.py
+from stats.base import app
+from stats.workers import AnalysisStarted, analyze_page
 
 
 @app.endpoint(name="analyze", methods=["POST"])
@@ -82,52 +203,235 @@ def analyze(url: str) -> AnalysisStarted:
     return AnalysisStarted(task_id=analyze_page.spawn(url).task_id)
 ```
 
-The CLI finds workloads by importing the module you name. `page_stats.api`
-imports `page_stats.workers`, so it reaches both:
+```python
+# app.py
+from stats import api, workers
+from stats.base import app
 
-```bash
-uv run lazycloud deploy page_stats.api            # analyze and analyze_page
-uv run lazycloud deploy page_stats.api:analyze    # just the endpoint
+__all__ = ["api", "app", "workers"]
 ```
 
-`page_stats.app` alone holds no workloads. When no module imports the rest, a
-small entry module that imports each one does.
+</Tab>
+<Tab title="Go">
+
+Files of the main package share its variables, so workloads can move to other
+files with no other change. To move them out of the main package, give them a
+package that holds the app too:
+
+```go
+// stats/base.go
+package stats
+
+import lazycloud "github.com/AmbientWare/lazycloud-go"
+
+var App = lazycloud.NewApp("page_stats")
+```
+
+```go
+// stats/api.go
+package stats
+
+import (
+	"context"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var analyze = App.Endpoint("analyze", func(ctx context.Context, in PageInput) (AnalysisStarted, error) {
+	call, err := analyzePage.Spawn(ctx, in)
+	if err != nil {
+		return AnalysisStarted{}, err
+	}
+	return AnalysisStarted{TaskID: call.ID()}, nil
+}, lazycloud.EndpointOptions{Methods: []string{"POST"}})
+```
+
+```go
+// app.go
+package main
+
+import (
+	"example.com/page_stats/stats"
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+func main() { lazycloud.Main(nil, stats.App) }
+```
+
+</Tab>
+</Tabs>
+
+The CLI finds workloads by loading the file you name, so `app` has to reach every
+file that defines one. `lazycloud deploy` then deploys them all, and
+`lazycloud deploy app:analyze` just the endpoint. A file can hold several apps, and
+deploying it deploys each of them.
 
 ## Remove workloads
 
 A workload deleted from the code stays deployed until a deploy with `--prune`:
 
 ```bash
-uv run lazycloud deploy page_stats --diff --prune   # preview
-uv run lazycloud deploy page_stats --prune
+lazycloud deploy --diff --prune   # preview
+lazycloud deploy --prune
 ```
 
 Pruning stops every deployed workload the app no longer declares and removes
 its schedules and routes. It needs the whole app, so a single-workload reference
 can't prune. Volumes, secrets, and stored data stay, even when you delete the
-whole app. From Python, `app.deploy(prune=True)`.
+whole app. In code, `app.plan()` previews and `app.deploy()` deploys, both with
+the same `prune` option.
 
 ## Call deployed workloads from other projects
 
-```bash
-uv run lazycloud app export page_stats
+`app export` writes a typed client for a deployed app, so another project can
+call it without your source. The app and the project calling it can be written in
+different languages:
+
+<CodeGroup>
+
+```bash Python
+lazycloud app export page_stats                  # writes lazycloud_clients/page_stats
 ```
 
-This writes a typed package to `lazycloud_clients/page_stats`, so another
-project can call the deployed functions with `remote()`, `spawn()` and `map()` and
-the endpoints with `request()`, without your source. ASGI routes get typed methods from the app's
-OpenAPI schema, from `/openapi.json` unless `--openapi-path` or `--openapi`
-points elsewhere.
+```bash Go
+lazycloud app export page_stats --language go    # writes lazycloudclients/pagestats
+```
 
-The package holds no credentials, since callers sign in with `lazycloud login`.
-Pods and sandboxes aren't exported, and a contract change needs a new export.
+</CodeGroup>
+
+<CodeGroup>
+
+```python Python
+from lazycloud_clients.page_stats import analyze_page
+
+stats = analyze_page.remote("https://example.com")
+print(stats.words, stats.links)
+```
+
+```go Go
+import "example.com/shop/lazycloudclients/pagestats"
+
+func printStats(ctx context.Context) error {
+	in := pagestats.AnalyzePageInput{URL: "https://example.com"}
+	stats, err := pagestats.AnalyzePage.Remote(ctx, in)
+	if err != nil {
+		return err
+	}
+	fmt.Println(stats.Words, stats.Links)
+	return nil
+}
+```
+
+</CodeGroup>
+
+Functions have `remote()`, `spawn()`, `map()` and `spawn_map()`, and endpoints have
+`request()`. A web app has a method for each route in its OpenAPI schema, read
+from `/openapi.json` unless `--openapi-path` or `--openapi` points elsewhere.
+Leave an optional argument out and the workload's default applies.
+
+The client holds no credentials. It calls the workspace it was exported from,
+signed in through `lazycloud login` or an
+[access token](/platform/auth#ci-and-scripts). Inside a LazyCloud container it needs
+neither to call functions. A container holds no token, so to call an endpoint that
+requires one from there, keep yours in a [secret](/concepts/secrets) and send it in the
+`Authorization` header. Pods and sandboxes aren't exported,
+and a contract change needs a new export. Exporting a Go client formats it with your
+Go toolchain.
+
+### Call one function without an export
+
+`lookup` finds a deployed function by its app and name. You give the types yourself:
+
+<CodeGroup>
+
+```python Python
+from lazycloud import lookup
+from pydantic import BaseModel
+
+
+class PageStats(BaseModel):
+    words: int
+    links: int
+
+
+analyze_page = lookup("page_stats", "analyze_page", returns=PageStats)
+
+
+def print_stats() -> None:
+    stats = analyze_page.remote("https://example.com")
+    print(stats.words, stats.links)
+```
+
+```go Go
+type PageInput struct {
+	URL string `json:"url"`
+}
+
+type PageStats struct {
+	Words int `json:"words"`
+	Links int `json:"links"`
+}
+
+var analyzePage = lazycloud.Lookup[PageInput, PageStats]("page_stats", "analyze_page")
+
+func printStats(ctx context.Context) error {
+	stats, err := analyzePage.Remote(ctx, PageInput{URL: "https://example.com"})
+	if err != nil {
+		return err
+	}
+	fmt.Println(stats.Words, stats.Links)
+	return nil
+}
+```
+
+</CodeGroup>
+
+`remote`, `spawn`, `map`, and `spawn_map` work as they do on a function you defined,
+and run the active deployment. Without `returns`, a Python result is plain JSON
+values.
+
+Some Python functions have parameters that take no keyword: `*args`, or those before
+a `/`. Python passes them as usual, and Go tags the fields that go by position:
+
+<CodeGroup>
+
+```python Python
+total = lookup("math", "total", returns=int)  # def total(start: int, /, *values: int) -> int
+
+
+def print_total() -> None:
+    print(total.remote(10, 1, 2, 3))
+```
+
+```go Go
+type TotalInput struct {
+	Start  int   `json:"start" args:"position"`
+	Values []int `json:"values" args:"rest"`
+}
+
+var total = lazycloud.Lookup[TotalInput, int]("math", "total")
+
+func printTotal(ctx context.Context) error {
+	sum, err := total.Remote(ctx, TotalInput{Start: 10, Values: []int{1, 2, 3}})
+	if err != nil {
+		return err
+	}
+	fmt.Println(sum)
+	return nil
+}
+```
+
+</CodeGroup>
+
+When every argument goes by position, `lazycloud.Positional{10, 1, 2, 3}` does
+without a struct, as in `Lookup[lazycloud.Positional, int]`.
 
 ## Pause and delete
 
 ```bash
-uv run lazycloud app pause page_stats     # stop every workload, keep definitions
-uv run lazycloud app resume page_stats
-uv run lazycloud app delete page_stats
+lazycloud app pause page_stats     # stop every workload, keep definitions
+lazycloud app resume page_stats
+lazycloud app delete page_stats    # asks first; -y skips the question
 ```
 
 ## Workspaces
@@ -139,8 +443,8 @@ workspaces. Tokens, a connected AWS account, joined machines, domains, and your
 plan belong to your account and apply to every workspace you own.
 
 ```bash
-uv run lazycloud workspace list
-uv run lazycloud workspace use staging
+lazycloud workspace list
+lazycloud workspace use staging
 ```
 
 `LAZYCLOUD_WORKSPACE` overrides the stored choice for every command, which

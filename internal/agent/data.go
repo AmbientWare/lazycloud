@@ -171,8 +171,10 @@ func (d *dataLink) forward(ctx context.Context) {
 	defer cancelRequest()
 	in := receive(stream, &d.streams, cancelRequest)
 	if d.admit() {
+		// In flight until the server ends the stream: what serve sent may not
+		// have left the agent before that.
+		defer d.done()
 		d.serve(requestCtx, stream, in, first.GetHead())
-		d.done()
 	} else {
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the agent is restarting"))
 	}
@@ -231,8 +233,6 @@ func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound,
 		}
 		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), toSocket)
 		c.served()
-	case *hostproto.RequestHead_Sync:
-		d.serveSync(stream, in, c)
 	default:
 		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the first message must be a request head"))
 	}
@@ -264,7 +264,7 @@ func forwardHTTP(ctx context.Context, stream forwardStream, in *inbound, transpo
 	}
 	upgrade := req.Header.Get("Upgrade") != ""
 	if req.ContentLength == 0 || upgrade {
-		req.Body = http.NoBody
+		hostproto.WithoutBody(req)
 	}
 	// An upgraded response's body does not half-close; its connection does.
 	var dialed net.Conn

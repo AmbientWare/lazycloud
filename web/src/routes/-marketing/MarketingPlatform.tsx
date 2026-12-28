@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { ComputePlacement } from "./ComputePlacement";
 import { computeDestinations } from "./computeDestinations";
 import { DevboxSection } from "./DevboxSection";
+import { LanguagePanel, LanguageTabs, LanguageTabsList } from "./LanguageTabs";
 import { LazyStackSection } from "./LazyStack";
 import { MarketingLayout } from "./MarketingLayout";
 import {
@@ -19,24 +20,9 @@ import {
 } from "./MarketingPrimitives";
 import { RunModePreview } from "./RunModePreview";
 import { runModeExamples } from "./runModeExamples";
+import { useSamples } from "./samples";
 import { TypedExportSection } from "./TypedExportSection";
 import { useComputeScroll } from "./useComputeScroll";
-
-const heroExample = `from lazycloud import App
-
-app = App("shop")
-
-@app.endpoint(route="/orders")
-def create_order(item: str, quantity: int) -> dict:
-    return {"item": item, "quantity": quantity}
-
-@app.function(retries=3)
-def send_receipt(order_id: str) -> None:
-    email_receipt(order_id)
-
-@app.function(cron="0 9 * * 1")
-def weekly_report() -> None:
-    send(totals(last_week()))`;
 
 const parityModes = [
   {
@@ -111,6 +97,7 @@ function ParitySection() {
 }
 
 export function MarketingPlatform() {
+  const { shop } = useSamples();
   return (
     <MarketingLayout>
       <main className="marketing-hero-page" id="marketing-main">
@@ -120,23 +107,33 @@ export function MarketingPlatform() {
               Local to cloud, <em>one code definition.</em>
             </h1>
             <p className="mt-5 max-w-prose text-base leading-relaxed text-muted-foreground sm:mt-6 sm:text-lg">
-              The compute, schedule and retries an app needs sit in the same Python file as the code
-              that runs, from your laptop to production.
+              The compute, schedule and retries an app needs sit in the same file as the code that
+              runs, from your laptop to production.
             </p>
             <div className="mt-7 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
               <GetStartedButton />
             </div>
           </div>
           <MarketingCard surface="frame" className="min-w-0 p-4 sm:p-5">
-            <div className="mb-4 flex justify-between font-mono text-2xs text-muted-foreground">
-              <span className="text-foreground">shop.py</span>
-              <span>Python</span>
-            </div>
-            <MarketingCard surface="inset" asChild>
-              <CodeBlock bodyClassName="p-3 text-2xs leading-loose sm:p-4 sm:text-xs">
-                {heroExample}
-              </CodeBlock>
-            </MarketingCard>
+            <LanguageTabs>
+              <div className="mb-4 flex items-center justify-between font-mono text-2xs">
+                <span>{shop.file}</span>
+                <LanguageTabsList />
+              </div>
+              <LanguagePanel>
+                {({ samples, language }) => (
+                  <MarketingCard surface="inset" asChild>
+                    <CodeBlock
+                      syntax={language.syntax}
+                      className="flex-1"
+                      bodyClassName="p-3 text-2xs leading-loose max-sm:overflow-x-auto max-sm:whitespace-pre sm:p-4 sm:text-xs"
+                    >
+                      {samples.shop.code}
+                    </CodeBlock>
+                  </MarketingCard>
+                )}
+              </LanguagePanel>
+            </LanguageTabs>
           </MarketingCard>
         </MarketingHero>
 

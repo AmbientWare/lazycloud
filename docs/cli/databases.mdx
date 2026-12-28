@@ -7,23 +7,23 @@ import WorkspaceFlag from '/snippets/workspace-flag.mdx';
 
 A [database](/concepts/databases) belongs to the selected workspace and is
 addressed by its name. A deploy creates the databases its workloads declare
-in Python, so these commands suit one-off work, inspection, and backups.
+in code, so these commands suit one-off work, inspection, and backups.
 
 ## lazycloud database
 
 ```bash
-uv run lazycloud database list
-uv run lazycloud database options
-uv run lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--cache] [--high-availability] [--public] [--wait]
-uv run lazycloud database get NAME
-uv run lazycloud database url NAME [--credential CREDENTIAL] [--read]
-uv run lazycloud database start NAME [--wait]
-uv run lazycloud database stop NAME
-uv run lazycloud database resize NAME SIZE
-uv run lazycloud database grow NAME DISK
-uv run lazycloud database update NAME [--high-availability|--no-high-availability] [--public|--no-public] [--disk-limit SIZE] [--no-auto-grow]
-uv run lazycloud database logs NAME [-n LINES] [-f] [--show-timestamp] [--max-events N]
-uv run lazycloud database delete NAME [-y] [--no-final-backup]
+lazycloud database list
+lazycloud database options
+lazycloud database create NAME --engine postgres|valkey [--size SIZE] [--disk SIZE] [--cache] [--high-availability] [--public] [--wait]
+lazycloud database get NAME
+lazycloud database url NAME [--credential CREDENTIAL] [--read]
+lazycloud database start NAME [--wait]
+lazycloud database stop NAME
+lazycloud database resize NAME SIZE
+lazycloud database grow NAME DISK
+lazycloud database update NAME [--high-availability|--no-high-availability] [--public|--no-public] [--disk-limit SIZE] [--no-auto-grow]
+lazycloud database logs NAME [-n LINES] [-f] [--show-timestamp] [--max-events N]
+lazycloud database delete NAME [-y] [--no-final-backup]
 ```
 
 `options` prints the sizes and what each costs a month, the engine versions
@@ -39,9 +39,9 @@ is a name from `options` and defaults to `small`. `--disk` is a size in whole
 Gi such as `50Gi`. `--cache` makes a Valkey database with no disk.
 
 ```bash
-uv run lazycloud database create shop --engine postgres --size medium --disk 50Gi --wait
-uv run lazycloud database get shop
-uv run lazycloud database grow shop 100Gi
+lazycloud database create shop --engine postgres --size medium --disk 50Gi --wait
+lazycloud database get shop
+lazycloud database grow shop 100Gi
 ```
 
 `--high-availability` adds a [standby](/concepts/databases#high-availability)
@@ -57,9 +57,9 @@ lets the disk [grow by itself](/concepts/databases#sizes) as it fills, never
 past that size, and `--no-auto-grow` stops that.
 
 ```bash
-uv run lazycloud database update shop --high-availability
-uv run lazycloud database update shop --public
-uv run lazycloud database get shop
+lazycloud database update shop --high-availability
+lazycloud database update shop --public
+lazycloud database get shop
 ```
 
 For a database with a standby, `get` also lists each node's role, state, and
@@ -69,7 +69,7 @@ state. For a public one it shows the public host and port.
 `url` prints a credential's URL on the internet, password included, and fits
 a client outside LazyCloud. `--credential` picks a credential other than
 `default`, and `--read` prints the standby's URL. It works only while the
-database is public. Workloads that list the database in `databases=` receive
+database is public. Workloads that list the database receive
 its URL as a secret and reach it inside the platform.
 
 `logs` prints the last 250 lines the engine wrote, `-n` changes the count, and
@@ -87,10 +87,10 @@ If the disk is lost, LazyCloud keeps the latest available backup instead.
 ## lazycloud database credential
 
 ```bash
-uv run lazycloud database credential list NAME
-uv run lazycloud database credential create NAME CREDENTIAL [--access admin|read_write|read_only]
-uv run lazycloud database credential rotate NAME [CREDENTIAL]
-uv run lazycloud database credential delete NAME CREDENTIAL [-y]
+lazycloud database credential list NAME
+lazycloud database credential create NAME CREDENTIAL [--access admin|read_write|read_only]
+lazycloud database credential rotate NAME [CREDENTIAL]
+lazycloud database credential delete NAME CREDENTIAL [-y]
 ```
 
 A [credential](/concepts/databases#credentials) is a user with a password of
@@ -101,17 +101,17 @@ ends the credential's sessions after a prompt that `-y` skips, and is refused
 for `default` and while a deployed workload receives the credential.
 
 ```bash
-uv run lazycloud database credential create shop reports --access read_only
-uv run lazycloud database credential rotate shop reports
+lazycloud database credential create shop reports --access read_only
+lazycloud database credential rotate shop reports
 ```
 
 ## lazycloud database backup
 
 ```bash
-uv run lazycloud database backup list [NAME]
-uv run lazycloud database backup create NAME
-uv run lazycloud database backup restore BACKUP_ID NEW_NAME [--size SIZE] [--disk SIZE] [--high-availability] [--public]
-uv run lazycloud database backup delete BACKUP_ID [-y]
+lazycloud database backup list [NAME]
+lazycloud database backup create NAME
+lazycloud database backup restore BACKUP_ID NEW_NAME [--size SIZE] [--disk SIZE] [--high-availability] [--public]
+lazycloud database backup delete BACKUP_ID [-y]
 ```
 
 `backup list` without a name includes the backups of deleted databases. Its
@@ -121,9 +121,9 @@ Its disk is at least as large as the backup's data, and it takes the
 `--high-availability` and `--public` flags `create` does.
 
 ```bash
-uv run lazycloud database backup create shop
-uv run lazycloud database backup list shop
-uv run lazycloud database backup restore BACKUP_ID shop-restored
+lazycloud database backup create shop
+lazycloud database backup list shop
+lazycloud database backup restore BACKUP_ID shop-restored
 ```
 
 <WorkspaceFlag />

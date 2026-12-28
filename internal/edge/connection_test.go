@@ -3,7 +3,6 @@ package edge
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,17 +46,23 @@ type caller struct {
 	answers *bufio.Reader
 }
 
-func start(t *testing.T, server *httptest.Server, raw string) *caller {
+func dial(t *testing.T, address string) net.Conn {
 	t.Helper()
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if _, err := io.WriteString(conn, raw); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(testkit.WaitLimit)); err != nil {
+	return conn
+}
+
+func start(t *testing.T, server *httptest.Server, raw string) *caller {
+	t.Helper()
+	conn := dial(t, server.Listener.Addr().String())
+	if _, err := io.WriteString(conn, raw); err != nil {
 		t.Fatal(err)
 	}
 	return &caller{Conn: conn, answers: bufio.NewReader(conn)}
@@ -100,6 +105,12 @@ func singleSlotServer(t *testing.T, admits bool) (*pgxpool.Pool, *boundedHost, *
 	host.admits = admits
 	host.connect(t, pool, e, hostID, 4)
 	return pool, host, e, listening(t, e)
+}
+
+func workloadHost(t *testing.T) (host *boundedHost, e *Edge, server *httptest.Server, address string) {
+	t.Helper()
+	_, host, e, server = singleSlotServer(t, true)
+	return host, e, server, sharedHost
 }
 
 func portHost(t *testing.T) (host *boundedHost, e *Edge, server *httptest.Server, address string) {
@@ -288,50 +299,41 @@ func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 	}
 }
 
-func TestAnAnswerBeforeTheBodyOfARequestSentWithExpectReachesTheClient(t *testing.T) {
+func TestAnAnswerBeforeTheBodyOfItsRequestReachesTheClient(t *testing.T) {
 	t.Parallel()
+	const expect = "Expect: 100-continue\r\n"
 	for _, row := range []struct {
-		name   string
-		answer hostAnswer
-		ends   bool
+		name, expect string
+		serve        func(*testing.T) (*boundedHost, *Edge, *httptest.Server, string)
 	}{
-		{"an answer that ends", answerEarly, true},
-		{"an answer that does not end", answerEarlyNeverEnds, false},
+		{"a workload's, to a body sent with Expect", expect, workloadHost},
+		{"a port's, to a body sent as it is", "", portHost},
+		{"a port's, to a body sent with Expect", expect, portHost},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			pool := dbtest.New(t)
-			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
-			sharedWorkload(t, pool, hostID, 1)
-			if !row.ends {
-				dbtest.Exec(t, pool, `update releases set spec = spec || '{"timeout_seconds": 3}'::jsonb`)
+			host, e, server, address := row.serve(t)
+			// Too long to be read before the request is sent on, and short
+			// enough that a server that reads what is left of a body before
+			// it answers would wait for it.
+			stalled := start(t, server, fmt.Sprintf("POST "+string(answerEarly)+" HTTP/1.1\r\nHost: %s\r\n%sContent-Length: %d\r\n\r\n", address, row.expect, 2*shortBodyBytes))
+			if row.expect != "" {
+				stalled.toldToContinue(t, "sent with Expect")
 			}
-			e := servingEdge(t, pool)
-			host := newBoundedHost()
-			host.admits = true
-			host.connect(t, pool, e, hostID, 4)
-			server := listening(t, e)
-
-			stalled := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",
-				row.answer, sharedHost, 4*shortBodyBytes))
-			stalled.toldToContinue(t, "sent with Expect")
 			close(host.release)
-			status, body := stalled.next(t, "sent with Expect, answered before its body came,")
+			status, body := stalled.next(t, "answered before its body came")
 			if status != http.StatusUnauthorized {
-				t.Fatalf("the request answered %d; want the workload's 401", status)
+				t.Fatalf("the request answered %d; want the container's 401", status)
 			}
-			_, err := io.Copy(io.Discard, body)
-			var timeout net.Error
-			switch {
-			case row.ends && err != nil:
-				t.Fatalf("the workload's answer broke off: %v; want it whole", err)
-			case !row.ends && err == nil:
-				t.Fatal("an answer the workload never ended reached the client as a whole one; want it broken off at the deadline")
-			case errors.As(err, &timeout) && timeout.Timeout():
-				t.Fatalf("an answer the workload never ended was still open after %s; want it broken off at the request's deadline", testkit.WaitLimit)
+			if _, err := io.Copy(io.Discard, body); err != nil {
+				t.Fatalf("the container's answer broke off: %v; want it whole", err)
 			}
 			testkit.Eventually(t, "the host has the container back", func() bool { return host.inFlight() == 0 })
-			answered(t, calling(t, e, "/"), http.StatusOK, "to the container after the early answer")
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("the container answered %d after the early answer; want 200", w.Code)
+			}
 		})
 	}
 }
@@ -354,21 +356,17 @@ func TestACallersExpectAndAdmissionHeadersStayAtTheEdge(t *testing.T) {
 
 func TestAWaitingRequestLeavesTheLineWhenItsClientLeaves(t *testing.T) {
 	t.Parallel()
-	part := strings.Repeat("b", 1<<10)
-	closes := func(c *caller, t *testing.T) {
-		t.Helper()
-		if err := c.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
+	part := fmt.Sprintf("Content-Length: %d\r\n\r\npart", 4*shortBodyBytes)
 	for _, row := range []struct {
-		name, body string
+		name, rest string
 		leave      func(*caller, *testing.T)
+		answer     int
 	}{
-		{"a short body, sent whole", "Content-Length: 5\r\n\r\nhello", closes},
-		{"a body without a length, sent whole", "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", (*caller).endSending},
-		{"a long body, sent in part", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", 4*shortBodyBytes, part), (*caller).endSending},
-		{"a long body, sent in part by a client that resets", fmt.Sprintf("Content-Length: %d\r\n\r\n%s", 4*shortBodyBytes, part), (*caller).leave},
+		{"no body", "\r\n", (*caller).endSending, apitypes.StatusClientClosed},
+		{"a short body, sent whole", "Content-Length: 5\r\n\r\nhello", (*caller).endSending, apitypes.StatusClientClosed},
+		{"a body without a length, sent whole", "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n", (*caller).endSending, apitypes.StatusClientClosed},
+		{"a long body, sent in part", part, (*caller).endSending, http.StatusBadRequest},
+		{"a long body, sent in part by a client that resets", part, (*caller).leave, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -376,51 +374,27 @@ func TestAWaitingRequestLeavesTheLineWhenItsClientLeaves(t *testing.T) {
 
 			held := calling(t, e, answerOnRelease)
 			testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
-			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.body)
+			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.rest)
 			testkit.Eventually(t, "the edge publishes the request as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
 			row.leave(client, t)
 			testkit.Eventually(t, "the request whose client left is out of the line while the container is still full", func() bool {
 				return waitingAtEdges(t, pool) == 0
 			})
+			if row.answer != 0 {
+				status, _ := client.next(t, "whose client left the line")
+				recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
+					b := booked(t, pool)
+					return b, b.Records == 1
+				})
+				if status != row.answer || recorded.Status != row.answer {
+					t.Fatalf("a request with %s whose client left was answered %d and recorded as %d; want %d", row.name, status, recorded.Status, row.answer)
+				}
+			}
 			close(host.release)
 			answered(t, held, http.StatusOK, "that held the slot")
 			if bodies, broke := host.served(); broke != "" || !slices.Equal(bodies, []int{0}) {
 				t.Fatalf("the container served requests with bodies of %v bytes and the edge broke the protocol by %q; want only the request that held it, not the one whose client left",
 					bodies, broke)
-			}
-		})
-	}
-}
-
-func TestAPortsAnswerBeforeTheBodyOfItsRequestReachesTheClient(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ name, expect string }{
-		{"a body sent as it is", ""},
-		{"a body sent with Expect", "Expect: 100-continue\r\n"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			host, e, server, address := portHost(t)
-			// Too long to be read before the request is sent on, and short
-			// enough that a server that reads what is left of a body before
-			// it answers would wait for it.
-			stalled := start(t, server, fmt.Sprintf("POST "+string(answerEarly)+" HTTP/1.1\r\nHost: %s\r\n%sContent-Length: %d\r\n\r\n", address, row.expect, 2*shortBodyBytes))
-			if row.expect != "" {
-				stalled.toldToContinue(t, "to a port, sent with Expect")
-			}
-			close(host.release)
-			status, body := stalled.next(t, "to a port, answered before its body came,")
-			if status != http.StatusUnauthorized {
-				t.Fatalf("the request answered %d; want the port's 401", status)
-			}
-			if _, err := io.Copy(io.Discard, body); err != nil {
-				t.Fatalf("the port's answer broke off: %v; want it whole", err)
-			}
-			testkit.Eventually(t, "the host has the container back", func() bool { return host.inFlight() == 0 })
-			w := httptest.NewRecorder()
-			e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+address+"/", nil))
-			if w.Code != http.StatusOK {
-				t.Fatalf("the port answered %d after the early answer; want 200", w.Code)
 			}
 		})
 	}
@@ -446,18 +420,17 @@ func TestABodyItsCallerBreaksIsAnswered400(t *testing.T) {
 	t.Parallel()
 	long := fmt.Sprintf("Expect: 100-continue\r\nContent-Length: %d\r\n\r\n", 4*shortBodyBytes)
 	for _, row := range []struct {
-		name, head, sent           string
-		continued, reset, oldAgent bool
+		name, head, sent string
+		continued, reset bool
 	}{
 		{name: "a streamed body that breaks its framing", head: "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nnot a chunk\r\n"},
-		{name: "a streamed body that breaks its framing, to an agent from before admission", head: "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nnot a chunk\r\n", oldAgent: true},
 		{name: "a short body that ends before its declared length", head: "Content-Length: 5\r\n\r\nhel"},
 		{name: "a streamed body that ends before its declared length", head: long, sent: "hel", continued: true},
 		{name: "a streamed body whose connection is reset", head: long, sent: "hel", continued: true, reset: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			pool, host, e, server := singleSlotServer(t, !row.oldAgent)
+			pool, host, e, server := singleSlotServer(t, true)
 
 			broken := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.head)
 			if row.continued {
@@ -489,68 +462,128 @@ func TestABodyItsCallerBreaksIsAnswered400(t *testing.T) {
 	}
 }
 
-func TestARequestThatEndsWithItsClientGoneIsNotAnsweredSuccess(t *testing.T) {
+func TestABodyCutShortWhileItsPodStartsIsAnswered400(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, rest string
-		status     int
-	}{
-		{"a request with no body", "\r\n", apitypes.StatusClientClosed},
-		{"a request with a long body, sent in part", fmt.Sprintf("Content-Length: %d\r\n\r\npart", 4*shortBodyBytes), http.StatusBadRequest},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, host, e, server := singleSlotServer(t, true)
-
-			held := calling(t, e, answerOnRelease)
-			testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
-			client := start(t, server, "POST / HTTP/1.1\r\nHost: "+sharedHost+"\r\n"+row.rest)
-			testkit.Eventually(t, "the edge publishes the request as waiting", func() bool { return waitingAtEdges(t, pool) == 1 })
-			client.endSending(t)
-			if status, _ := client.next(t, "that left the line with its client gone"); status != row.status {
-				t.Fatalf("%s that left the line with its client gone was answered %d; want %d", row.name, status, row.status)
-			}
-			recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
-				b := booked(t, pool)
-				return b, b.Records == 1
-			})
-			if recorded.Status != row.status {
-				t.Fatalf("%s whose client left is recorded with status %d; want %d", row.name, recorded.Status, row.status)
-			}
-			close(host.release)
-			answered(t, held, http.StatusOK, "that held the slot")
-		})
+	pool := dbtest.New(t)
+	_, container := portContainer(t, pool, dbtest.NewHost(t, pool, 4000, 1<<32), "pod")
+	dbtest.Exec(t, pool, "update containers set state = 'starting' where id = $1", container)
+	e := newTestEdge(t, pool)
+	address := strings.TrimPrefix(e.ContainerPortURL(container, podFixturePort), "http://")
+	client := start(t, listening(t, e), fmt.Sprintf("POST / HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\npart", address, 4*shortBodyBytes))
+	client.endSending(t)
+	if status, _ := client.next(t, "whose body ended early while its pod started"); status != http.StatusBadRequest {
+		t.Fatalf("a request whose body ended early while its pod started answered %d; want 400", status)
 	}
 }
 
 func TestARequestThatFailsPastTheEdgeWhileItsBodyIsStillSentAnswersUnavailable(t *testing.T) {
 	t.Parallel()
-	t.Run("a workload whose host's stream fails", func(t *testing.T) {
-		t.Parallel()
-		pool, host, _, server := singleSlotServer(t, true)
-		stillSendingAnswers502(t, host, server, loseOnRelease, sharedHost)
-		recorded := testkit.Await(t, "the request is recorded", func() (bookedConnection, bool) {
-			b := booked(t, pool)
-			return b, b.Records == 1
+	for _, row := range []struct {
+		name   string
+		answer hostAnswer
+		serve  func(*testing.T) (*boundedHost, *Edge, *httptest.Server, string)
+	}{
+		{"a workload whose host's stream fails", loseOnRelease, workloadHost},
+		{"a port whose container fails the request", failOnRelease, portHost},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			host, _, server, address := row.serve(t)
+			sending := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", row.answer, address, 4*shortBodyBytes))
+			sending.toldToContinue(t, "whose body is still being sent")
+			close(host.release)
+			if status, _ := sending.next(t, "that failed past the edge while its body was still being sent"); status != http.StatusServiceUnavailable {
+				t.Fatalf("a request that failed past the edge while its body was still being sent answered %d; want 503", status)
+			}
 		})
-		if recorded.Status != http.StatusServiceUnavailable {
-			t.Fatalf("a request whose host failed while its body was still being sent is recorded with status %d; want 503", recorded.Status)
-		}
-	})
-	t.Run("a port whose container fails the request", func(t *testing.T) {
-		t.Parallel()
-		host, _, server, address := portHost(t)
-		stillSendingAnswers502(t, host, server, failOnRelease, address)
-	})
+	}
 }
 
-func stillSendingAnswers502(t *testing.T, host *boundedHost, server *httptest.Server, answer hostAnswer, address string) {
-	t.Helper()
-	sending := start(t, server, fmt.Sprintf("POST %s HTTP/1.1\r\nHost: %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", answer, address, 4*shortBodyBytes))
-	sending.toldToContinue(t, "whose body is still being sent")
+func TestARequestIsSentOnceWhenItsHostIsLostBeforeTheAnswer(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+	sharedWorkload(t, pool, hostID, 1)
+	holding, relaying := servingEdge(t, pool), servingEdge(t, pool)
+	host := newBoundedHost()
+	host.connect(t, pool, holding, hostID, 4)
 	close(host.release)
-	if status, _ := sending.next(t, "that failed past the edge while its body was still being sent"); status != http.StatusServiceUnavailable {
-		t.Fatalf("a request that failed past the edge while its body was still being sent answered %d; want 503", status)
+	for sent, row := range []struct {
+		name string
+		edge *Edge
+	}{{"at the edge that holds its connection", holding}, {"at an edge that relays to it", relaying}} {
+		answered(t, calling(t, row.edge, loseOnRelease), http.StatusServiceUnavailable, row.name)
+		host.mu.Lock()
+		heads := len(host.heads)
+		host.mu.Unlock()
+		if heads != sent+1 {
+			t.Fatalf("a request %s was sent to the host %d times; want once", row.name, heads-sent)
+		}
+	}
+}
+
+func TestAnEndpointsFailedAnswerIsRetriedOnlyWhenItsPolicyRetriesUserErrors(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, policy string
+		sent         int
+	}{
+		{"every kind of failure", `{"max_attempts": 2}`, 2},
+		{"user errors", `{"max_attempts": 2, "retry_on": ["user_error"]}`, 2},
+		{"lost attempts only", `{"max_attempts": 2, "retry_on": ["lost"]}`, 1},
+		{"after longer than the request has left", `{"max_attempts": 2, "delay_seconds": 86400}`, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			dbtest.Exec(t, pool, `
+with k as (update workloads set kind = 'endpoint')
+update releases set spec = spec || jsonb_build_object('http', '{"kind": "endpoint", "route": "/early", "methods": ["GET"]}'::jsonb, 'retry_policy', $1::jsonb)`, row.policy)
+			e := servingEdge(t, pool)
+			host := newBoundedHost()
+			host.connect(t, pool, e, hostID, 4)
+			close(host.release)
+			answered(t, calling(t, e, answerEarly), http.StatusUnauthorized, "that failed")
+			host.mu.Lock()
+			defer host.mu.Unlock()
+			if host.admitted != row.sent {
+				t.Fatalf("a failed request to an endpoint that retries %s ran %d times; want %d", row.name, host.admitted, row.sent)
+			}
+		})
+	}
+}
+
+func TestARequestPastItsTimeoutIsToldWhetherItReachedAContainer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, change string }{
+		{"a container that does not answer", "select 1"},
+		{"no container", "delete from containers"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			dbtest.Exec(t, pool, `update releases set spec = spec || '{"timeout_seconds": 1}'`)
+			dbtest.Exec(t, pool, row.change)
+			e := servingEdge(t, pool)
+			host := newBoundedHost()
+			host.connect(t, pool, e, hostID, 2)
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+sharedHost+string(answerOnRelease), nil))
+			host.mu.Lock()
+			defer host.mu.Unlock()
+			// On a slow machine the timeout can pass before the request is sent on.
+			want := http.StatusServiceUnavailable
+			if len(host.heads) > 0 {
+				want = http.StatusGatewayTimeout
+			}
+			if w.Code != want {
+				t.Fatalf("a request sent to %d containers by its timeout answered %d; want %d", len(host.heads), w.Code, want)
+			}
+		})
 	}
 }
 

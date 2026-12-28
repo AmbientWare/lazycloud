@@ -97,25 +97,33 @@ func TestAContainersEgressCountsOnlyWhatLeavesThePrivateNetworks(t *testing.T) {
 
 const (
 	heldMemoryBytes = 128 << 20
+	cachedFileBytes = 96 << 20
 	memoryHolder    = `
 import os, signal
 block = os.urandom(1 << 20)
 in_the_process = bytearray(block * 96)
 with open("/dev/shm/held", "wb") as shared:
     shared.write(block * 32)
+with open("/var/tmp/cached", "wb") as cached:
+    for _ in range(96):
+        cached.write(block)
+with open("/var/tmp/cached", "rb") as cached:
+    while cached.read(1 << 20):
+        pass
 if os.fork():
     print("forked", flush=True)
 signal.pause()
 `
 )
 
-func TestAContainersMemorySampleHoldsWhatItHoldsAfterAFork(t *testing.T) {
+func TestAContainersMemorySampleIsWhatItHoldsAcrossAForkWithoutTheFilesItReadAndWrote(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	e.metricsInterval = 200 * time.Millisecond
 	e.startAgent()
 	s := e.session()
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", memoryHolder}})
+	start.GetStart().Resources.MemoryBytes = 512 << 20
 	id := start.GetStart().GetContainerId()
 	s.send(t, start)
 	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
@@ -125,8 +133,12 @@ func TestAContainersMemorySampleHoldsWhatItHoldsAfterAFork(t *testing.T) {
 		mem := readKeyed(stat)
 		return mem["anon"] > 0 && mem["anon"]+mem["file_mapped"] < heldMemoryBytes
 	})
+	mem := readKeyed(stat)
+	if cached := mem["file"] - mem["shmem"]; cached < cachedFileBytes*3/4 {
+		t.Fatalf("the host caches %d bytes of the %d the container wrote and read; the check needs them cached", cached, cachedFileBytes)
+	}
 	if got := nextMemorySample(t, s, id); got < heldMemoryBytes || got > heldMemoryBytes*3/2 {
-		t.Fatalf("a container holding %d bytes after a fork is sampled at %d", heldMemoryBytes, got)
+		t.Fatalf("a container holding %d bytes after a fork, with %d more cached, is sampled at %d", heldMemoryBytes, cachedFileBytes, got)
 	}
 }
 
@@ -146,42 +158,6 @@ func nextMemorySample(t *testing.T, s *serverSession, id string) uint64 {
 		return taken >= 2
 	})
 	return last.GetMemoryRssBytes()
-}
-
-const (
-	cachedFileBytes = 96 << 20
-	fileReader      = `
-import os, signal
-block = os.urandom(1 << 20)
-with open("/var/tmp/written", "wb") as written:
-    for _ in range(96):
-        written.write(block)
-with open("/var/tmp/written", "rb") as written:
-    while written.read(1 << 20):
-        pass
-print("read", flush=True)
-signal.pause()
-`
-)
-
-func TestAContainersMemorySampleLeavesOutTheFilesItReadAndWrote(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.metricsInterval = 200 * time.Millisecond
-	e.startAgent()
-	s := e.session()
-	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", fileReader}})
-	id := start.GetStart().GetContainerId()
-	s.send(t, start)
-	s.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	waitLog(t, e.server, id, "read")
-	mem := readKeyed(filepath.Join(e.cgroupOf("lazycloud-"+id), "memory.stat"))
-	if cached := mem["file"] - mem["shmem"]; cached < cachedFileBytes/2 {
-		t.Fatalf("the host caches %d bytes of the %d the container wrote and read; the check needs them cached", cached, cachedFileBytes)
-	}
-	if got := nextMemorySample(t, s, id); got > cachedFileBytes/2 {
-		t.Fatalf("a container that holds an interpreter and read a file of %d bytes is sampled at %d", cachedFileBytes, got)
-	}
 }
 
 func TestAgentSamplesAContainerUntilItExits(t *testing.T) {

@@ -78,6 +78,7 @@ func (s *shellClient) exit() int {
 }
 
 func TestShellRunsALoginShellOnAPTY(t *testing.T) {
+	t.Parallel()
 	h := startControl(t, nil)
 	s := h.openShell("?cols=100&rows=40&term=xterm-test")
 	s.send("echo \"T=$TERM H=$HOME P=$(pwd) A=$0\"; stty size; tty; echo DO\"\"NE\n")

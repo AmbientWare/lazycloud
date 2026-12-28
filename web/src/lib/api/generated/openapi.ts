@@ -2394,8 +2394,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Write and remove files in the preview container's workspace
-         * @description The body is a tar archive of the files to write, paths relative to the workspace, at most 64 MiB. A path to remove is a regular entry of size zero carrying the PAX record `LAZYCLOUD.removed=1`. The container's runners restart once their current work finishes.
+         * Set what the preview runs in place of its source's files
+         * @description The changes replace those of the request before and apply to every container the preview starts from then on. A ready container gets them at once: its runners restart after their current work finishes. A preview that failed starts another container, also when the changes are the ones it failed with. The answer is `starting` until a ready container has the changes; getPreview waits for it.
          */
         post: operations["syncPreviewFiles"];
         delete?: never;
@@ -3670,7 +3670,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Keep an instance up for ttl more idle seconds, or without a limit for 0 or -1 */
+        /** Keep an instance up for ttl more idle seconds, or without a limit for -1 */
         put: operations["setContainerTtl"];
         post?: never;
         delete?: never;
@@ -4169,6 +4169,13 @@ export interface components {
             sha256: components["schemas"]["Sha256"];
             /** Format: int64 */
             size_bytes: number;
+            /** @description How many entries the archive holds. */
+            files: number;
+            /**
+             * Format: int64
+             * @description The total size of the archive's files once unpacked.
+             */
+            unpacked_bytes: number;
         };
         SourceUpload: {
             sha256: components["schemas"]["Sha256"];
@@ -4238,7 +4245,7 @@ export interface components {
              * @default 1
              */
             concurrency?: number;
-            /** @description Idle seconds before a container above the minimum stops. */
+            /** @description Idle seconds before a container stops; -1 never. Pods refuse 0. */
             keep_warm_seconds?: number;
             autoscaler?: components["schemas"]["Autoscaler"];
             /** @default 100 */
@@ -4503,7 +4510,7 @@ export interface components {
             /** Format: date-time */
             time: string;
         };
-        /** @description Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome. */
+        /** @description Callables the runner invokes with a context object, each named the way the runtime names a handler. on_start runs once per runner process after the handler loads, and its failure is a load error. on_stop runs once per runner process when its container is told to stop or a preview reloads its code, after the running work ended. It has 2 seconds, its failures are logged, and a runner that is killed or crashes does not run it. The others run in the container around each attempt, in order; their failures are logged and do not change the outcome. */
         LifecycleHooks: {
             on_start?: components["schemas"]["HookReferences"];
             on_running?: components["schemas"]["HookReferences"];
@@ -4512,6 +4519,7 @@ export interface components {
             on_retry?: components["schemas"]["HookReferences"];
             on_failure?: components["schemas"]["HookReferences"];
             on_finish?: components["schemas"]["HookReferences"];
+            on_stop?: components["schemas"]["HookReferences"];
         };
         HookReferences: string[];
         /** @description An environment variable name; the LAZYCLOUD_ prefix is reserved. */
@@ -5195,7 +5203,7 @@ export interface components {
             task_id: string;
             /** @description A base name without `/`. */
             filename: string;
-            /** @default application/octet-stream */
+            /** @description Told from the filename's extension when absent. */
             content_type?: string;
             /** Format: int64 */
             size_bytes: number;
@@ -5419,7 +5427,7 @@ export interface components {
             deployed_at?: string;
             role?: components["schemas"]["PodRole"];
             scaling?: components["schemas"]["Scaling"];
-            /** @description Where a pod or HTTP workload answers. */
+            /** @description Where a function, endpoint, web app or pod with a port answers. */
             url?: string;
         };
         WorkloadDetail: {
@@ -5557,8 +5565,8 @@ export interface components {
             gpu?: string;
         };
         /** @enum {string} */
-        ImageStepKind: "shell" | "pip" | "micromamba" | "uv_project" | "poetry_project" | "pyproject" | "micromamba_environment";
-        /** @description shell runs command. pip and micromamba install args. Project kinds install the project at args[0] with extras args[1:] and groups. micromamba_environment creates the environment from the file at args[0]. */
+        ImageStepKind: "shell" | "docker" | "pip" | "micromamba" | "uv_project" | "poetry_project" | "pyproject" | "micromamba_environment";
+        /** @description shell runs command. docker installs Docker, which needs a Debian or Ubuntu base. pip and micromamba install args. Project kinds install the project at args[0] with extras args[1:] and groups. micromamba_environment creates the environment from the file at args[0]. */
         ImageStep: {
             kind: components["schemas"]["ImageStepKind"];
             command?: string;
@@ -5750,17 +5758,20 @@ export interface components {
             container_id?: string;
             /** @description Where the preview answers; a function preview takes tasks through the API. */
             url: string;
-            /** @description Why the preview stopped on its own, such as load_error. */
+            /** @description Why a preview that has not ended starts no container before new changes. */
             stop_reason?: components["schemas"]["StopReason"];
             error?: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When the preview ends unless it is renewed; absent once it ended.
+             */
             expires_at?: string;
             /** Format: date-time */
             created_at: string;
         };
-        PreviewSync: {
-            written: number;
-            removed: number;
+        /** @description `source` is an uploaded source archive of every file that differs from the preview's own source. An entry whose comment is `LAZYCLOUD.removed` removes its path. */
+        PreviewChanges: {
+            source: components["schemas"]["Sha256"];
         };
         /** @description One request to an endpoint or web app. `status` is what the caller received, 101 for a WebSocket whose `duration_ms` is the session. */
         HttpRequest: {
@@ -7259,7 +7270,7 @@ export interface components {
             snapshot_id?: string;
             /** @description Run this instead of the pod's command. */
             command?: string[];
-            /** @description Seconds the instance stays up without connections or calls. */
+            /** @description Idle seconds before the instance stops; -1 never. 0 is refused. */
             timeout_seconds?: number;
             /**
              * @description Start an idle container of the release for shells.
@@ -7278,8 +7289,8 @@ export interface components {
             state: components["schemas"]["ContainerState"];
             /** @description The first port's URL, when the instance has ports. */
             url?: string;
-            /** @description The idle lifetime; -1 is none. */
-            timeout_seconds?: number;
+            /** @description The idle seconds it stops after; -1 keeps it up until it is stopped. */
+            timeout_seconds: number;
             /**
              * Format: date-time
              * @description When the instance stops unless something keeps it up.
@@ -7404,6 +7415,7 @@ export interface components {
             allow_list: string[];
         };
         TtlRequest: {
+            /** @description Seconds above 0, or -1 to keep the instance up until it is stopped. */
             ttl: number;
         };
         Ttl: {
@@ -11322,7 +11334,10 @@ export interface operations {
     };
     syncPreviewFiles: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Hold the request until the container has the changes and is ready or the preview stops, or this many seconds pass. */
+                wait_seconds?: number;
+            };
             header?: never;
             path: {
                 workspace: components["parameters"]["WorkspacePath"];
@@ -11332,17 +11347,17 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/octet-stream": string;
+                "application/json": components["schemas"]["PreviewChanges"];
             };
         };
         responses: {
-            /** @description What was applied */
+            /** @description The preview */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PreviewSync"];
+                    "application/json": components["schemas"]["Preview"];
                 };
             };
             default: components["responses"]["Error"];

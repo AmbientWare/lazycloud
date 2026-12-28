@@ -34,7 +34,6 @@ type blockFixture struct {
 	ec2      *ec2fake.EC2
 	logger   *slog.Logger
 	db       blockDatabase
-	lone     bool
 }
 
 type blockDatabase struct {
@@ -161,16 +160,6 @@ func (f *blockFixture) terminate(host compute.HostID) {
 
 func (f *blockFixture) pass() {
 	f.t.Helper()
-	if f.lone {
-		f.lonePass()
-	} else if _, err := f.storage.ActuateBlockVolumes(f.t.Context(), f.pool, f.logger); err != nil {
-		f.t.Fatal(err)
-	}
-	f.ec2.Settle()
-}
-
-func (f *blockFixture) lonePass() {
-	f.t.Helper()
 	before := f.pool.Stat().AcquireCount()
 	if _, err := f.storage.ActuateBlockVolumes(f.t.Context(), f.pool, f.logger); err != nil {
 		f.t.Fatal(err)
@@ -178,6 +167,7 @@ func (f *blockFixture) lonePass() {
 	if took := f.pool.Stat().AcquireCount() - before; took != 1 {
 		f.t.Fatalf("the pass took %d pool connections, want only the one that holds its lock", took)
 	}
+	f.ec2.Settle()
 }
 
 func (f *blockFixture) passes() {
@@ -284,55 +274,76 @@ func TestBlockVolumeHasOneWriter(t *testing.T) {
 		holder uuid.UUID
 		grant  BlockVolumeGrant
 	}
+	release := func(h holding) { h.f.release(h.host, h.holder, h.grant) }
+	stop := func(h holding) { h.f.stop(h.holder, "stopped") }
+	loseHost := func(h holding) {
+		h.f.stop(h.holder, "host_lost")
+		h.f.lose(h.host)
+	}
+	detachHangs := func(h holding) {
+		h.f.ec2.SetVolume(h.grant.EC2VolumeID, func(v *ec2fake.Volume) { v.Busy = true })
+	}
+	secondBoot := func(h holding) {
+		dbtest.Exec(h.f.t, h.f.pool, `update hosts set boot_id = 'second boot' where id = $1`, uuid.UUID(h.host))
+	}
 	for _, tc := range []struct {
 		name      string
 		unmounted bool
 		sameHost  bool
+		force     bool
 		change    func(h holding)
+		detaching bool
 		granted   bool
 	}{
 		{name: "the holder runs", change: func(holding) {}},
-		{name: "the holder runs and the same host asks", sameHost: true, change: func(holding) {}},
-		{name: "the holder stopped and has not released", change: func(h holding) { h.f.stop(h.holder, "stopped") }},
-		{name: "the holder stopped, has not released and the same host asks on the same boot", sameHost: true, change: func(h holding) {
-			h.f.stop(h.holder, "stopped")
-		}},
-		{name: "the holder's host is lost", change: func(h holding) {
-			h.f.stop(h.holder, "host_lost")
-			h.f.lose(h.host)
-		}},
+		{name: "the holder runs, never reported the volume mounted and the same host asks", unmounted: true, sameHost: true, change: func(holding) {}},
+		{name: "the holder stopped and has not released", force: true, change: stop},
+		{name: "the holder stopped, has not released and the same host asks on the same boot", sameHost: true, change: stop},
+		{name: "the holder's host is lost", force: true, change: loseHost},
 		{name: "the holder's instance still runs and EC2 shows the volume detached", change: func(h holding) {
-			h.f.stop(h.holder, "host_lost")
-			h.f.lose(h.host)
+			loseHost(h)
 			h.f.ec2.SetVolume(h.grant.EC2VolumeID, func(v *ec2fake.Volume) { v.Attachment, v.State = nil, "available" })
 		}},
-		{name: "the holder runs and never reported the volume mounted", unmounted: true, sameHost: true, change: func(holding) {}},
-		{name: "the holder released and the same host asks", sameHost: true, granted: true, change: func(h holding) {
-			h.f.release(h.host, h.holder, h.grant)
-		}},
-		{name: "the holder stopped without reporting the volume mounted and the same host asks", unmounted: true, sameHost: true, granted: true, change: func(h holding) {
-			h.f.stop(h.holder, "stopped")
-		}},
 		{name: "the holder mounted after a reboot, stopped and has not released", unmounted: true, sameHost: true, change: func(h holding) {
-			dbtest.Exec(h.f.t, h.f.pool, `update hosts set boot_id = 'second boot' where id = $1`, uuid.UUID(h.host))
+			secondBoot(h)
 			if again, err := h.f.storage.AcquireBlockVolume(h.f.t.Context(), h.host, h.holder); err != nil || again != h.grant {
 				h.f.t.Fatalf("the holder's acquire after the reboot = %+v, %v, want %+v", again, err, h.grant)
 			}
 			h.f.mounted(h.host, h.holder, h.grant)
-			h.f.stop(h.holder, "stopped")
+			stop(h)
 		}},
+		{name: "the holder released and EC2 has not finished the detach before DetachForceAfter", detaching: true, change: func(h holding) {
+			detachHangs(h)
+			release(h)
+		}},
+		{name: "the holder released and EC2 has not finished the detach after DetachForceAfter", force: true, granted: true, change: func(h holding) {
+			detachHangs(h)
+			release(h)
+		}},
+		{name: "the holder released", granted: true, change: release},
+		{name: "the holder released and the same host asks", sameHost: true, granted: true, change: release},
+		{name: "the holder stopped without reporting the volume mounted and the same host asks", unmounted: true, sameHost: true, granted: true, change: stop},
 		{name: "the holder stopped and the same host asks after a new boot", sameHost: true, granted: true, change: func(h holding) {
-			h.f.stop(h.holder, "stopped")
-			dbtest.Exec(h.f.t, h.f.pool, `update hosts set boot_id = 'second boot' where id = $1`, uuid.UUID(h.host))
+			stop(h)
+			secondBoot(h)
 		}},
 		{name: "the holder's instance is terminated and EC2 shows the volume detached", granted: true, change: func(h holding) {
 			h.f.stop(h.holder, "host_lost")
 			h.f.terminate(h.host)
 		}},
+		{name: "the holder's instance is terminated and EC2 has not finished the detach after DetachForceAfter", force: true, granted: true, change: func(h holding) {
+			detachHangs(h)
+			h.f.stop(h.holder, "host_lost")
+			h.f.confirmTerminated(h.host)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newBlockFixture(t)
+			f := newBlockFixture(t, func(c *BlockVolumeConfig) {
+				if tc.force {
+					c.DetachForceAfter = 0
+				}
+			})
 			first := f.cloudHost(firstInstance)
 			holder := f.containerOn(first)
 			held := f.mustAcquire(first, holder)
@@ -343,6 +354,7 @@ func TestBlockVolumeHasOneWriter(t *testing.T) {
 				f.mounted(first, holder, held)
 			}
 			tc.change(holding{f, first, holder, held})
+			attached := f.attachedTo(held.EC2VolumeID)
 
 			asker, instance := first, firstInstance
 			if !tc.sameHost {
@@ -351,9 +363,13 @@ func TestBlockVolumeHasOneWriter(t *testing.T) {
 			next := f.containerOn(asker)
 			grant, err := f.acquire(asker, next)
 			if !tc.granted {
+				state, reason := BlockVolumeAttached, BlockVolumeHeld
+				if tc.detaching {
+					state, reason = BlockVolumeDetaching, BlockVolumeMoving
+				}
 				busy, _ := errors.AsType[*BlockVolumeBusyError](err)
-				if busy == nil || busy.Reason != BlockVolumeHeld {
-					t.Fatalf("acquire = %+v, %v, want the volume held", grant, err)
+				if v := f.volume(f.db.volume); busy == nil || busy.Reason != reason || v.State != state || f.attachedTo(held.EC2VolumeID) != attached {
+					t.Fatalf("acquire = %+v, %v with the volume %s; want it %s and %s where it was", grant, err, v.State, reason, state)
 				}
 				return
 			}
@@ -465,44 +481,27 @@ func TestBlockVolumeEC2DoesNotListIsLostOnlyAfterRepeatedChecks(t *testing.T) {
 
 func TestBlockVolumeMountReportNeedsTheCurrentLease(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		report func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) error
-	}{
-		{name: "after the holder released", report: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) error {
-			f.release(host, holder, grant)
-			return f.storage.ReportBlockVolumeMounted(f.t.Context(), host, holder, grant.Epoch)
-		}},
-		{name: "after another container took the volume", report: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) error {
-			f.release(host, holder, grant)
-			f.mustAcquire(host, f.containerOn(host))
-			return f.storage.ReportBlockVolumeMounted(f.t.Context(), host, holder, grant.Epoch)
-		}},
-		{name: "with an epoch the holder was not given", report: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) error {
-			return f.storage.ReportBlockVolumeMounted(f.t.Context(), host, holder, grant.Epoch+1)
-		}},
-		{name: "from a host the volume is not on", report: func(f *blockFixture, _ compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) error {
-			return f.storage.ReportBlockVolumeMounted(f.t.Context(), f.cloudHost(secondInstance), holder, grant.Epoch)
-		}},
-		{name: "after the holder stopped", report: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) error {
-			f.stop(holder, "stopped")
-			return f.storage.ReportBlockVolumeMounted(f.t.Context(), host, holder, grant.Epoch)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newBlockFixture(t)
-			host := f.cloudHost(firstInstance)
-			holder := f.containerOn(host)
-			grant := f.mustAcquire(host, holder)
-			if err := tc.report(f, host, holder, grant); !errors.Is(err, ErrStaleBlockVolumeLease) {
-				t.Fatalf("the mount report = %v, want a stale lease", err)
-			}
-			if v := f.volume(f.db.volume); v.Formatted {
-				t.Fatal("a refused mount report marked the volume formatted")
-			}
-		})
+	f := newBlockFixture(t)
+	host, elsewhere := f.cloudHost(firstInstance), f.cloudHost(secondInstance)
+	holder := f.containerOn(host)
+	grant := f.mustAcquire(host, holder)
+	refused := func(when string, from compute.HostID, epoch int64) {
+		t.Helper()
+		if err := f.storage.ReportBlockVolumeMounted(t.Context(), from, holder, epoch); !errors.Is(err, ErrStaleBlockVolumeLease) {
+			t.Fatalf("the mount report %s = %v, want a stale lease", when, err)
+		}
+		if f.volume(f.db.volume).Formatted {
+			t.Fatalf("the refused mount report %s marked the volume formatted", when)
+		}
 	}
+	refused("with an epoch the holder was not given", host, grant.Epoch+1)
+	refused("from a host the volume is not on", elsewhere, grant.Epoch)
+	f.stop(holder, "stopped")
+	refused("after the holder stopped", host, grant.Epoch)
+	f.release(host, holder, grant)
+	refused("after the holder released", host, grant.Epoch)
+	f.mustAcquire(host, f.containerOn(host))
+	refused("after another container took the volume", host, grant.Epoch)
 }
 
 func TestBlockVolumeWithASnapshotBehindItIsNeverFormatted(t *testing.T) {
@@ -630,28 +629,27 @@ func TestBlockVolumeCreatedBeforeACrashIsAdoptedByTag(t *testing.T) {
 
 func TestBlockVolumeThrottlingIsAWaitNotAFailure(t *testing.T) {
 	t.Parallel()
+	f := newBlockFixture(t)
+	host := f.cloudHost(firstInstance)
+	container := f.containerOn(host)
 	for _, action := range []string{"DescribeVolumes", "CreateVolume", "AttachVolume"} {
-		t.Run(action, func(t *testing.T) {
-			t.Parallel()
-			f := newBlockFixture(t)
-			host := f.cloudHost(firstInstance)
-			container := f.containerOn(host)
-			f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
-				return ec2fake.Error(http.StatusServiceUnavailable, "RequestLimitExceeded", "Request limit exceeded."), call.Action == action
-			}
-			if grant, err := f.acquire(host, container); err == nil {
-				t.Fatalf("acquired %+v while EC2 throttled %s", grant, action)
-			}
-			if v := f.volume(f.db.volume); v.Wait == nil || *v.Wait != BlockVolumeThrottled || v.Failure != nil {
-				t.Fatalf("the throttled volume waits for %v with failure %+v, want a throttled wait and no failure", v.Wait, v.Failure)
-			}
+		throttled := false
+		f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+			throttled = throttled || call.Action == action
+			return ec2fake.Error(http.StatusServiceUnavailable, "RequestLimitExceeded", "Request limit exceeded."), call.Action == action
+		}
+		if grant, err := f.acquire(host, container); err == nil {
+			t.Fatalf("acquired %+v while EC2 throttled %s", grant, action)
+		}
+		if v := f.volume(f.db.volume); !throttled || v.Wait == nil || *v.Wait != BlockVolumeThrottled || v.Failure != nil {
+			t.Fatalf("with %s throttled (%v) the volume waits for %v with failure %+v, want a throttled wait and no failure", action, throttled, v.Wait, v.Failure)
+		}
+	}
 
-			f.ec2.Refuse = nil
-			f.mustAcquire(host, container)
-			if v := f.volume(f.db.volume); v.Wait != nil || v.Failure != nil {
-				t.Fatalf("the granted volume = %+v, want no wait and no failure", v)
-			}
-		})
+	f.ec2.Refuse = nil
+	f.mustAcquire(host, container)
+	if v := f.volume(f.db.volume); v.Wait != nil || v.Failure != nil {
+		t.Fatalf("the granted volume = %+v, want no wait and no failure", v)
 	}
 }
 
@@ -709,75 +707,6 @@ func TestBlockVolumeThatCannotLeaveItsHostRecordsWhy(t *testing.T) {
 	}
 }
 
-func TestBlockVolumeLeavesARunningHostOnlyOnceItsHolderReleasedOrItsInstanceEnded(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		busy       bool
-		forceAfter time.Duration
-		change     func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant)
-		stays      BlockVolumeState
-	}{
-		{name: "the holder released", forceAfter: time.Hour, change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
-			f.release(host, holder, grant)
-		}},
-		{name: "the holder released and EC2 has not finished the detach before DetachForceAfter", busy: true, forceAfter: time.Hour, stays: BlockVolumeDetaching,
-			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
-				f.release(host, holder, grant)
-			}},
-		{name: "the holder released and EC2 has not finished the detach after DetachForceAfter", busy: true,
-			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, grant BlockVolumeGrant) {
-				f.release(host, holder, grant)
-			}},
-		{name: "the instance is terminated and EC2 has not finished the detach after DetachForceAfter", busy: true,
-			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, _ BlockVolumeGrant) {
-				f.stop(holder, "host_lost")
-				f.confirmTerminated(host)
-			}},
-		{name: "the holder never released and its host went silent", busy: true, stays: BlockVolumeAttached,
-			change: func(f *blockFixture, host compute.HostID, holder uuid.UUID, _ BlockVolumeGrant) {
-				f.stop(holder, "host_lost")
-				f.lose(host)
-			}},
-		{name: "the holder was stopped and never released", busy: true, stays: BlockVolumeAttached,
-			change: func(f *blockFixture, _ compute.HostID, holder uuid.UUID, _ BlockVolumeGrant) {
-				f.stop(holder, "stopped")
-			}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newBlockFixture(t, func(c *BlockVolumeConfig) { c.DetachForceAfter = tc.forceAfter })
-			first := f.cloudHost(firstInstance)
-			holder := f.containerOn(first)
-			held := f.mustAcquire(first, holder)
-			f.mounted(first, holder, held)
-			f.ec2.SetVolume(held.EC2VolumeID, func(v *ec2fake.Volume) { v.Busy = tc.busy })
-			tc.change(f, first, holder, held)
-
-			second := f.cloudHost(secondInstance)
-			grant, err := f.acquire(second, f.containerOn(second))
-			if tc.stays != "" {
-				if v := f.volume(f.db.volume); err == nil || v.State != tc.stays || f.attachedTo(held.EC2VolumeID) != firstInstance {
-					t.Fatalf("acquire = %+v, %v with the volume %s; want it %s on its first host", grant, err, v.State, tc.stays)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("acquire: %v", err)
-			}
-			if grant.EC2VolumeID != held.EC2VolumeID || grant.Epoch <= held.Epoch || grant.FormatAllowed {
-				t.Fatalf("grant = %+v after %+v, want the same formatted volume under a later epoch", grant, held)
-			}
-			if got := f.attachedTo(grant.EC2VolumeID); got != secondInstance {
-				t.Fatalf("the volume is attached to %q, want %s", got, secondInstance)
-			}
-			if err := f.storage.ReleaseBlockVolume(t.Context(), first, holder, held.Epoch); !errors.Is(err, ErrStaleBlockVolumeLease) {
-				t.Fatalf("the former holder's release = %v, want a stale lease", err)
-			}
-		})
-	}
-}
-
 func TestBlockVolumeGrowsOnceItsHolderMountsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -785,7 +714,6 @@ func TestBlockVolumeGrowsOnceItsHolderMountsIt(t *testing.T) {
 		refusal string
 		wait    BlockVolumeWait
 	}{
-		{name: "at once"},
 		{name: "after EC2 refuses another modification so soon", refusal: "VolumeModificationRateExceeded", wait: BlockVolumeThrottled},
 		{name: "after the account's storage quota is raised", refusal: "VolumeLimitExceeded", wait: BlockVolumeQuota},
 	} {
@@ -800,23 +728,19 @@ func TestBlockVolumeGrowsOnceItsHolderMountsIt(t *testing.T) {
 			}
 			f.mounted(host, container, grant)
 			grown := f.volume(f.db.volume).SizeGiB * 2
-			if tc.refusal != "" {
-				f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
-					return ec2fake.Error(http.StatusBadRequest, tc.refusal, "refused"), call.Action == "ModifyVolume"
-				}
+			f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+				return ec2fake.Error(http.StatusBadRequest, tc.refusal, "refused"), call.Action == "ModifyVolume"
 			}
 			if err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
 				return f.storage.GrowBlockVolume(t.Context(), tx, f.db.volume, grown)
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if tc.refusal != "" {
-				f.passes()
-				if v := f.volume(f.db.volume); v.Wait == nil || *v.Wait != tc.wait || v.Failure != nil || v.SizeGiB == grown {
-					t.Fatalf("the refused volume = %+v, want it waiting as %s at its old size with no failure", v, tc.wait)
-				}
-				f.ec2.Refuse = nil
+			f.passes()
+			if v := f.volume(f.db.volume); v.Wait == nil || *v.Wait != tc.wait || v.Failure != nil || v.SizeGiB == grown {
+				t.Fatalf("the refused volume = %+v, want it waiting as %s at its old size with no failure", v, tc.wait)
 			}
+			f.ec2.Refuse = nil
 			f.passes()
 			held, err := f.storage.HostBlockVolumes(t.Context(), host)
 			if err != nil || len(held) != 1 || held[0].SizeGiB != grown || held[0].Container != container || held[0].Epoch != grant.Epoch {
@@ -860,22 +784,6 @@ func TestBlockVolumeShowsAFilesystemItsHolderCouldNotGrowUntilItGrows(t *testing
 
 func TestBlockVolumeDeletionWaitsForItsFinalSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		fails bool
-	}{
-		{name: "taken at the first attempt"},
-		{name: "taken after an attempt failed", fails: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			deletionWaitsForFinalSnapshot(t, tc.fails)
-		})
-	}
-}
-
-func deletionWaitsForFinalSnapshot(t *testing.T, fails bool) {
-	t.Helper()
 	f := newBlockFixture(t)
 	host := f.cloudHost(firstInstance)
 	container := f.containerOn(host)
@@ -909,25 +817,24 @@ func deletionWaitsForFinalSnapshot(t *testing.T, fails bool) {
 	}
 
 	f.release(host, container, grant)
-	if fails {
+	f.terminate(host)
+	refuse := func(code string) {
 		f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
-			return ec2fake.Error(http.StatusBadRequest, "IncorrectState", "refused"), call.Action == "CreateSnapshot"
+			return ec2fake.Error(http.StatusBadRequest, code, "refused"), call.Action == "CreateSnapshot"
 		}
-		f.terminate(host)
-		f.ec2.Settle()
 		f.passes()
-		v := f.volume(f.db.volume)
-		if v.Failure == nil || v.Failure.Code != BlockVolumeFinalSnapshotFailed || len(f.ec2.Volumes()) != 1 || len(f.ec2.Snapshots()) != 0 {
-			t.Fatalf("with no final snapshot the volume = %+v with failure %+v and EC2 holds %+v, want the volume kept and the failure recorded",
-				v, v.Failure, f.ec2.Volumes())
-		}
-		f.ec2.Refuse = nil
-	} else {
-		f.passes()
-		if taken := f.ec2.Snapshots(); len(taken) != 1 || taken[0].Tags["lazycloud:workspace"] != f.ws.String() {
-			t.Fatalf("with the engine stopped EC2 holds snapshots %+v, want one that names its workspace", taken)
-		}
 	}
+	refuse("RequestLimitExceeded")
+	if v := f.volume(f.db.volume); v.State != BlockVolumeDeleting || len(f.ec2.Volumes()) != 1 {
+		t.Fatalf("before its final snapshot is taken the volume = %+v and EC2 holds %+v, want the volume kept", v, f.ec2.Volumes())
+	}
+	refuse("IncorrectState")
+	v := f.volume(f.db.volume)
+	if v.Failure == nil || v.Failure.Code != BlockVolumeFinalSnapshotFailed || len(f.ec2.Volumes()) != 1 || len(f.ec2.Snapshots()) != 0 {
+		t.Fatalf("with no final snapshot the volume = %+v with failure %+v and EC2 holds %+v, want the volume kept and the failure recorded",
+			v, v.Failure, f.ec2.Volumes())
+	}
+	f.ec2.Refuse = nil
 	f.passes()
 	billingtest.Meter(t, f.pool)
 	f.passes()
@@ -938,39 +845,8 @@ func deletionWaitsForFinalSnapshot(t *testing.T, fails bool) {
 	if err != nil || got.State != BlockVolumeSnapshotReady || got.Volume != nil {
 		t.Fatalf("the final snapshot = %+v, %v, want it ready and outliving its volume", got, err)
 	}
-	if taken, volumes := f.ec2.Snapshots(), f.ec2.Volumes(); len(taken) != 1 || len(volumes) != 0 {
-		t.Fatalf("EC2 holds snapshots %+v and volumes %+v, want the snapshot alone", taken, volumes)
-	}
-}
-
-func TestBlockVolumePassNeedsOneConnection(t *testing.T) {
-	t.Parallel()
-	f := newBlockFixture(t)
-	f.lone = true
-	first := f.cloudHost(firstInstance)
-	holder := f.containerOn(first)
-	held := f.mustAcquire(first, holder)
-	f.mounted(first, holder, held)
-	var backup uuid.UUID
-	err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error {
-		var err error
-		backup, err = f.storage.RequestBlockVolumeSnapshot(t.Context(), tx, BlockVolumeSnapshotRequest{
-			Volume: f.db.volume, Kind: BlockVolumeSnapshotManual,
-		})
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.passes()
-	if got, err := f.storage.GetBlockVolumeSnapshot(t.Context(), f.ws, backup); err != nil || got.State != BlockVolumeSnapshotReady {
-		t.Fatalf("the backup = %+v, %v, want it ready", got, err)
-	}
-	f.stop(holder, "host_lost")
-	f.terminate(first)
-	second := f.cloudHost(secondInstance)
-	if grant := f.mustAcquire(second, f.containerOn(second)); f.attachedTo(grant.EC2VolumeID) != secondInstance {
-		t.Fatalf("the volume is attached to %q, want its new host's instance %s", f.attachedTo(grant.EC2VolumeID), secondInstance)
+	if taken, volumes := f.ec2.Snapshots(), f.ec2.Volumes(); len(taken) != 1 || taken[0].Tags["lazycloud:workspace"] != f.ws.String() || len(volumes) != 0 {
+		t.Fatalf("EC2 holds snapshots %+v and volumes %+v, want the snapshot alone, naming its workspace", taken, volumes)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -58,15 +59,18 @@ func TestAPlatformStoppedOvernightComesBackWithItsDeploymentsVolumesAndSchedules
 	if _, err := p.pool.Exec(ctx, "update schedules set next_fire_at = now() - interval '3 days' where workload_id = $1", uuid.UUID(function)); err != nil {
 		t.Fatal(err)
 	}
-	p = p.restart(serverOptions{hostLoss: true})
+	p = p.restart()
 	p.awaitHost(first)
-	testkit.Eventually(t, "the terminated host to be lost", func() bool {
-		var state string
-		if err := p.pool.QueryRow(ctx, "select state from hosts where id = $1", first).Scan(&state); err != nil {
-			t.Fatal(err)
-		}
-		return state == "lost"
-	})
+	dbtest.Exec(t, p.pool, `
+with serving as (insert into server_heartbeats (server_id, serving_since, seen_at) values (gen_random_uuid(), now() - interval '1 hour', now()))
+update hosts set last_seen_at = now() - interval '1 hour' where id = $1`, first)
+	if err := p.execution.ReleaseLostHosts(ctx, p.logger); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := p.pool.QueryRow(ctx, "select state from hosts where id = $1", first).Scan(&state); err != nil || state != "lost" {
+		t.Fatalf("the terminated host is %q (%v), want lost", state, err)
+	}
 	if status, _, body := p.call(http.MethodGet, p.describe("overnight", apitypes.WorkloadKindEndpoint, "hits").Url, ""); status != http.StatusOK || body != "2" {
 		t.Fatalf("request after the spin-up: %d %s; want the count the volume held before plus one", status, body)
 	}

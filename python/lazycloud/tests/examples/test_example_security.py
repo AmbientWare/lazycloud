@@ -21,27 +21,7 @@ from fastapi.testclient import TestClient
 
 import lazycloud
 
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "coding_agents" / "project"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "company_site" / "project"))
-sys.path.insert(0, str(Path(lazycloud.__file__).parent / "_examples" / "image_studio" / "project"))
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "invoice_reader" / "project")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "lora_fine_tune" / "project")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "purchase_approvals" / "project")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "revenue_dashboard" / "project")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "video_highlights" / "project")
-)
-sys.path.insert(
-    0, str(Path(lazycloud.__file__).parent / "_examples" / "weekly_reports" / "project")
-)
+sys.path.extend(map(str, Path(lazycloud.__file__).parent.glob("_examples/*/python")))
 
 from coding_agents.github_events import signature_matches
 from company_site.waitlist import JoinRequest, signup_id
@@ -162,7 +142,7 @@ def test_purchase_approvals_a_request_is_decided_once_and_amounts_are_exact_cent
         submitted_at=now,
     )
     assert request.amount_cents == 720_050
-    for malformed in ("12.345", "1,00", "-5", "ten"):
+    for malformed in ("12.345", "1,00", "-5", "ten", "\u0667"):
         with pytest.raises(InvalidSubmission):
             parse_dollars(malformed)
 

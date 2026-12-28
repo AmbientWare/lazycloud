@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -10,7 +11,12 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-from lazycloud.control import StorageControlBinding
+from lazycloud._shared.paths import path_within
+from lazycloud.control import (
+    StorageControlBinding,
+    resolve_control_client_config,
+    storage_client,
+)
 
 if TYPE_CHECKING:
     from lazycloud.contracts import api
@@ -173,8 +179,22 @@ class Volume(StorageControlBinding):
     name: str
     mount_path: str | None = None
     workspace: str | None = None
+    read_only: bool = field(default=False, kw_only=True)
+    """Workloads that mount it can read its files and write none."""
     ready: bool = field(default=False, init=False)
     volume_id: str | None = field(default=None, init=False)
+
+    @staticmethod
+    def list_all(*, workspace: str | None = None) -> builtins.list[api.Volume]:
+        """Every volume in the workspace, by name."""
+        from lazycloud.clients.api import pages
+
+        client = storage_client(resolve_control_client_config(workspace=workspace))
+        return [
+            volume
+            for page in pages(lambda cursor: client.list_volumes(cursor=cursor))
+            for volume in page.volumes
+        ]
 
     def get_or_create(self) -> bool:
         self.create()
@@ -188,7 +208,7 @@ class Volume(StorageControlBinding):
         return volume
 
     def export(self) -> VolumeMount:
-        return VolumeMount(name=self.name, mount_path=str(self.path()))
+        return VolumeMount(name=self.name, mount_path=str(self.path()), read_only=self.read_only)
 
     def path(self) -> Path:
         return Path(self.mount_path or _default_mount_path(self.name))
@@ -426,11 +446,10 @@ def _cloud_bucket_config(name: str, config: CloudBucketConfig) -> dict[str, Json
 
 
 def _relative_path(value: str | Path | PurePosixPath) -> PurePosixPath:
-    path = PurePosixPath(str(value).replace("\\", "/"))
-    if path.is_absolute() or ".." in path.parts:
-        msg = f"unsafe volume path: {value}"
-        raise ValueError(msg)
-    return path
+    path = path_within(str(value))
+    if path is None:
+        raise ValueError(f'volume path "{value}" must be relative and stay inside the volume')
+    return PurePosixPath(path)
 
 
 def _path_info(info: api.VolumeFile) -> VolumePathInfo:

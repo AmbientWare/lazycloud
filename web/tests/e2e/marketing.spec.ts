@@ -99,6 +99,27 @@ test("canonical marketing routes are public, responsive, and accessible", async 
   expect(consoleErrors).toEqual([]);
 });
 
+test("choosing an SDK language changes every code sample and is remembered", async ({ page }) => {
+  await page.goto("/platform");
+  const samples = (language: string) =>
+    page.getByRole("tabpanel", { name: language, exact: true }).allInnerTexts();
+  const switches = page.getByRole("tablist", { name: "Code language" });
+  await expect(switches.first()).toBeVisible();
+  const python = await samples("Python");
+  expect(python.length).toBe(await switches.count());
+
+  await switches.last().getByRole("tab", { name: "Go" }).click();
+  await expect(page.getByRole("tabpanel", { name: "Go", exact: true })).toHaveCount(python.length);
+  const go = await samples("Go");
+  expect(python.filter((sample) => go.includes(sample))).toEqual([]);
+
+  await page.reload();
+  await expect(switches.first().getByRole("tab", { name: "Go" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
 test("dashboard entry remains protected while marketing routes stay public", async ({ page }) => {
   const workspaceRequests: string[] = [];
   page.on("request", (request) => {

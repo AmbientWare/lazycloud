@@ -1,82 +1,18 @@
 ---
 name: caucus
-description: Convene three independent Claude delegates to review or judge a piece of work, each from a different seat, then act on what they find and re-review until they are satisfied. Use when the user says "caucus" or "council", or asks for a panel, a second opinion from several reviewers, or judges for code, a design, a document or marketing content.
+description: Convene three independent delegates to judge a piece of work from different seats, act on what they find and repeat until they are satisfied. Use when the user says "caucus" or "council", or asks for a panel, several reviewers or judges.
 ---
 
 # Caucus
 
-A Claude-only form of the `council` skill in t3dotgg/tstack (MIT). That skill gets three views
-by asking a model from each of three providers. Here every delegate is Claude, so the three
-views come from three seats: each delegate judges from one named point of view, on its own, and
-does not see the others' answers or your opinion of the work.
+Fix what you already know is wrong and run the checks first; the caucus judges your best version.
 
-## Before convening
+Start three fresh subagents in parallel, not forks, which carry your conclusions. Use the seats the user names, or three views that would disagree usefully. For code: correctness under failure and concurrency, the simplest design that fits the repo's rules, and the person who runs or calls it.
 
-Fix what you already know is wrong and run the relevant checks. The caucus reviews your best
-current version; do not spend a round on problems you could have named yourself. If the user
-wants the work thrown out and rethought, skip this.
+Give each one the request, paths to the work, its seat and what it answers for, and what it cannot observe. Ask for a score out of 10, findings in order of importance with where and what would fix each, and what it would keep. Delegates are read-only. Don't tell them your opinion, the other seats' findings or the score you expect. If you can't start three, say so rather than filling a seat yourself.
 
-## Seats
+Confirm each finding against the work before acting on it, and don't edit files a delegate is still reading. Make the changes you agree with, decline ideas that widen the scope, then run a new round with new delegates in the same seats. Stop when all are satisfied or a round brings nothing you agree with. After three rounds without that, ask the user.
 
-Three delegates, started in parallel as fresh subagents (not forks: a fork carries your
-conclusions). If the user or another skill names the seats, use those.
-Otherwise choose three views that would disagree usefully about
-this work, and say what each is accountable for. For code: correctness (does it do what it
-claims, under failure and concurrency), design (is this the simplest shape that fits the
-codebase's rules), and the operator or user (what breaks for the person who runs or calls it).
+Report the scores per seat and round, what all three found, where they disagreed and which side you took, and what you declined. Put it in the PR description if there is one. Scores compare rounds; they don't prove the work is good.
 
-Give each delegate:
-
-- the request and the work itself: paths to read, not your summary of them;
-- its seat: whose view it holds and what it is accountable for;
-- the evidence it may rely on and what it cannot observe;
-- what to return: a score out of 10, findings ordered by how much they matter, each with where
-  it is and what would fix it, and what it would not change;
-- read-only: a delegate reviews, it does not edit.
-
-Do not tell a delegate what you think of the work, what the other seats are finding, or what
-score you expect. If you cannot start three delegates, say so instead of filling a seat yourself.
-
-## While they work
-
-Do not wait idle on the first result. Check each finding against the work as it arrives: a
-delegate can be wrong, and a finding you cannot confirm is not a finding. Do not edit files a
-delegate is still reading.
-
-## After a round
-
-Report the scores, the findings all three share, the findings only one raised, and where they
-disagree. A disagreement between seats is information; say which side you take and why, and do
-not average it away.
-
-Make the changes you agree with, then convene a fresh round on the result: new delegates, same
-seats. A full review pass is one round. Stop when every delegate is satisfied, or when a round
-brings back nothing you agree needs changing. Three rounds without that is a sign the brief is
-wrong: stop and ask the user.
-
-Keep scope still. A caucus always has one more idea; your job is to take the findings that make
-this piece of work do its job and decline the rest, saying which you declined.
-
-Record the rounds in the PR description or the project's review record.
-If neither exists, include them in the final reply.
-
-```markdown
-## Caucus
-
-Rounds: 2
-
-| Seat | Round 1 | Round 2 |
-| --- | --- | --- |
-| Developer in the audience | 6/10 | 8/10 |
-| Performance marketer | 7/10 | 9/10 |
-| Editor | 5/10 | 8/10 |
-```
-
-If a delegate gives no score, write `no score`. Do not invent one.
-
-## What it is worth
-
-Three delegates of one model share that model's blind spots. A caucus catches what one reviewer
-misses and what the author is too close to see; it does not replace the person whose work or
-taste it is. Scores are the model grading its own kind of work: use them to compare rounds and
-versions, not as proof the work is good.
+Adapted from the `council` skill in t3dotgg/tstack under the MIT license beside this file.

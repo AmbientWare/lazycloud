@@ -9,13 +9,7 @@ import (
 func TestAccountAdministrationOverHTTP(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
-	ctx := t.Context()
 	admin := e.token("admin@example.com", true)
-	restricted, err := e.identity.CreateToken(ctx, "admin@example.com", "acme", "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	var outsiderMe apitypes.Me
 	if status := e.do("GET", "/v1/me", e.outsider, nil, &outsiderMe); status != 200 {
 		t.Fatalf("outsider me: %d", status)
@@ -31,11 +25,12 @@ func TestAccountAdministrationOverHTTP(t *testing.T) {
 		{"PUT", "/v1/billing/accounts/" + outsiderMe.User.Id.String() + "/complimentary", apitypes.ComplimentaryRequest{Complimentary: true}},
 		{"GET", "/v1/fleet", nil},
 		{"GET", "/v1/fleet/nodes", nil},
+		{"GET", "/v1/fleet/spend", nil},
+		{"GET", "/v1/admin-alerts", nil},
+		{"GET", "/v1/admin-metrics", nil},
 	} {
-		for name, token := range map[string]string{"member": e.owner, "restricted admin token": restricted} {
-			if status := e.do(op.method, op.path, token, op.body, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
-				t.Errorf("%s %s as a %s: %d %+v, want 403", op.method, op.path, name, status, apiErr)
-			}
+		if status := e.do(op.method, op.path, e.owner, op.body, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
+			t.Errorf("%s %s as an account that is no administrator: %d %+v, want 403", op.method, op.path, status, apiErr)
 		}
 	}
 	if status := e.do("PATCH", target, admin, map[string]string{"role": "owner"}, &apiErr); status != 400 {

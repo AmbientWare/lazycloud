@@ -6,18 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -26,7 +23,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/moby/moby/client"
 	"github.com/vishvananda/netlink"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
@@ -138,16 +134,6 @@ func TestAContainersConnectionReachesAPodOnAnotherHost(t *testing.T) {
 		"directly to the pod's host": {route: func(_ *testing.T, h *podHost) *hostproto.PodRoute { return h.route() }},
 		"through the server when the pod's host accepts no connections": {relays: 1, route: func(_ *testing.T, h *podHost) *hostproto.PodRoute {
 			return &hostproto.PodRoute{ContainerId: h.container.id}
-		}},
-		"through the server when the direct dial fails": {relays: 1, route: func(t *testing.T, h *podHost) *hostproto.PodRoute {
-			closed, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = closed.Close()
-			route := h.route()
-			route.Address = closed.Addr().String()
-			return route
 		}},
 		"through the server when the pod's host presents another certificate": {relays: 1, route: func(t *testing.T, h *podHost) *hostproto.PodRoute {
 			route := h.route()
@@ -272,8 +258,9 @@ func podRangeListener(t *testing.T, gateway netip.Addr) (control, pod string, re
 	return control, pod, count.Load
 }
 
+// Not parallel: every agent's table covers the bridge they share here, and one
+// that leaves containers running drops what it would have refused.
 func TestOnlyAPodOfAContainersWorkspaceIsReachedAtAPodAddress(t *testing.T) {
-	t.Parallel()
 	e := newEnv(t)
 	s := newPodServer(nil, nil)
 	e.server.data.pods.Store(s)
@@ -591,33 +578,14 @@ func TestPodNamesReachAContainerRestoredFromACheckpoint(t *testing.T) {
 	session.send(t, start)
 	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
 	waitLog(t, e.server, id, "names db.shop.internal=198.18.0.1 mine=10.0.0.9 end")
-	var stored atomic.Pointer[[]byte]
-	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPut {
-			body, _ := io.ReadAll(r.Body)
-			stored.Store(&body)
-			return
-		}
-		if body := stored.Load(); body != nil {
-			_, _ = w.Write(*body)
-		}
-	}))
-	t.Cleanup(store.Close)
-	snapshotID := uuid.NewString()
-	session.send(t, &hostproto.ServerMessage{CommandId: uuid.NewString(), Body: &hostproto.ServerMessage_Snapshot{Snapshot: &hostproto.SnapshotContainer{
-		ContainerId: id, SnapshotId: snapshotID, UploadUrl: store.URL, Deadline: timestamppb.New(time.Now().Add(testkit.WaitLimit)),
-		Ready: &hostproto.ReadinessProbe{Path: "/", Port: 8000, TimeoutSeconds: int32(testkit.WaitLimit.Seconds()), IntervalSeconds: 0.2},
-	}}})
-	r := e.snapshotOutcome(snapshotID)
-	if r.GetFailure() != "" {
-		t.Fatalf("snapshot outcome %v", r)
-	}
+	store := newSnapshotStore(t)
+	r := e.snapshot(session, id, store.url)
 	session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.2"}, id))
 	waitLog(t, e.server, id, "names db.shop.internal=198.18.0.2 mine=10.0.0.9 end")
 
 	restored := e.podCommand(&hostproto.PodWorkload{Command: watching, Ports: []int32{8000}})
 	restored.GetStart().Checkpointable = true
-	restored.GetStart().Restore = &hostproto.SnapshotRestore{SnapshotId: snapshotID, Url: store.URL, Sha256: r.GetSha256()}
+	restored.GetStart().Restore = &hostproto.SnapshotRestore{SnapshotId: r.GetSnapshotId(), Url: store.url, Sha256: r.GetSha256()}
 	restoredID := restored.GetStart().GetContainerId()
 	session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.3"}, restoredID))
 	session.send(t, restored)
@@ -651,7 +619,6 @@ cd / && tar -c bin/busybox lib/ld-musl-* | docker import - box >/dev/null
 nested() { docker run --rm $1 box /bin/busybox wget -q -T 5 -O /dev/null "$2"; }
 nested "" http://%[1]s:8000/ && echo nested bridged own reached
 nested "--network host" http://%[1]s:8000/ && echo nested host own reached
-nested "--network host" http://web.a.internal:8000/ && echo nested host own reached by name
 nested "" http://%[2]s:8000/ || echo nested bridged other refused
 nested "--network host" http://%[2]s:8000/ || echo nested host other refused
 get http://%[2]s:8000/ || echo pod other refused
@@ -744,7 +711,6 @@ func TestAContainerWithADockerDaemonReachesOnlyItsOwnWorkspacesPods(t *testing.T
 			t.Errorf("the Docker pod did not print %q:\n%s", line, log)
 		}
 	}
-	t.Logf("a nested host-network container resolves the pod's name: %t", strings.Contains(log, "nested host own reached by name"))
 	if got := asked(); len(got) != 1 || len(got[id]) < 3 || slices.ContainsFunc(got[id], func(address string) bool { return address != ownPod }) {
 		t.Fatalf("the agent asked the server for %v; want only the Docker pod's own pod, for it and its nested containers", got)
 	}

@@ -22,7 +22,7 @@ def image_list(
         [
             item.id,
             item.kind.value,
-            item.python_version or "-",
+            f"Python {item.python_version}" if item.python_version else "",
             item.architecture.value,
             "ready" if item.ready else "not ready",
             timestamp(item.created_at),
@@ -32,7 +32,7 @@ def image_list(
     emit(
         ctx,
         payload=[item.model_dump(mode="json") for item in images],
-        view=table("Images", ["id", "kind", "python", "type", "status", "created"], rows),
+        view=table("Images", ["id", "kind", "language", "type", "status", "created"], rows),
     )
 
 

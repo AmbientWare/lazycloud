@@ -16,45 +16,32 @@ func TestAgentReleasesRollOutInStagesAndUpdatingHostsStayUnlost(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	o := newOwners(t, machineConfig())
-	release := compute.AgentRelease{Version: "2.0.0", SHA256: map[string]string{"amd64": strings.Repeat("c", 64)}, RolloutPercent: 50}
-	if err := o.compute.PublishAgentRelease(ctx, release); err != nil {
-		t.Fatal(err)
-	}
-	reached := 0
-	var updating compute.HostID
-	for range 40 {
-		host := compute.NewTestHost(t, o.pool, compute.TestHost{})
+	host := compute.NewTestHost(t, o.pool, compute.TestHost{})
+	bucket := dbtest.One[int](t, o.pool, "select rollout_bucket from hosts where id = $1", uuid.UUID(host))
+	offeredAt := func(percent int) bool {
+		t.Helper()
+		if err := o.compute.PublishAgentRelease(t.Context(), compute.AgentRelease{
+			Version: "2.0.0", SHA256: map[string]string{"amd64": strings.Repeat("c", 64)}, RolloutPercent: percent,
+		}); err != nil {
+			t.Fatal(err)
+		}
 		openAgent(t, o, host, "1.0.0", "")
-		update, err := o.compute.OfferUpdate(ctx, host)
+		update, err := o.compute.OfferUpdate(t.Context(), host)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if update != nil {
-			reached++
-			updating = host
-		}
+		return update != nil
 	}
-	if reached == 0 || reached == 40 {
-		t.Fatalf("a 50%% rollout reached %d of 40 hosts", reached)
+	if !offeredAt(bucket + 1) {
+		t.Fatal("a rollout that reaches the host did not offer it the release")
 	}
-	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(updating))
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(host))
 	dbtest.ServingServer(t, o.pool)
-	stale, err := compute.StaleHosts(ctx, o.pool, nil, 100)
-	if err != nil {
-		t.Fatal(err)
+	if stale, err := compute.StaleHosts(ctx, o.pool, nil, 100); err != nil || len(stale) != 0 {
+		t.Fatalf("stale hosts %v (%v), want none while the host restarts into its update", stale, err)
 	}
-	for _, h := range stale {
-		if h.ID == updating {
-			t.Fatal("a host restarting into an update counted as stale")
-		}
-	}
-	release.RolloutPercent = 0
-	if err := o.compute.PublishAgentRelease(ctx, release); err != nil {
-		t.Fatalf("narrow the rollout: %v", err)
-	}
-	openAgent(t, o, updating, "1.0.0", "")
-	if update, err := o.compute.OfferUpdate(ctx, updating); err != nil || update != nil {
-		t.Fatalf("a 0%% rollout offered %+v %v", update, err)
+	if offeredAt(bucket) {
+		t.Fatal("a rollout narrowed to end before the host still offered it the release")
 	}
 
 	build := func(version, agent string) string {
@@ -271,7 +258,5 @@ func openAgent(t *testing.T, o owners, host compute.HostID, version, rejected st
 	if rejected != "" {
 		open.AgentRejected = &rejected
 	}
-	if _, err := o.compute.OpenSession(t.Context(), host, open); err != nil {
-		t.Fatal(err)
-	}
+	openSession(t, o, host, open)
 }

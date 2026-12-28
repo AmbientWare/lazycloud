@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 )
@@ -47,6 +46,46 @@ func placementScoreReply(scores map[string]int) ec2fake.Reply {
 	return ec2fake.OK(b.String())
 }
 
+// boughtZone refreshes prices where only two us-east-2 zones quote one type
+// and returns the zone the capacity pass buys Spot work a host in.
+func boughtZone(t *testing.T, dearPrice string, scores map[string]int, setup func(owners)) string {
+	t.Helper()
+	const quoted = "c6a.2xlarge"
+	o, emulator, _ := launchFleet(t)
+	prices := map[string]string{"use2-az1": "0.100000", "use2-az2": dearPrice}
+	emulator.On("DescribeSpotPriceHistory", func(call ec2fake.Call) ec2fake.Reply {
+		zone := call.Form.Get("AvailabilityZoneId")
+		if price, ok := prices[zone]; ok {
+			return spotPriceReply([4]string{quoted, price, "2026-10-07T12:00:00Z", zone})
+		}
+		return spotPriceReply()
+	})
+	emulator.On("GetSpotPlacementScores", func(call ec2fake.Call) ec2fake.Reply {
+		types := ec2fake.List(call.Form, "InstanceType")
+		gpu := len(types) == 1 && (types[0][0] == 'g' || types[0][0] == 'p')
+		if call.Form.Get("SingleAvailabilityZone") != "true" || call.Form.Get("TargetCapacity") != "1" ||
+			!slices.Equal(ec2fake.List(call.Form, "RegionName"), []string{"us-east-2", "us-west-1"}) || (len(types) < 3 && !gpu) {
+			t.Errorf("GetSpotPlacementScores %v, want one instance of a GPU type or a shape of three types or more in every fleet region", call.Form)
+		}
+		if slices.Contains(types, quoted) {
+			return placementScoreReply(scores)
+		}
+		return placementScoreReply(nil)
+	})
+	if _, err := o.compute.RefreshSpotPrices(t.Context(), discard()); err != nil {
+		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(o)
+	}
+	dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+	container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 4000, 8*gib)
+	plan(t, o)
+	return dbtest.One[string](t, o.pool, `
+select h.availability_zone_id from hosts h join containers c on c.capacity_host_id = h.id
+where c.id = $1 and h.market = 'spot' and h.instance_type = $2`, container, quoted)
+}
+
 func TestPlacementScoresRankAScarcePoolBelowASlightlyDearerOne(t *testing.T) {
 	t.Parallel()
 	// AWS answers with at most ten zones, the best scored.
@@ -64,46 +103,18 @@ func TestPlacementScoresRankAScarcePoolBelowASlightlyDearerOne(t *testing.T) {
 		{"scored 1", "0.150000", map[string]int{"use2-az1": 1, "use2-az2": 2}, "use2-az2"},
 		{"left out", "0.150000", full, "use2-az2"},
 	} {
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
-		prices := map[string]string{"use2-az1": "0.100000", "use2-az2": c.dearPrice}
-		emulator.On("DescribeSpotPriceHistory", func(call ec2fake.Call) ec2fake.Reply {
-			zone := call.Form.Get("AvailabilityZoneId")
-			if price, ok := prices[zone]; ok {
-				return spotPriceReply([4]string{"c6a.2xlarge", price, "2026-10-07T12:00:00Z", zone})
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if got := boughtZone(t, c.dearPrice, c.scores, nil); got != c.want {
+				t.Errorf("bought in %s, want %s", got, c.want)
 			}
-			return spotPriceReply()
 		})
-		emulator.On("GetSpotPlacementScores", func(call ec2fake.Call) ec2fake.Reply {
-			types := ec2fake.List(call.Form, "InstanceType")
-			gpu := len(types) == 1 && (types[0][0] == 'g' || types[0][0] == 'p')
-			if call.Form.Get("SingleAvailabilityZone") != "true" || call.Form.Get("TargetCapacity") != "1" ||
-				!slices.Equal(ec2fake.List(call.Form, "RegionName"), []string{"us-east-2", "us-west-1"}) || (len(types) < 3 && !gpu) {
-				t.Errorf("GetSpotPlacementScores %v, want one instance of a GPU type or a shape of three types or more in every fleet region", call.Form)
-			}
-			if slices.Contains(types, "c6a.2xlarge") {
-				return placementScoreReply(c.scores)
-			}
-			return placementScoreReply(nil)
-		})
-		if _, err := o.compute.RefreshSpotPrices(t.Context(), discard()); err != nil {
-			t.Fatal(err)
-		}
-		alice := newUser(t, o.pool, "alice@example.com")
-		dev := newWorkspace(t, o.pool, "dev", alice)
-		container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 4000, 8*gib)
-		plan(t, o)
-		got := dbtest.One[string](t, o.pool, `
-select h.instance_type || ' ' || h.market || ' ' || h.availability_zone_id
-from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1`, container)
-		if want := "c6a.2xlarge spot " + c.want; got != want {
-			t.Errorf("%s: bought %s, want %s", c.name, got, want)
-		}
 	}
 }
 
 func TestSpotPricesKeepTheLatestQuotePerZoneAndAFailedRegionKeepsItsPrices(t *testing.T) {
 	t.Parallel()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
+	o, emulator, _ := launchFleet(t)
 	dbtest.Exec(t, o.pool, `insert into spot_prices values ('us-west-1', 'usw1-az3', 'm7i.large', 40000, now() - interval '20 minutes', now() - interval '20 minutes')`)
 	emulator.On("DescribeSpotPriceHistory", func(call ec2fake.Call) ec2fake.Reply {
 		if call.Form.Get("StartTime") == "" || call.Form.Get("ProductDescription.1") != "Linux/UNIX" {
@@ -168,30 +179,16 @@ func TestAZoneAnotherAccountWasRefusedInCoolsForEveryAccount(t *testing.T) {
 		{"refusal ended", "use2-az1", "-1 minute", "use2-az1"},
 		{"no zone named, so the refusal is that account's alone", "", "10 minutes", "use2-az1"},
 	} {
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
-		prices := map[string]string{"use2-az1": "0.100000", "use2-az2": "0.110000"}
-		emulator.On("DescribeSpotPriceHistory", func(call ec2fake.Call) ec2fake.Reply {
-			zone := call.Form.Get("AvailabilityZoneId")
-			if price, ok := prices[zone]; ok {
-				return spotPriceReply([4]string{"c6a.2xlarge", price, "2026-10-07T12:00:00Z", zone})
-			}
-			return spotPriceReply()
-		})
-		emulator.On("GetSpotPlacementScores", func(ec2fake.Call) ec2fake.Reply { return placementScoreReply(nil) })
-		if _, err := o.compute.RefreshSpotPrices(t.Context(), discard()); err != nil {
-			t.Fatal(err)
-		}
-		dbtest.Exec(t, o.pool, `insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason)
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			got := boughtZone(t, "0.110000", nil, func(o owners) {
+				dbtest.Exec(t, o.pool, `
+insert into capacity_cooldowns (connection_key, region, availability_zone_id, instance_type, market, until, cooled_for, reason)
 values ($1, 'us-east-2', $2, 'c6a.2xlarge', 'spot', now() + $3::interval, interval '10 minutes', 'refused')`, uuid.NewString(), c.zone, c.until)
-		alice := newUser(t, o.pool, "alice@example.com")
-		dev := newWorkspace(t, o.pool, "dev", alice)
-		container := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), 4000, 8*gib)
-		plan(t, o)
-		got := dbtest.One[string](t, o.pool, `
-select h.instance_type || ' ' || h.market || ' ' || h.availability_zone_id
-from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1`, container)
-		if want := "c6a.2xlarge spot " + c.want; got != want {
-			t.Errorf("%s: bought %s, want %s", c.name, got, want)
-		}
+			})
+			if got != c.want {
+				t.Errorf("bought in %s, want %s", got, c.want)
+			}
+		})
 	}
 }

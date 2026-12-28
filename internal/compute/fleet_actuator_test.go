@@ -18,7 +18,7 @@ import (
 
 func reserveFleet(t *testing.T) (owners, *ec2fake.Emulator, *ec2fake.EC2) {
 	t.Helper()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
+	o, emulator, _ := launchFleet(t)
 	return o, emulator, ec2fake.New(emulator)
 }
 
@@ -543,7 +543,7 @@ func TestReconcileLeavesAHostThatMovedSinceItsSnapshot(t *testing.T) {
 
 	t.Run("a launch recorded while EC2 was listed", func(t *testing.T) {
 		t.Parallel()
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
+		o, emulator, _ := launchFleet(t)
 		host := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseRequested, Region: "us-east-2"})
 		const instance = "i-0000000000000b101"
 		emulator.On("DescribeInstances", func(call ec2fake.Call) ec2fake.Reply {

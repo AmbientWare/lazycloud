@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"maps"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
 const (
@@ -11,55 +14,76 @@ const (
 	maxCancelled       = 4096
 )
 
+type attemptPhase int
+
+const (
+	attemptRunning attemptPhase = iota
+	attemptCompleting
+	// attemptCancelling holds its slot until the supervisor answers the cancel.
+	attemptCancelling
+)
+
 type attempts struct {
 	slots int
 
-	mu         sync.Mutex
-	active     map[string]struct{}
-	completing map[string]struct{}
-	cancelled  cancelledAttempts
+	mu       sync.Mutex
+	active   map[string]attemptPhase
+	starting int
+	// answersCancels is whether the supervisor says when a cancelled attempt
+	// left its slot. One from before an agent update does not.
+	answersCancels bool
+	cancelled      cancelledAttempts
 }
 
 func newAttempts(slots int) *attempts {
 	return &attempts{
-		slots:      slots,
-		active:     make(map[string]struct{}),
-		completing: make(map[string]struct{}),
-		cancelled:  cancelledAttempts{at: make(map[string]time.Time)},
+		slots:     slots,
+		active:    make(map[string]attemptPhase),
+		cancelled: cancelledAttempts{at: make(map[string]time.Time)},
 	}
 }
 
-func (s *attempts) reconcile(reported, queued []string, now time.Time) int {
+// reconcile takes a supervisor's word for what its slots hold, but for the
+// attempts sent to it that it may not have read yet. It returns the attempts
+// the supervisor still runs though they were cancelled.
+func (s *attempts) reconcile(ready *hostproto.SlotsReady, unread []string, now time.Time) (uncancelled []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	active := map[string]struct{}{}
-	for _, attempt := range reported {
-		if !s.cancelled.has(attempt, now) {
-			active[attempt] = struct{}{}
+	s.starting, s.answersCancels = int(ready.GetStartingSlots()), ready.StartingSlots != nil
+	maps.DeleteFunc(s.active, func(_ string, phase attemptPhase) bool { return phase != attemptCompleting })
+	for _, attempt := range slices.Concat(ready.GetRunningAttempts(), unread) {
+		if _, completing := s.active[attempt]; completing {
+			continue
+		}
+		s.active[attempt] = attemptRunning
+		if s.cancelled.has(attempt, now) {
+			s.awaitCancelLocked(attempt)
+			uncancelled = append(uncancelled, attempt)
 		}
 	}
-	for _, attempt := range queued {
-		active[attempt] = struct{}{}
-	}
-	for attempt := range s.completing {
-		active[attempt] = struct{}{}
-	}
-	s.active = active
-	return len(active)
+	return uncancelled
+}
+
+func (s *attempts) setStarting(slots int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.starting = slots
 }
 
 func (s *attempts) free() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.slots - len(s.active)
+	return s.slots - len(s.active) - s.starting
 }
 
 func (s *attempts) running() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	running := make([]string, 0, len(s.active))
-	for attempt := range s.active {
-		running = append(running, attempt)
+	var running []string
+	for attempt, phase := range s.active {
+		if phase != attemptCancelling {
+			running = append(running, attempt)
+		}
 	}
 	slices.Sort(running)
 	return running
@@ -71,7 +95,7 @@ func (s *attempts) claim(attempt string, now time.Time) bool {
 	if s.cancelled.has(attempt, now) {
 		return false
 	}
-	s.active[attempt] = struct{}{}
+	s.active[attempt] = attemptRunning
 	return true
 }
 
@@ -79,32 +103,43 @@ func (s *attempts) cancel(attempt string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cancelled.add(attempt, now)
-	delete(s.active, attempt)
+	if phase, active := s.active[attempt]; active && phase == attemptRunning {
+		s.awaitCancelLocked(attempt)
+	}
 }
 
-func (s *attempts) finish(attempt string) (wanted, completing bool) {
+func (s *attempts) awaitCancelLocked(attempt string) {
+	if s.answersCancels {
+		s.active[attempt] = attemptCancelling
+	} else {
+		delete(s.active, attempt)
+	}
+}
+
+func (s *attempts) finish(attempt string) (wanted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, running := s.active[attempt]
-	_, completing = s.completing[attempt]
-	if !running || completing {
-		return false, completing
+	phase, active := s.active[attempt]
+	switch {
+	case active && phase == attemptRunning:
+		s.active[attempt] = attemptCompleting
+		return true
+	case phase == attemptCancelling:
+		delete(s.active, attempt)
 	}
-	s.completing[attempt] = struct{}{}
-	return true, false
+	return false
 }
 
 func (s *attempts) done(attempt string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.active, attempt)
-	delete(s.completing, attempt)
 }
 
 func (s *attempts) clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.active = map[string]struct{}{}
+	clear(s.active)
 }
 
 type cancelledAttempts struct {

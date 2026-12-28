@@ -1,6 +1,7 @@
 package databases_test
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -22,7 +23,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
-	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
 type fixture struct {
@@ -50,7 +50,7 @@ func withoutTCPEdge(_ *storage.Config, config *databases.Config) { config.Public
 func newFixture(t *testing.T, options ...option) *fixture {
 	t.Helper()
 	f := &fixture{t: t, pool: dbtest.New(t), logger: slog.New(slog.DiscardHandler)}
-	store := storagetest.Config(t)
+	store := storage.Config{}
 	store.BlockVolumes, f.ec2 = databasestest.BlockVolumes(t)
 	config := databases.DefaultConfig()
 	tcp, err := edge.ParseTCPAddress("tls://tcp.lazycloud.test:1995")
@@ -80,11 +80,26 @@ func largest() string {
 	return sizes[len(sizes)-1].Name
 }
 
-func (f *fixture) postgres() databases.Database {
+func (f *fixture) create(engine apitypes.DatabaseEngine, ha bool) databases.Database {
 	f.t.Helper()
 	db, err := f.databases.Create(f.t.Context(), f.ws, databases.CreateRequest{
-		Name: "orders", Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable, VolumeGiB: new(int32(20)),
+		Name: "orders", Engine: engine, Size: smallest(), Mode: databases.ModeDurable, VolumeGiB: new(int32(20)),
+		HighAvailability: ha,
 	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return db
+}
+
+func (f *fixture) postgres() databases.Database {
+	f.t.Helper()
+	return f.create(apitypes.Postgres, false)
+}
+
+func (f *fixture) update(id databases.ID, req databases.UpdateRequest) databases.Database {
+	f.t.Helper()
+	db, err := f.databases.Update(f.t.Context(), f.ws, id, req)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -128,7 +143,27 @@ func (f *fixture) count(table, where string, args ...any) int {
 	return dbtest.One[int](f.t, f.pool, "select count(*)::int from "+table+" where "+where, args...)
 }
 
-func (f *fixture) workloadState(db databases.Database) control.WorkloadState {
+func (f *fixture) secretValues(names ...string) map[string]string {
 	f.t.Helper()
-	return control.WorkloadState(dbtest.One[string](f.t, f.pool, `select desired_state from workloads where id = $1`, uuid.UUID(db.Workload)))
+	values, err := f.secrets.Resolve(f.t.Context(), f.ws, names)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return values
+}
+
+func (f *fixture) workload(id control.WorkloadID) control.WorkloadState {
+	f.t.Helper()
+	return control.WorkloadState(dbtest.One[string](f.t, f.pool, `select desired_state from workloads where id = $1`, uuid.UUID(id)))
+}
+
+func (f *fixture) releasedSpec(id control.WorkloadID) apitypes.WorkloadSpec {
+	f.t.Helper()
+	raw := dbtest.One[[]byte](f.t, f.pool, `
+select r.spec from workloads w join releases r on r.id = w.active_release_id where w.id = $1`, uuid.UUID(id))
+	var spec apitypes.WorkloadSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		f.t.Fatal(err)
+	}
+	return spec
 }

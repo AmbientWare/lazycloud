@@ -1,17 +1,10 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"fmt"
-	"maps"
-	"slices"
+	"regexp"
 	"strconv"
-	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -19,30 +12,29 @@ import (
 
 // A second replica adds no idle passes: only the elected leader runs timed
 // passes. Every pass is at least one transaction, so idle database load
-// does not grow with replicas.
+// does not grow with replicas. Nothing wakes the host loss loop, so its
+// passes after the first are all timed.
 func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 	pool := dbtest.New(t)
 	schedulerEnv(t, pool)
-	rollupCurrent(t, pool)
-	release := holdLeadership(t, pool)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	var metrics []string
-	var stops []func()
-	for range 2 {
+	var metrics [2]string
+	var stops [2]func()
+	for i := range metrics {
 		health, scrape := testkit.FreeAddr(t), testkit.FreeAddr(t)
 		t.Setenv("LAZYCLOUD_HEALTH_ADDR", health)
 		t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
-		stops = append(stops, runScheduler(ctx, t, testTicks()))
+		stops[i] = runScheduler(ctx, t, testTicks())
 		waitOK(t, "http://"+health+"/readyz")
-		metrics = append(metrics, "http://"+scrape+"/metrics")
+		metrics[i] = "http://" + scrape + "/metrics"
 	}
-	release()
-	leader, before := led(t, metrics)
-	standby := total(passes(t, metrics[1-leader]))
-	passesUntil(t, metrics[leader], "host_loss", before["host_loss"]+2)
-	if n := total(passes(t, metrics[1-leader])) - standby; n > 1 {
-		t.Errorf("the standby ran %v idle passes", n)
+	counts := testkit.Await(t, "one replica runs timed passes", func() ([2]int, bool) {
+		n := [2]int{passes(t, metrics[0])["host_loss"], passes(t, metrics[1])["host_loss"]}
+		return n, max(n[0], n[1]) >= 5
+	})
+	if min(counts[0], counts[1]) != 1 {
+		t.Errorf("the replicas ran %v host loss passes, want the standby to run only its first", counts)
 	}
 
 	cancel()
@@ -51,66 +43,18 @@ func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 	}
 }
 
-func rollupCurrent(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), "update container_metric_rollup set rolled_through = date_trunc('minute', now() - interval '2 minutes')"); err != nil {
-		t.Fatal(err)
-	}
-}
+var passCount = regexp.MustCompile(`(?m)^lazycloud_scheduler_pass_seconds_count\{pass="([^"]+)".*\} (\d+)$`)
 
-func led(t *testing.T, urls []string) (int, map[string]float64) {
-	t.Helper()
-	var leader int
-	var counts map[string]float64
-	testkit.Eventually(t, "a replica runs every loop's lead pass", func() bool {
-		for i, url := range urls {
-			counts = passes(t, url)
-			if !slices.ContainsFunc(slices.Collect(maps.Values(counts)), func(n float64) bool { return n < 2 }) {
-				leader = i
-				return true
-			}
-		}
-		return false
-	})
-	return leader, counts
-}
-
-func passesUntil(t *testing.T, url, loop string, n float64) {
-	t.Helper()
-	testkit.Await(t, fmt.Sprintf("%s finishes %v passes", loop, n), func() (map[string]float64, bool) {
-		counts := passes(t, url)
-		return counts, counts[loop] >= n
-	})
-}
-
-func total(counts map[string]float64) float64 {
-	n := 0.0
-	for _, c := range counts {
-		n += c
-	}
-	return n
-}
-
-func passes(t *testing.T, url string) map[string]float64 {
+func passes(t *testing.T, url string) map[string]int {
 	t.Helper()
 	_, body, _ := testkit.Get(t, url, nil)
-	out := map[string]float64{}
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	for scanner.Scan() {
-		line := scanner.Text()
-		if !strings.HasPrefix(line, "lazycloud_scheduler_pass_seconds_count{pass=\"") {
-			continue
-		}
-		loop, _, _ := strings.Cut(strings.TrimPrefix(line, "lazycloud_scheduler_pass_seconds_count{pass=\""), "\"")
-		fields := strings.Fields(line)
-		n, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+	out := map[string]int{}
+	for _, m := range passCount.FindAllStringSubmatch(string(body), -1) {
+		n, err := strconv.Atoi(m[2])
 		if err != nil {
 			t.Fatal(err)
 		}
-		out[loop] = n
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
+		out[m[1]] = n
 	}
 	return out
 }

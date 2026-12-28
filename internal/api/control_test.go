@@ -74,8 +74,10 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 		detail.Release.Spec.Handler == nil || detail.Http != nil {
 		t.Fatalf("describe: %d %+v", status, detail)
 	}
-	if release.Url == nil || detail.Release.Url == nil || *detail.Release.Url != *release.Url {
-		t.Fatalf("deploy names the function's URL %v and the workload names %v", release.Url, detail.Release.Url)
+	for where, url := range map[string]*string{"the release": detail.Release.Url, "the workload": detail.Workload.Url, "the list": workloads.Workloads[0].Url} {
+		if release.Url == nil || url == nil || *url != *release.Url {
+			t.Fatalf("deploy names the function's URL %v and %s names %v", release.Url, where, url)
+		}
 	}
 	for _, other := range []string{"/v1/workspaces/acme/apps/reports/workloads/endpoint/summarize_sales", "/v1/workspaces/acme/apps/reports/workloads/function/other"} {
 		if status := e.do("GET", other, e.owner, nil, &apiErr); status != http.StatusNotFound {

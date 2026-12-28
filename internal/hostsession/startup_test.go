@@ -2,17 +2,13 @@ package hostsession_test
 
 import (
 	"crypto/ed25519"
-	"io"
-	"log"
 	"log/slog"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	memregistry "github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/uuid"
@@ -26,14 +22,13 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func TestAStartingServerConvertsTheManagedImage(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	server := httptest.NewServer(memregistry.New(memregistry.Logger(log.New(io.Discard, "", 0))))
-	t.Cleanup(server.Close)
-	registry := strings.TrimPrefix(server.URL, "http://")
+	registry := testkit.ImageRegistry(t)
 	img, err := random.Image(4096, 2)
 	if err != nil {
 		t.Fatal(err)

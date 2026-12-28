@@ -38,6 +38,7 @@ The Python tests that need a running platform read `LAZYCLOUD_TEST_ENDPOINT`,
 `LAZYCLOUD_TEST_TOKEN` and `LAZYCLOUD_TEST_WORKSPACE`, which run.sh prints on
 its second export line, and skip without them:
 `uv run --group dev pytest -x -s python/tests/acceptance python/lazycloud/tests/test_*_live.py`.
+`TestTheCLIAndItsShellsWorkAgainstThePlatform` in `acceptance/` runs them in CI.
 
 The browser specs that need a running platform (`web/tests/e2e/stack.spec.ts`
 and `confirmations.spec.ts`) skip unless `WEB_E2E_STACK=1`. They sign in

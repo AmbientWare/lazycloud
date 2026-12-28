@@ -1,9 +1,13 @@
 ---
-title: "Endpoints, ASGI, and realtime"
-description: "HTTPS and WebSocket services in Python, each with a stable URL and bearer-token auth by default."
+title: "Endpoints, web apps, and realtime"
+description: "HTTPS and WebSocket services, each with a stable URL and bearer-token auth by default."
 ---
 
-```python api_demo.py
+Save this as `app.py` or `app.go`:
+
+<CodeGroup>
+
+```python Python
 from lazycloud import App
 from pydantic import BaseModel
 
@@ -19,50 +23,110 @@ def count_words(text: str) -> WordCount:
     return WordCount(words=len(text.split()))
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"strings"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("api_demo")
+
+type TextInput struct {
+	Text string `json:"text"`
+}
+
+type WordCount struct {
+	Words int `json:"words"`
+}
+
+var countWords = app.Endpoint("count_words", func(ctx context.Context, in TextInput) (WordCount, error) {
+	return WordCount{Words: len(strings.Fields(in.Text))}, nil
+}, lazycloud.EndpointOptions{Route: "/word-count", Methods: []string{"POST"}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 ```bash
-uv run lazycloud deploy api_demo:count_words
+lazycloud deploy app:count_words
+```
+
+```bash
 curl --fail --show-error "<endpoint-url>" \
   -H "Authorization: Bearer $LAZYCLOUD_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"text": "Run Python on LazyCloud"}'
+  -d '{"text": "Run code on LazyCloud"}'
 ```
 
 The deploy prints the URL, and the response is `{"words": 4}`. LazyCloud maps
-the JSON request body to the function's arguments and sends the returned
-model as JSON; the model also becomes the response schema that
+the JSON request body and the query to the function's arguments and sends the
+returned model or struct as JSON; its type also becomes the response schema that
 [typed client packages](/concepts/apps#call-deployed-workloads-from-other-projects)
 use. `route` defaults to `/` and `methods` to `GET` and `POST`. The token is an
 [access token](/platform/auth#ci-and-scripts). Before deploying, the same
-file previews with [`lazycloud serve`](/concepts#develop-test-deploy).
+code previews with [`lazycloud serve`](/concepts#develop-test-deploy).
+
+A returned string goes out as text and bytes as they are. To set the status and
+headers, return a `(body, status, headers)` tuple in Python or a
+`lazycloud.Reply` in Go. An error your function raises or returns answers `500`
+with the error's type and text in the body, so set a status yourself for a failure
+the caller should read differently. A request still unanswered at the endpoint's
+`timeout_seconds` gets `504`; see
+[Cap one attempt](/concepts/timeouts-and-retries#cap-one-attempt).
 
 ## Choose the kind
 
-| You have | Use |
-| --- | --- |
-| A Python function that answers HTTP requests | `@app.endpoint` |
-| A FastAPI or Starlette app with several routes | `app.asgi(...)` |
-| A WebSocket message handler | `@app.realtime` |
+| You have | Python | Go |
+| --- | --- | --- |
+| A function that answers HTTP requests | `@app.endpoint` | `app.Endpoint` |
+| A web app with several routes | `app.asgi(...)`, for FastAPI or Starlette | `app.Web`, for any `http.Handler` |
+| A WebSocket message handler | `@app.realtime` | `app.Realtime` |
 
-## Call it from Python
+## Call it from your code
 
-The decorated function is also the client:
+The endpoint you defined is also the client:
 
-```python
-from api_demo import count_words
+<CodeGroup>
 
-response = count_words.request("Run Python on LazyCloud")
+```python Python
+from app import count_words
+
+response = count_words.request("Run code on LazyCloud")
 print(response.status_code, response.json())
 ```
 
+```go Go
+response, err := countWords.Request(ctx, TextInput{Text: "Run code on LazyCloud"})
+if err != nil {
+	return err
+}
+var count WordCount
+if err := response.JSON(&count); err != nil {
+	return err
+}
+fmt.Println(response.StatusCode, count.Words)
+```
+
+</CodeGroup>
+
 `request()` uses your `lazycloud login` sign-in and goes to a running preview or
-the deployment. See [Where a call goes](/concepts#where-a-call-goes).
+the deployment. See [Where a call goes](/concepts#where-a-call-goes). A status
+such as `404` or `500` is a response, not an error.
 
-## Serve an existing FastAPI app
+## Serve an existing web app {#serve-an-existing-fastapi-app}
 
-`app.asgi(...)` wraps an existing FastAPI or Starlette app. FastAPI needs to be
-installed locally too, with `uv add fastapi`, because the CLI imports the file:
+`app.asgi(...)` wraps a FastAPI or Starlette app, and `app.Web` takes any Go
+`http.Handler`, such as an `http.ServeMux` or another router. Save this in a folder of
+its own, as `web/app.py` or `web/app.go`:
 
-```python
+<CodeGroup>
+
+```python Python
 from fastapi import FastAPI
 from lazycloud import App, Image
 
@@ -81,48 +145,93 @@ service = app.asgi(
 )(api)
 ```
 
-```bash
-uv run lazycloud deploy web_app:service
+```go Go
+package main
+
+import (
+	"fmt"
+	"net/http"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var app = lazycloud.NewApp("web_app")
+
+var service = app.Web("service", routes(), lazycloud.WebOptions{})
+
+func routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintln(w, `{"status": "ok"}`)
+	})
+	return mux
+}
+
+func main() { lazycloud.Main(nil, app) }
 ```
 
-The container imports the app by its module-level name, so assign it to a
-variable such as `api` before wrapping it. An app built inline in the
-`app.asgi(...)(...)` call fails at import.
+</CodeGroup>
+
+```bash
+lazycloud deploy web.app:service
+```
+
+In Python, the file is imported on your machine too, so FastAPI also belongs in
+your project, with `uv add fastapi`. The container imports the app by its
+module-level name, so assign it to a variable such as `api` before wrapping it. An
+app built inline in the `app.asgi(...)(...)` call fails at import.
 
 `request()` sends a full request to a route:
 
-```python
-from web_app import service
+<CodeGroup>
+
+```python Python
+from web.app import service
 
 response = service.request(method="GET", path="/health", target="deployed")
 print(response.json())
 ```
 
-It takes `method`, `path`, `json`, `data`, `headers`, and `params`. An
+```go Go
+response, err := service.Request(ctx,
+	lazycloud.WebRequest{Method: "GET", Path: "/health"},
+	lazycloud.Target{Via: lazycloud.ViaDeployed})
+if err != nil {
+	return err
+}
+fmt.Println(string(response.Body))
+```
+
+</CodeGroup>
+
+A request can also carry a JSON or raw body, headers, and query parameters. An
 [exported client](/concepts/apps#call-deployed-workloads-from-other-projects)
-gives each route a typed method instead. ASGI apps take the endpoint options,
-with `concurrent_requests` for `concurrency` and `keep_warm_seconds` for
-`keep_warm`.
+gives each route a typed method instead. Web apps take an endpoint's options except
+its route, methods and retries.
 
 ## Stream or hold a WebSocket
 
-`@app.realtime` turns a function into a WebSocket handler, and an ASGI app
-can stream a response; see [Streaming](/concepts/streaming).
+A realtime handler answers WebSocket messages, and a web app can stream a
+response; see [Streaming](/concepts/streaming).
 
 ## Require a token
 
-All three require `Authorization: Bearer <token>` with an
-[access token](/platform/auth#ci-and-scripts) for the workspace, and the Python
-clients send your sign-in. A browser that opens the URL signs in to LazyCloud
-instead and is let through when the person is a member of the workspace.
-`authorized=False` makes the URL public, leaving access control to your code.
+All three require `Authorization: Bearer <token>` with an [access
+token](/platform/auth#ci-and-scripts) for the workspace, and `request()` sends
+your sign-in. A browser that opens the URL signs in to LazyCloud instead and is
+let through when the person is a member of the workspace. `authorized=False` in
+Python and `Authorized: new(false)` in Go make the URL public, leaving access
+control to your code.
 
 ## Handle more requests at once
 
 An endpoint starts as one process handling one request at a time. Three
 settings raise that:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Autoscaler
 
 
@@ -137,11 +246,24 @@ def count_words_scaled(text: str) -> WordCount:
     return WordCount(words=len(text.split()))
 ```
 
+```go Go
+var countWordsScaled = app.Endpoint("word-count-scaled", func(ctx context.Context, in TextInput) (WordCount, error) {
+	return WordCount{Words: len(strings.Fields(in.Text))}, nil
+}, lazycloud.EndpointOptions{
+	CPU:         2,
+	Workers:     2,
+	Concurrency: 8,
+	Autoscaler:  &lazycloud.Autoscaler{MaxContainers: 8, TasksPerContainer: 16},
+})
+```
+
+</CodeGroup>
+
 Two workers of eight requests make 16 per container, and the autoscaler adds a
 container per 16 in flight, up to 8. Past `max_pending_tasks`, 100 by default,
 requests get `429`. [Scaling](/concepts/scaling) covers choosing the numbers.
-`checkpoint_enabled=True` lets new containers restore a warmed worker instead
-of rerunning `on_start`. It can't be combined with `docker_enabled`.
+A [checkpoint](/concepts/cold-starts) lets new containers restore a warmed worker
+instead of rerunning `on_start`.
 
 ## Serve from your own domain
 
@@ -151,8 +273,8 @@ from a hostname you own. See [Custom domains](/platform/domains).
 ## Take it offline
 
 ```bash
-uv run lazycloud deployment stop count_words
-uv run lazycloud deployment delete count_words
+lazycloud deployment stop count_words
+lazycloud deployment delete count_words
 ```
 
 `stop` takes it offline and keeps the definition, and `delete` removes it, as

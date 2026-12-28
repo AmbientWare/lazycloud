@@ -2,8 +2,11 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { MarketingCard } from "./MarketingPrimitives";
 import type { RunModeExample } from "./runModeExamples";
+import type { LanguageSamples } from "./samples/sample";
 
-export function LocalInspection({ example }: { example: RunModeExample }) {
+type WorkloadViewProps = { example: RunModeExample; workloads: LanguageSamples["workloads"] };
+
+export function LocalInspection({ example, workloads }: WorkloadViewProps) {
   if (example.key === "functions") {
     return (
       <div className="run-inputs">
@@ -18,23 +21,24 @@ export function LocalInspection({ example }: { example: RunModeExample }) {
     return (
       <div className="run-file-preview">
         <span>workspace/</span>
-        <code>app.py</code>
-        <code>tests/test_app.py</code>
+        {workloads.sandboxes.files.map((file) => (
+          <code key={file}>{file}</code>
+        ))}
       </div>
     );
   }
   if (example.key === "pods") {
     return (
       <div className="run-console-line">
-        <code>$ python -m http.server</code>
-        <span>Serving HTTP on port 8000</span>
+        <code>$ nginx -g "daemon off;"</code>
+        <span>start worker processes</span>
       </div>
     );
   }
   if (example.key === "services") {
     return (
       <div className="run-local-http">
-        <code>localhost:8000/docs</code>
+        <code>localhost:8000/orders/7</code>
         <span className="run-success">200 OK</span>
       </div>
     );
@@ -53,10 +57,7 @@ export function LocalInspection({ example }: { example: RunModeExample }) {
   }
   return (
     <>
-      {[
-        ["text", '"hello cloud"'],
-        ["words", '["hello", "cloud"]'],
-      ].map(([label, value]) => (
+      {workloads.apis.variables.map(([label, value]) => (
         <div key={label}>
           <span>{label}</span>
           <code>{value}</code>
@@ -66,7 +67,7 @@ export function LocalInspection({ example }: { example: RunModeExample }) {
   );
 }
 
-export function CloudWorkloadView({ example }: { example: RunModeExample }) {
+export function CloudWorkloadView({ example, workloads }: WorkloadViewProps) {
   if (example.key === "functions") {
     return (
       <MarketingCard surface="raised" className="run-batch">
@@ -83,7 +84,7 @@ export function CloudWorkloadView({ example }: { example: RunModeExample }) {
           ))}
         </div>
         <div className="run-view-label">
-          <span>total_sales(amounts)</span>
+          <span>{example.name}</span>
           <span className="run-success">Returned</span>
         </div>
       </MarketingCard>
@@ -94,17 +95,15 @@ export function CloudWorkloadView({ example }: { example: RunModeExample }) {
       <MarketingCard surface="inset" className="run-test-console">
         <div className="run-view-label">
           <span>workspace / tests</span>
-          <span>Python</span>
+          <span>stdout</span>
         </div>
-        <code>$ pytest tests/</code>
-        <div className="run-test-row">
-          <span>test_api.py</span>
-          <span>·····</span>
-        </div>
-        <div className="run-test-row">
-          <span>test_auth.py</span>
-          <span>···</span>
-        </div>
+        <code>$ {workloads.sandboxes.tests.command}</code>
+        {workloads.sandboxes.tests.runs.map(([name, outcome]) => (
+          <div className="run-test-row" key={name}>
+            <span>{name}</span>
+            <span>{outcome}</span>
+          </div>
+        ))}
         <div className="run-test-checks" role="img" aria-label="8 tests passed">
           {Array.from({ length: 8 }, (_, i) => (
             <i key={i} style={{ animationDelay: `${i * 0.12}s` }} />
@@ -118,18 +117,18 @@ export function CloudWorkloadView({ example }: { example: RunModeExample }) {
       <MarketingCard surface="raised" className="run-http-document">
         <div className="run-browser-address">
           <span>GET</span>
-          <code>/openapi.json</code>
+          <code>/orders/7</code>
         </div>
         <div className="run-schema">
           <span>
-            openapi <code>3.1.0</code>
+            id <code>7</code>
           </span>
-          <span>info</span>
+          <span>order</span>
           <span className="run-schema-child">
-            title <code>FastAPI</code>
+            item <code>desk</code>
           </span>
           <span className="run-schema-child">
-            version <code>0.1.0</code>
+            quantity <code>2</code>
           </span>
         </div>
       </MarketingCard>
@@ -142,10 +141,10 @@ export function CloudWorkloadView({ example }: { example: RunModeExample }) {
           <span>Container output</span>
           <span>stdout</span>
         </div>
-        <code>$ python -m http.server</code>
-        <p>Serving HTTP on 0.0.0.0</p>
+        <code>$ nginx -g "daemon off;"</code>
+        <p>start worker processes</p>
         <div className="run-port-probe">
-          <span>:8000</span>
+          <span>:80</span>
           <i />
           <span className="run-success">GET / 200</span>
         </div>
@@ -212,7 +211,7 @@ function RevisionCard({ className, children }: { className?: string; children: R
   );
 }
 
-export function DeployedWorkloadView({ example }: { example: RunModeExample }) {
+export function DeployedWorkloadView({ example, workloads }: WorkloadViewProps) {
   if (example.key === "functions") {
     return (
       <RevisionCard className="run-function-worker">
@@ -247,13 +246,13 @@ export function DeployedWorkloadView({ example }: { example: RunModeExample }) {
         <div className="run-workspace-split">
           <div>
             <span>Files</span>
-            <code>app/</code>
-            <code>tests/</code>
-            <code>pyproject.toml</code>
+            {workloads.sandboxes.project.map((entry) => (
+              <code key={entry}>{entry}</code>
+            ))}
           </div>
           <div>
             <span>Processes</span>
-            <strong>python</strong>
+            <strong>{workloads.sandboxes.process}</strong>
             <span className="run-success">Running</span>
           </div>
         </div>
@@ -269,9 +268,9 @@ export function DeployedWorkloadView({ example }: { example: RunModeExample }) {
       <RevisionCard className="run-route-table">
         <div className="run-view-label">
           <span>web</span>
-          <span>ASGI</span>
+          <span>{workloads.services.kind}</span>
         </div>
-        {["/docs", "/redoc", "/openapi.json"].map((route) => (
+        {["/orders", "/orders/{id}", "/status"].map((route) => (
           <div className="run-route-table-row" key={route}>
             <span>GET</span>
             <code>{route}</code>
@@ -309,8 +308,8 @@ export function DeployedWorkloadView({ example }: { example: RunModeExample }) {
         </div>
         <div className="run-pod-port">
           <span>HTTP</span>
-          <strong>:8000</strong>
-          <span>python</span>
+          <strong>:80</strong>
+          <span>nginx</span>
         </div>
       </RevisionCard>
     );

@@ -12,7 +12,15 @@ from uuid import UUID
 
 import httpx
 
-from lazycloud.clients.api import ApiClient, ApiError, _query, retry, workspace_path
+from lazycloud.clients.api import (
+    TRANSFER_ATTEMPTS,
+    ApiClient,
+    ApiError,
+    _query,
+    is_transient,
+    retry,
+    workspace_path,
+)
 from lazycloud.contracts.api import (
     AbortVolumeUploadRequest,
     Artifact,
@@ -53,14 +61,11 @@ from lazycloud.exceptions import SdkError
 _TRANSFER_TIMEOUT = httpx.Timeout(30.0, read=600.0, write=600.0)
 _TRANSFER_CHUNK_BYTES = 1024 * 1024
 _PART_CONCURRENCY = 4
-_TRANSFER_ATTEMPTS = 5
 
 T = TypeVar("T")
 
 
 class StorageTransferError(SdkError):
-    """Bytes did not reach or leave the object store; the control plane had answered."""
-
     def __init__(self, action: str, reason: str) -> None:
         self.action = action
         self.reason = reason
@@ -316,7 +321,7 @@ def put_presigned(url: str, content: bytes) -> str:
 def get_presigned(url: str) -> bytes:
     def fetch() -> bytes:
         response = httpx.get(url, timeout=_TRANSFER_TIMEOUT, follow_redirects=True)
-        _check_transfer(response, "download")
+        _check_transfer(response)
         return response.content
 
     return _transfer("download", fetch)
@@ -327,7 +332,7 @@ def download_presigned(url: str, destination: Path) -> None:
         with httpx.stream("GET", url, timeout=_TRANSFER_TIMEOUT, follow_redirects=True) as response:
             if response.status_code >= 300:
                 response.read()
-                _check_transfer(response, "download")
+                _check_transfer(response)
             with staged.open("wb") as target:
                 for chunk in response.iter_bytes(_TRANSFER_CHUNK_BYTES):
                     target.write(chunk)
@@ -365,7 +370,7 @@ def _put(
 ) -> str:
     def send() -> str:
         response = http.put(url, content=content(), headers={"Content-Length": str(size)})
-        _check_transfer(response, "upload")
+        _check_transfer(response)
         return response.headers.get("ETag", "")
 
     return _transfer("upload", send)
@@ -375,10 +380,10 @@ def _transfer(action: str, attempt: Callable[[], T]) -> T:
     try:
         return retry(
             attempt,
-            transient=lambda exc: isinstance(exc, httpx.TransportError),
-            attempts=_TRANSFER_ATTEMPTS,
+            transient=lambda exc: isinstance(exc, httpx.TransportError) or is_transient(exc),
+            attempts=TRANSFER_ATTEMPTS,
         )
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, ApiError) as exc:
         raise StorageTransferError(action, str(exc) or type(exc).__name__) from exc
 
 
@@ -394,12 +399,12 @@ def _file_range(source: Path, offset: int, size: int) -> Iterator[bytes]:
             yield chunk
 
 
-def _check_transfer(response: httpx.Response, action: str) -> None:
+def _check_transfer(response: httpx.Response) -> None:
     if response.status_code >= 300:
         raise ApiError(
             status_code=response.status_code,
             code=None,
-            message=f"the object store refused the {action}: {response.text[:500]}",
+            message=response.text[:500],
         )
 
 

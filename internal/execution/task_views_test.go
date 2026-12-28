@@ -12,6 +12,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func pendingReason(t *testing.T, e *Execution, f releaseFixture, id TaskID) PendingReason {
@@ -127,10 +128,9 @@ func TestRerunSubmitsTheSameInputToTheSameRelease(t *testing.T) {
 	if rerun.ID == original.ID || rerun.Release != f.release || pendingReason(t, e, f, rerun.ID) != PendingDependencies {
 		t.Fatalf("rerun %+v, want a new task on the release waiting on the same upstream", rerun)
 	}
-	var same bool
-	if err := pool.QueryRow(t.Context(), `select a.data = b.data from task_inputs a, task_inputs b
-	                                       where a.task_id = $1 and b.task_id = $2`, uuid.UUID(original.ID), uuid.UUID(rerun.ID)).Scan(&same); err != nil || !same {
-		t.Fatalf("rerun input matches %v %v", same, err)
+	if same := dbtest.One[bool](t, pool, `select a.data = b.data from task_inputs a, task_inputs b
+	                                       where a.task_id = $1 and b.task_id = $2`, uuid.UUID(original.ID), uuid.UUID(rerun.ID)); !same {
+		t.Fatalf("rerun input matches %v", same)
 	}
 	if _, err := e.RerunTask(t.Context(), f.workspace, TaskID(uuid.New()), &by); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("rerun of unknown task %v", err)
@@ -172,16 +172,16 @@ func TestWorkingTreeReleaseRunsWhileTheDeploymentIsStopped(t *testing.T) {
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10, "autoscaler": {"max_containers": 1}, "resources": {"cpu_millis": 1000, "memory_mib": 256}}`)
-	var run uuid.UUID
-	if err := pool.QueryRow(t.Context(), `insert into releases (workload_id, spec, spec_digest, source_sha256)
-	    select workload_id, spec, sha256('run'), source_sha256 from releases where id = $1 returning id`, f.release).Scan(&run); err != nil {
-		t.Fatal(err)
-	}
+	run := dbtest.One[uuid.UUID](t, pool, `insert into releases (workload_id, spec, spec_digest, source_sha256)
+	    select workload_id, spec, sha256('run'), source_sha256 from releases where id = $1 returning id`, f.release)
 	dbtest.Exec(t, pool, `update workloads set desired_state = 'stopped'`)
-	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
+	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("deployed submit to a stopped workload %v", err)
 	}
-	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &f.release, Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
+	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "missing", Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("submit to a function nobody deployed %v", err)
+	}
+	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &f.release, Inputs: jsonInputs(1)}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("submit to a stopped deployed version %v", err)
 	}
 	tasks, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &run, Inputs: jsonInputs(1)})
@@ -193,7 +193,7 @@ func TestWorkingTreeReleaseRunsWhileTheDeploymentIsStopped(t *testing.T) {
 		t.Fatalf("plan %+v %v, want one container for the working-tree release", result, err)
 	}
 	dbtest.Exec(t, pool, `update apps set state = 'paused'`)
-	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); !errors.Is(err, ErrNotAccepting) {
+	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: jsonInputs(1)}); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("deployed submit to a paused app %v", err)
 	}
 	if _, err := e.Submit(t.Context(), SubmitRequest{Workspace: f.workspace, App: "reports", Function: "summarize", Release: &run, Inputs: jsonInputs(1)}); err != nil {
@@ -202,9 +202,8 @@ func TestWorkingTreeReleaseRunsWhileTheDeploymentIsStopped(t *testing.T) {
 	if _, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
-	var live int
-	if err := pool.QueryRow(t.Context(), `select count(*) from containers where release_id = $1 and state not in ('stopped', 'draining')`, run).Scan(&live); err != nil || live != 1 {
-		t.Fatalf("working-tree containers %d %v", live, err)
+	if live := dbtest.One[int](t, pool, `select count(*) from containers where release_id = $1 and state not in ('stopped', 'draining')`, run); live != 1 {
+		t.Fatalf("working-tree containers %d", live)
 	}
 }
 
@@ -257,7 +256,7 @@ func TestLogReadersNeverSkipLinesThatCommitOutOfOrder(t *testing.T) {
 	if got := read(0); len(got) != 0 {
 		t.Fatalf("read while an older writer runs returned %+v", got)
 	}
-	e.LogSettle = time.Minute
+	e.LogSettle = testkit.WaitLimit
 	if err := slow.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +276,7 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	e.LogSettle = time.Minute
+	e.LogSettle = testkit.WaitLimit
 	l := listen(t, pool)
 	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
 	host, container := placedContainer(t, pool, f, ContainerReady, 2)
@@ -293,10 +292,7 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 	if err := e.AppendLogs(t.Context(), host, container, lines); err != nil {
 		t.Fatal(err)
 	}
-	var workload uuid.UUID
-	if err := pool.QueryRow(t.Context(), "select workload_id from releases where id = $1", f.release).Scan(&workload); err != nil {
-		t.Fatal(err)
-	}
+	workload := dbtest.One[uuid.UUID](t, pool, "select workload_id from releases where id = $1", f.release)
 	read := func(source LogSource, tail int) string {
 		var out string
 		err := e.StreamLogs(t.Context(), l, f.workspace, source, LogQuery{Tail: tail}, func(batch []LogEntry) error {
@@ -337,69 +333,43 @@ func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	e := NewExecution(pool)
-	e.LogSettle = time.Minute
+	e.LogSettle = testkit.WaitLimit
 	l := listen(t, pool)
-	for _, kind := range []string{"endpoint", "web", "pod"} {
-		f := deployedWorkload(t, pool, "tools", kind, "web", `{}`)
-		host, container := placedContainer(t, pool, f, ContainerReady, 1)
-		if err := e.AppendContainerLogs(t.Context(), host, container, printed("1", "2", "3")); err != nil {
-			t.Fatal(err)
-		}
-		output := func(tail int) string {
-			t.Helper()
-			var out string
-			err := e.StreamWorkloadOutput(t.Context(), l, f.workspace, f.workload, LogQuery{Tail: tail}, func(batch []ContainerLogEntry) error {
-				for _, entry := range batch {
-					out += entry.Data
-				}
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return out
-		}
-		if got := output(0); got != "123" {
-			t.Fatalf("output of a %s workload %q; want the three lines its container printed", kind, got)
-		}
-		if got := output(2); got != "23" {
-			t.Fatalf("tail of a %s workload's output %q; want the last two lines", kind, got)
-		}
-		var last string
-		err := e.StreamContainerOutput(t.Context(), l, CallerUser, f.workspace, container, LogQuery{Tail: 1}, func(batch []ContainerLogEntry) error {
+	f := deployedWorkload(t, pool, "tools", "pod", "web", `{}`)
+	host, container := placedContainer(t, pool, f, ContainerReady, 1)
+	if err := e.AppendContainerLogs(t.Context(), host, container, printed("1", "2", "3")); err != nil {
+		t.Fatal(err)
+	}
+	ofWorkload := func(query LogQuery, emit func([]ContainerLogEntry) error) error {
+		return e.StreamWorkloadOutput(t.Context(), l, f.workspace, f.workload, query, emit)
+	}
+	ofContainer := func(query LogQuery, emit func([]ContainerLogEntry) error) error {
+		return e.StreamContainerOutput(t.Context(), l, CallerUser, f.workspace, container, query, emit)
+	}
+	for _, c := range []struct {
+		name string
+		read func(LogQuery, func([]ContainerLogEntry) error) error
+		tail int
+		want string
+	}{
+		{"workload", ofWorkload, 0, "123"}, {"workload", ofWorkload, 2, "23"}, {"container", ofContainer, 1, "3"},
+	} {
+		var out string
+		err := c.read(LogQuery{Tail: c.tail}, func(batch []ContainerLogEntry) error {
 			for _, entry := range batch {
-				last += entry.Data
+				out += entry.Data
 			}
 			return nil
 		})
-		if err != nil || last != "3" {
-			t.Fatalf("tail of a %s container's output %q, %v; want the last line", kind, last, err)
-		}
-		other := deployedFunction(t, pool, `{}`)
-		err = e.StreamWorkloadOutput(t.Context(), l, other.workspace, f.workload, LogQuery{}, func([]ContainerLogEntry) error { return nil })
-		if !errors.Is(err, ErrNotFound) {
-			t.Fatalf("output of a %s workload read from another workspace: %v; want not found", kind, err)
+		if err != nil || out != c.want {
+			t.Errorf("output of the %s with a tail of %d is %q, %v; want %q", c.name, c.tail, out, err, c.want)
 		}
 	}
-}
-
-func TestThePreviousReleasesLogWritesStillWork(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	e := NewExecution(pool)
-	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
-	_, container := placedContainer(t, pool, f, ContainerReady, 1)
-	task := submit(t, e, f, 1)[0]
-	dbtest.Exec(t, pool, `
-insert into task_logs (task_id, attempt, stream, data, logged_at, workload_id, container_id)
-values ($1, 1, 'stdout', 'line', now(), $2, $3)`, uuid.UUID(task.ID), f.workload, uuid.UUID(container))
-	dbtest.Exec(t, pool, `
-insert into container_logs (container_id, stream, data, logged_at, request_id)
-values ($1, 'stdout', 'line', now(), null)`, uuid.UUID(container))
-	dbtest.Exec(t, pool, `
-insert into http_requests (id, workspace_id, workload_id, release_id, container_id, method, path, status,
-                           started_at, duration_ms, request_bytes, response_bytes)
-values (uuidv7(), $1, $2, $3, $4, 'GET', '/', 200, now(), 1, 0, 0)`, uuid.UUID(f.workspace), f.workload, f.release, uuid.UUID(container))
+	other := deployedFunction(t, pool, `{}`)
+	err := e.StreamWorkloadOutput(t.Context(), l, other.workspace, f.workload, LogQuery{}, func([]ContainerLogEntry) error { return nil })
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("output read from another workspace: %v; want not found", err)
+	}
 }
 
 func TestWorkloadOutputNeverSkipsLinesThatCommitOutOfOrder(t *testing.T) {
@@ -438,7 +408,7 @@ func TestWorkloadOutputNeverSkipsLinesThatCommitOutOfOrder(t *testing.T) {
 	if got := read(0); len(got) != 0 {
 		t.Fatalf("read while the other container's batch is uncommitted returned %+v; want nothing yet", got)
 	}
-	e.LogSettle = time.Minute
+	e.LogSettle = testkit.WaitLimit
 	if err := slow.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}

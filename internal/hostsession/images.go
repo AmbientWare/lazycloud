@@ -135,11 +135,10 @@ func (s *Server) buildStartMessage(ctx context.Context, host compute.HostID, id 
 	if command.Context != nil {
 		var digest storage.Digest
 		copy(digest[:], command.Context)
-		url, err := s.storage.SourceURL(ctx, command.Workspace, digest)
-		if err != nil {
+		var err error
+		if build.Context, err = s.storage.HostSource(ctx, command.Workspace, digest); err != nil {
 			return nil, err
 		}
-		build.Context = &hostproto.Source{Sha256: digest.String(), Url: url}
 	}
 	reserved, memory, memoryLimit := s.images.BuildResources()
 	ctx, span := telemetry.StartIn(ctx, s.tracer, start.Traceparent, "hostsession.start_build", trace.WithAttributes(

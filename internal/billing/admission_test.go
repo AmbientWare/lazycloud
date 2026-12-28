@@ -323,23 +323,22 @@ func TestCapabilitiesFollowThePlan(t *testing.T) {
 	if err := gate(domain); !paymentRequired(err) {
 		t.Fatalf("domain on Free: %v", err)
 	}
-	if err := gate(disk(1)); !limitReached(err) {
-		t.Fatalf("disk on Free: %v", err)
+	if err := gate(disk(free.MaxWorkspaceDiskGiB + 1)); !limitReached(err) {
+		t.Fatalf("past Free's disks: %v", err)
 	}
 	if _, err := f.admit(Request{Workspace: ws, Pinned: true}); !paymentRequired(err) {
 		t.Fatalf("pinned region on Free: %v", err)
 	}
 	// Without a card only the trial GPU models.
-	carded := slices.DeleteFunc(enabledGPUs(), func(m GPUType) bool { return slices.Contains(noCardGPUs(), m) })
-	if len(carded) == 0 {
-		t.Fatal("the fleet offers no GPU model beyond the trial ones")
-	}
-	if _, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: carded[:1]}); !paymentRequired(err) {
-		t.Fatalf("%s without a card: %v", carded[0], err)
+	for _, model := range enabledGPUs() {
+		trial := slices.Contains(noCardGPUs(), model)
+		if _, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{model}}); paymentRequired(err) == trial || trial && err != nil {
+			t.Fatalf("%s without a card: %v, want it admitted: %t", model, err, trial)
+		}
 	}
 	grant, err := f.admit(Request{Workspace: ws, GPUs: 1, GPUModels: []GPUType{GPUAny}})
-	if err != nil || !slices.Equal(grant.GPUModels, noCardGPUs()) {
-		t.Fatalf("any model without a card: %+v %v", grant, err)
+	if err != nil || len(grant.GPUModels) == 0 || slices.ContainsFunc(grant.GPUModels, func(m GPUType) bool { return !slices.Contains(noCardGPUs(), m) }) {
+		t.Fatalf("any model without a card: %+v %v, want only trial models", grant, err)
 	}
 
 	f.setAccount(owner, "terms_version = $2", string(TermsTeam))

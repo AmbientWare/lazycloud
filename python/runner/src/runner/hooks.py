@@ -40,8 +40,16 @@ def run_startup_hooks(hooks: LifecycleHooks, handler: str) -> None:
 def run_task_hooks(
     hooks: LifecycleHooks, hook: LifecycleHookName, context: LifecycleTaskContext
 ) -> None:
-    context = context.model_copy(update={"hook": hook})
-    for reference in getattr(hooks, hook.value) or ():
+    _run_logged(getattr(hooks, hook.value), context.model_copy(update={"hook": hook}))
+
+
+def run_stop_hooks(hooks: LifecycleHooks, handler: str) -> None:
+    context = startup_context(handler).model_copy(update={"hook": LifecycleHookName.Stop})
+    _run_logged(hooks.on_stop, context)
+
+
+def _run_logged(references: list[str] | None, context: object) -> None:
+    for reference in references or ():
         try:
             _call(reference, context)
         except KeyboardInterrupt:
@@ -54,4 +62,4 @@ def run_task_hooks(
             )
 
 
-__all__ = ["run_startup_hooks", "run_task_hooks", "startup_context"]
+__all__ = ["run_startup_hooks", "run_stop_hooks", "run_task_hooks", "startup_context"]

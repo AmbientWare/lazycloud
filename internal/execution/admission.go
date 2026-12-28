@@ -29,8 +29,6 @@ var (
 	// workspace.
 	ErrNotFound        error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
 	ErrSystemContainer error = &apitypes.Error{Code: apitypes.Conflict, Message: "the container runs a database; manage it as a database"}
-	// ErrNotAccepting means the function is stopped, so it admits no tasks.
-	ErrNotAccepting error = &apitypes.Error{Code: apitypes.Conflict, Message: "the function is stopped"}
 	// ErrPayloadTooLarge means an input or result exceeds MaxPayloadBytes.
 	ErrPayloadTooLarge = errors.New("payload exceeds 16 MiB")
 	// ErrInvalidSubmit marks a submit the schema cannot reject.
@@ -128,16 +126,23 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	var tasks []Task
 	err := func() error {
 		q := e.queries.WithTx(tx)
-		fn, err := q.LockFunctionForSubmit(ctx, LockFunctionForSubmitParams{
+		if err := q.LockFunction(ctx, LockFunctionParams{WorkspaceID: uuid.UUID(req.Workspace), AppName: req.App, Name: req.Function}); err != nil {
+			return fmt.Errorf("lock function: %w", err)
+		}
+		fn, err := q.FunctionForSubmit(ctx, FunctionForSubmitParams{
 			WorkspaceID: uuid.UUID(req.Workspace), AppName: req.App, Name: req.Function, ReleaseID: req.Release,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("lock function: %w", err)
+			return fmt.Errorf("read function: %w", err)
 		}
-		if err := submitRefusal(fn, req.Release != nil); err != nil {
+		kind := ReleaseDeployed
+		if req.Release != nil {
+			kind = ReleaseKindOf(fn.Version, fn.Preview)
+		}
+		if err := ReleaseRefusal(kind, fn.PreviewLive, fn.AppName, fn.Name, fn.AppState, fn.DesiredState); err != nil {
 			return err
 		}
 		spec := fn.Spec
@@ -160,7 +165,9 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 			return fmt.Errorf("count queued tasks: %w", err)
 		}
 		if int(queued)+len(req.Inputs) > limit {
-			return &apitypes.Error{Code: apitypes.TooManyPendingTasks, Message: fmt.Sprintf("%d queued and %d submitted tasks exceed max_pending_tasks %d", queued, len(req.Inputs), limit)}
+			return &apitypes.Error{Code: apitypes.TooManyPendingTasks, Message: fmt.Sprintf(
+				"%s lets %d tasks wait, and %d wait already with %d more submitted; raise its max_pending_tasks, or submit again once some have run",
+				fn.Name, limit, queued, len(req.Inputs))}
 		}
 		live, err := q.CountLiveReleaseContainers(ctx, fn.ReleaseID)
 		if err != nil {
@@ -298,13 +305,6 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	return tasks, nil
 }
 
-func submitRefusal(fn LockFunctionForSubmitRow, named bool) error {
-	if named {
-		return NamedReleaseRefusal(ReleaseKindOf(fn.Version, fn.Preview), fn.PreviewLive, fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
-	}
-	return Refusal(fn.AppName, fn.AppState, fn.DesiredState, ErrNotAccepting)
-}
-
 type ReleaseKind int
 
 const (
@@ -323,25 +323,25 @@ func ReleaseKindOf(version *int, preview bool) ReleaseKind {
 	return ReleaseDeployed
 }
 
-// NamedReleaseRefusal is why a release a caller names by id takes no new
-// work, or nil: a preview takes it while its lease lives, a working tree
-// until its app or workload is deleted, and a deployed version as Refusal
-// decides.
-func NamedReleaseRefusal(kind ReleaseKind, previewLive bool, app, appState, desiredState string, stopped error) error {
-	switch kind {
-	case ReleasePreview:
-		if previewLive {
-			return nil
-		}
-		return stopped
-	case ReleaseWorkingTree:
-		if appState != "deleted" && desiredState != "deleted" {
-			return nil
-		}
-		return stopped
-	case ReleaseDeployed:
+// ReleaseRefusal is why a release of the workload takes no new work, or nil:
+// a preview takes it while its lease lives, a working tree until its app or
+// workload is deleted, and a deployed version as Refusal decides.
+func ReleaseRefusal(kind ReleaseKind, previewLive bool, app, workload, appState, desiredState string) error {
+	conflict := func(message string) error {
+		return &apitypes.Error{Code: apitypes.Conflict, Message: message}
 	}
-	return Refusal(app, appState, desiredState, stopped)
+	switch {
+	case kind == ReleasePreview && previewLive:
+		return nil
+	case kind == ReleasePreview:
+		return conflict(fmt.Sprintf("the preview of %s has stopped", workload))
+	case appState == "deleted" || desiredState == "deleted":
+		return conflict(workload + " was deleted")
+	case kind == ReleaseWorkingTree:
+		return nil
+	}
+	return Refusal(app, appState, desiredState,
+		conflict(fmt.Sprintf("%s is stopped; start it with `lazycloud deployment start %s --app %s`", workload, workload, app)))
 }
 
 // Refusal is why a workload of app takes no new work, or nil while it and
@@ -372,12 +372,19 @@ func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, works
 	}
 	statuses := make(map[uuid.UUID]upstreamState, len(rows))
 	for _, row := range rows {
-		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status), hasResult: row.HasResult, resultBytes: row.ResultBytes}
+		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status)}
 	}
 	for _, id := range upstream {
 		if _, ok := statuses[id]; !ok {
 			return nil, unknownTask("upstream", TaskID(id))
 		}
+	}
+	results, err := q.ResultSizes(ctx, upstream)
+	if err != nil {
+		return nil, fmt.Errorf("read upstream results: %w", err)
+	}
+	for _, result := range results {
+		statuses[result.TaskID] = upstreamState{status: statuses[result.TaskID].status, hasResult: true, resultBytes: result.Bytes}
 	}
 	return statuses, nil
 }

@@ -88,6 +88,50 @@ func (q *Queries) ContainerWorkload(ctx context.Context, arg ContainerWorkloadPa
 	return i, err
 }
 
+const containersToChangeOnHost = `-- name: ContainersToChangeOnHost :many
+select c.id, c.workspace_id, r.source_sha256, p.changes_sha256::bytea as changes_sha256, r.spec
+from containers c
+join previews p on p.release_id = c.release_id
+join releases r on r.id = c.release_id
+where c.host_id = $1 and c.state = 'ready' and c.purpose = 'serve'
+  and p.changes_sha256 is not null and p.changes_sha256 is distinct from c.changes_sha256
+order by c.id
+`
+
+type ContainersToChangeOnHostRow struct {
+	ID            uuid.UUID
+	WorkspaceID   uuid.UUID
+	SourceSha256  []byte
+	ChangesSha256 []byte
+	Spec          apitypes.WorkloadSpec
+}
+
+func (q *Queries) ContainersToChangeOnHost(ctx context.Context, hostID *uuid.UUID) ([]ContainersToChangeOnHostRow, error) {
+	rows, err := q.db.Query(ctx, containersToChangeOnHost, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ContainersToChangeOnHostRow
+	for rows.Next() {
+		var i ContainersToChangeOnHostRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.SourceSha256,
+			&i.ChangesSha256,
+			&i.Spec,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const endPodConnections = `-- name: EndPodConnections :exec
 update container_leases set expires_at = now()
 where holder_id = $1 and expires_at > now() and not (container_id = any($2::uuid[]))
@@ -574,7 +618,7 @@ func (q *Queries) RecordImageReference(ctx context.Context, arg RecordImageRefer
 
 const startingContainersOnHost = `-- name: StartingContainersOnHost :many
 select c.id, c.workspace_id, w.name as workspace_name, c.slots, c.cpu_millis, c.memory_bytes,
-       r.spec, release_mounters(r.spec) as mounters, r.source_sha256, c.purpose, c.command, c.block_network, c.allow_list,
+       r.spec, release_mounters(r.spec) as mounters, r.source_sha256, p.changes_sha256, c.purpose, c.command, c.block_network, c.allow_list,
        r.workload_id, wl.kind as workload_kind, c.traceparent, c.assigned_at,
        (d.id is not null)::bool as database, coalesce(d.engine, '')::text as database_engine,
        coalesce(d.major_version, 0)::integer as database_major_version, coalesce(root.engine_uid, 0)::integer as database_engine_uid,
@@ -585,6 +629,7 @@ join hosts h on h.id = c.host_id
 join releases r on r.id = c.release_id
 join workloads wl on wl.id = r.workload_id
 join workspaces w on w.id = c.workspace_id
+left join previews p on p.release_id = r.id
 left join databases d on d.workload_id = r.workload_id
 left join databases root on root.id = coalesce(d.replica_of, d.id)
 left join block_volumes v on v.id = d.block_volume_id
@@ -602,6 +647,7 @@ type StartingContainersOnHostRow struct {
 	Spec                 apitypes.WorkloadSpec
 	Mounters             int32
 	SourceSha256         []byte
+	ChangesSha256        []byte
 	Purpose              string
 	Command              []string
 	BlockNetwork         bool
@@ -639,6 +685,7 @@ func (q *Queries) StartingContainersOnHost(ctx context.Context, hostID *uuid.UUI
 			&i.Spec,
 			&i.Mounters,
 			&i.SourceSha256,
+			&i.ChangesSha256,
 			&i.Purpose,
 			&i.Command,
 			&i.BlockNetwork,

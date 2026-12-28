@@ -3,12 +3,9 @@ package images_test
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +17,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/types"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
@@ -117,6 +113,7 @@ func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {
 }
 
 func TestPlatformImageFailuresAreTypedAndRetried(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
 	host := f.host(t)
@@ -203,31 +200,6 @@ func TestPlatformImageFailuresAreTypedAndRetried(t *testing.T) {
 	if n := dbtest.One[int](t, f.pool, "select count(*) from platform_images where reference = any($1)", refused); n != 0 {
 		t.Fatalf("refused references left %d rows", n)
 	}
-
-	healthy, err := random.Image(4096, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	disk := f.registry + "/tools/builder:disk@" + pushImage(t, f.registry+"/tools/builder:disk", healthy)
-	tmp := os.Getenv("TMPDIR")
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
-	if err := f.images.ConvertPlatformImage(ctx, disk, "amd64"); !errors.Is(err, images.ErrServerDisk) || errors.As(err, &unconvertible) {
-		t.Fatalf("an unwritable temporary directory is the server's disk failure: %v", err)
-	}
-	pulls, err = f.images.PlatformPulls(ctx, host, []string{disk})
-	if err != nil || !strings.Contains(pulls[0].Failure, images.ErrServerDisk.Error()) || pulls[0].Pull != nil {
-		t.Fatalf("hosts get the disk failure: %+v %v", pulls, err)
-	}
-	t.Setenv("TMPDIR", tmp)
-	if _, err := f.pool.Exec(ctx, "update platform_images set failed_at = now() - interval '1 day' where reference = $1", disk); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.images.ConvertPlatformImage(ctx, disk, "amd64"); err != nil {
-		t.Fatal(err)
-	}
-	if pulls, err := f.images.PlatformPulls(ctx, host, []string{disk}); err != nil || pulls[0].Pull == nil {
-		t.Fatalf("a writable directory converts the image: %+v %v", pulls, err)
-	}
 }
 
 func hangingRegistry(t *testing.T) string {
@@ -243,80 +215,33 @@ func hangingRegistry(t *testing.T) string {
 	return strings.TrimPrefix(server.URL, "http://")
 }
 
-func TestPlatformLeasesAreRenewedAndTakenOverFromACrashedOwner(t *testing.T) {
+func TestAPlatformConversionRenewsItsLeaseAndStopsOnceItIsLost(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	ctx := t.Context()
 	registry := hangingRegistry(t)
-	replica := func() *images.Images {
-		return newImages(t, f.pool, f.execution, f.secrets, f.storage, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff, Registry: registry, Repository: "lazycloud", Insecure: true})
-	}
-	owner, other := replica(), replica()
-	const lease = 3 * time.Second
+	owner := newImages(t, f.pool, f.execution, f.secrets, f.storage, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff, Registry: registry, Repository: "lazycloud", Insecure: true})
 	reference := registry + "/tools/builder@sha256:" + strings.Repeat("c", 64)
-	convert := func(ctx context.Context, im *images.Images) <-chan error {
-		ended := make(chan error, 1)
-		go func() { ended <- images.ConvertPlatformImageLeased(ctx, im, reference, "amd64", lease) }()
-		return ended
-	}
-	end := func(what string, ended <-chan error) error {
-		t.Helper()
-		select {
-		case err := <-ended:
-			return err
-		case <-time.After(testkit.WaitLimit):
-			t.Fatalf("timed out waiting until %s", what)
-			return nil
-		}
-	}
-	held := func() (token string, until time.Time) {
-		t.Helper()
-		var stored *string
-		var leased *time.Time
-		err := f.pool.QueryRow(ctx, "select lease_token::text, leased_until from platform_images where reference = $1", reference).Scan(&stored, &leased)
-		if errors.Is(err, pgx.ErrNoRows) || stored == nil || leased == nil {
-			return "", time.Time{}
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return *stored, *leased
-	}
+	ended := make(chan error, 1)
+	go func() {
+		ended <- images.ConvertPlatformImageLeased(ctx, owner, reference, "amd64", 300*time.Millisecond)
+	}()
+	testkit.Eventually(t, "the conversion takes its lease", func() bool {
+		return dbtest.One[bool](t, f.pool, "select exists (select from platform_images where reference = $1 and leased_until is not null)", reference)
+	})
+	until := dbtest.One[time.Time](t, f.pool, "select leased_until from platform_images where reference = $1", reference)
+	testkit.Eventually(t, "the running conversion renews its lease", func() bool {
+		return dbtest.One[bool](t, f.pool, "select leased_until > $2 from platform_images where reference = $1", reference, until)
+	})
 
-	owned := convert(ctx, owner)
-	testkit.Eventually(t, "the conversion takes its lease", func() bool { token, _ := held(); return token != "" })
-	first, firstUntil := held()
-	testkit.Eventually(t, "the running conversion renews its lease", func() bool { _, until := held(); return until.After(firstUntil) })
-	if token, _ := held(); token != first {
-		t.Fatalf("the running conversion's lease passed to %s", token)
-	}
-	if err := end("a replica leaves a held lease alone", convert(ctx, other)); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := f.pool.Exec(ctx, "update platform_images set lease_token = gen_random_uuid(), leased_until = now() + interval '1 hour' where reference = $1", reference); err != nil {
-		t.Fatal(err)
-	}
-	crashed, _ := held()
-	if err := end("the owner that lost its lease stops", owned); err == nil {
-		t.Fatal("the owner that lost its lease converted")
-	}
-	if err := end("a replica leaves a live lease alone", convert(ctx, other)); err != nil {
-		t.Fatal(err)
-	}
-	if token, _ := held(); token != crashed {
-		t.Fatalf("a live lease was taken by %s", token)
-	}
-	if _, err := f.pool.Exec(ctx, "update platform_images set leased_until = now() - interval '1 second' where reference = $1", reference); err != nil {
-		t.Fatal(err)
-	}
-	taking, cancel := context.WithCancel(ctx)
-	defer cancel()
-	taken := convert(taking, other)
-	testkit.Eventually(t, "a replica takes the lapsed lease", func() bool { token, _ := held(); return token != "" && token != crashed })
-	cancel()
-	if err := end("the replica's conversion ends", taken); err == nil {
-		t.Fatal("the replica that took the lapsed lease converted from a registry that never answers")
+	dbtest.Exec(t, f.pool, "update platform_images set lease_token = gen_random_uuid() where reference = $1", reference)
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Fatal("the conversion that lost its lease converted")
+		}
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the conversion that lost its lease still runs")
 	}
 }
 

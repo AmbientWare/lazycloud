@@ -11,7 +11,10 @@ where c.id = @container_id and c.host_id = @host_id and c.state in ('starting', 
 insert into disks (workspace_id, name, size_bytes) values (@workspace_id, @name, @size_bytes)
 on conflict (workspace_id, name) where state = 'active' do nothing;
 
--- name: LockActiveDisk :one
+-- name: LockDisk :exec
+select 1 from disks where workspace_id = @workspace_id and name = @name and state = 'active' for update;
+
+-- name: ActiveDisk :one
 -- The disk with its holder's state: the holder keeps the disk until it is
 -- released or its container stopped with its host lost.
 select d.id, d.size_bytes, d.generation, d.index_sha256, d.holder_container_id, d.lease_token,
@@ -19,8 +22,7 @@ select d.id, d.size_bytes, d.generation, d.index_sha256, d.holder_container_id, 
 from disks d
 left join containers c on c.id = d.holder_container_id
 left join hosts h on h.id = c.host_id
-where d.workspace_id = @workspace_id and d.name = @name and d.state = 'active'
-for update of d;
+where d.workspace_id = @workspace_id and d.name = @name and d.state = 'active';
 
 -- name: GrowDisk :exec
 update disks set size_bytes = @size_bytes, updated_at = now()

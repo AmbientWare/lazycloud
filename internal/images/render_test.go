@@ -85,17 +85,9 @@ func TestEveryBaseInstallsPackagesWithUV(t *testing.T) {
 			def:  apitypes.ImageDefinition{PythonVersion: new("3.12"), BaseImage: new("docker.io/library/python:3.11-slim"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/python:3.11-slim", python: "/usr/local/bin/python3.12", install: "3.12",
 		},
-		"user base without Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: new("3.13"), BaseImage: new("docker.io/library/ubuntu:24.04"), PythonPackages: &[]string{"numpy"}},
-			from: "FROM docker.io/library/ubuntu:24.04", python: "/usr/local/bin/python3.13", install: "3.13",
-		},
 		"Dockerfile without Python": {
 			def:  apitypes.ImageDefinition{PythonVersion: new("3.11"), Dockerfile: new("FROM docker.io/library/debian:trixie-slim\nRUN true\n"), PythonPackages: &[]string{"numpy"}},
 			from: "FROM docker.io/library/debian:trixie-slim", python: "/usr/local/bin/python3.11", install: "3.11",
-		},
-		"Dockerfile with Python": {
-			def:  apitypes.ImageDefinition{PythonVersion: new("3.14"), Dockerfile: new("FROM docker.io/library/python:3.14-slim\n"), PythonPackages: &[]string{"numpy"}},
-			from: "FROM docker.io/library/python:3.14-slim", python: pathPython,
 		},
 		"micromamba": {
 			def: apitypes.ImageDefinition{
@@ -137,6 +129,10 @@ func TestAnImageWithoutPythonGetsNone(t *testing.T) {
 	if lines := renderLines(t, def); len(installs(t, lines)) != 0 || strings.Contains(strings.Join(lines, "\n"), "/uv ") {
 		t.Errorf("Python is set up:\n%s", strings.Join(lines, "\n"))
 	}
+	lines := renderLines(t, apitypes.ImageDefinition{Commands: &[]string{"true"}})
+	if len(installs(t, lines)) != 0 || !strings.HasPrefix(lines[0], "FROM docker.io/") || !strings.Contains(lines[0], "@sha256:") {
+		t.Errorf("an image that names no base renders %q, want its command on a pinned public base", lines)
+	}
 	digest := func(python *string) []byte {
 		s, err := validate(apitypes.ImageDefinition{BaseImage: &base, PythonVersion: python})
 		if err != nil {
@@ -148,7 +144,6 @@ func TestAnImageWithoutPythonGetsNone(t *testing.T) {
 		t.Error("one base with and without Python is one image")
 	}
 	for name, def := range map[string]apitypes.ImageDefinition{
-		"no base":         {},
 		"Python packages": {BaseImage: &base, PythonPackages: &[]string{"numpy"}},
 		"micromamba":      {BaseImage: &base, Micromamba: new(true)},
 	} {

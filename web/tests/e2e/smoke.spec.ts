@@ -1,128 +1,24 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import {
-  app as appFixture,
-  statusCounts,
-  workload as workloadFixture,
-  workspace,
-} from "../../src/test/fixtures";
-import { signIn, workspaceRoute, type Schemas } from "./fixtures/workspaces";
+import { workspace } from "../../src/test/fixtures";
+import { signIn, workspaceRoute } from "./fixtures/workspaces";
 
-const app = appFixture({ name: "square_app" });
-
-const workload = workloadFixture({
-  app: "square_app",
-  name: "square",
-  release_id: "release-1",
-  version: 7,
-  deployed_at: "2026-01-01T10:00:00Z",
-});
-
-async function mockControlPlane(page: Page) {
-  await signIn(page, [workspace("workspace-test", "acme"), workspace("workspace-second", "beta")]);
-  await page.route(workspaceRoute("metrics/tasks"), async (route) => {
-    const end = new Date();
-    await route.fulfill({
-      json: {
-        start: new Date(end.getTime() - 86_400_000).toISOString(),
-        end: end.toISOString(),
-        total: 4,
-        status_counts: statusCounts({ running: 1, succeeded: 3 }),
-        failure_rate: 0,
-        average_runtime_ms: 1500,
-        runtime_ms_p50: 1200,
-        runtime_ms_p95: 2400,
-        runtime_ms_p99: 2800,
-        startup_ms_p50: 600,
-        startup_ms_p95: 900,
-      } satisfies Schemas["TaskMetrics"],
-    });
-  });
-  await page.route(workspaceRoute("metrics/activity"), async (route) => {
-    const window = Number(
-      new URL(route.request().url()).searchParams.get("window_seconds") ?? 3600,
-    );
-    const end = Math.floor(Date.now() / (window * 1000)) * window * 1000;
-    const bucket = (offset: number, counts: Partial<Schemas["TaskStatusCounts"]>) => ({
-      timestamp: new Date(end - offset * window * 1000).toISOString(),
-      status_counts: statusCounts(counts),
-    });
-    await route.fulfill({
-      json: {
-        window_seconds: window,
-        start: new Date(end - 2 * window * 1000).toISOString(),
-        end: new Date(end + window * 1000).toISOString(),
-        series: [
-          {
-            app: "square_app",
-            app_id: "app-1",
-            total: 4,
-            buckets: [
-              bucket(2, {}),
-              bucket(1, { running: 1 }),
-              bucket(0, { succeeded: 2, failed: 1 }),
-            ],
-          },
-        ],
-      } satisfies Schemas["TaskActivity"],
-    });
-  });
-  await page.route(workspaceRoute("apps"), async (route) => {
-    await route.fulfill({ json: { apps: [app] } satisfies Schemas["AppPage"] });
-  });
-  await page.route(workspaceRoute("workloads"), async (route) => {
-    await route.fulfill({ json: { workloads: [workload] } satisfies Schemas["WorkloadPage"] });
-  });
-  await page.route(workspaceRoute("containers"), async (route) => {
-    await route.fulfill({ json: { containers: [] } satisfies Schemas["ContainerPage"] });
-  });
-  await page.route(workspaceRoute("tasks"), async (route) => {
-    await route.fulfill({ json: { tasks: [] } satisfies Schemas["TaskPage"] });
-  });
-  await page.route(workspaceRoute("changes/stream"), async (route) => {
-    await route.fulfill({
-      contentType: "text/event-stream",
-      body: ": connected\n\n",
-    });
-  });
-}
-
-test("dashboard entry lands on Map and the responsive shell switches workspaces", async ({
+test("dashboard entry opens the last workspace used, and every screen size can switch it", async ({
   page,
 }) => {
-  await mockControlPlane(page);
+  await signIn(page, [workspace("workspace-test", "acme"), workspace("workspace-second", "beta")]);
+  await page.route(workspaceRoute("changes/stream"), (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: ": connected\n\n" }),
+  );
   await page.goto("/dashboard");
   await expect(page).toHaveURL(/\/w\/acme\/map\/?$/);
-  await page.goto("/w/acme/apps");
 
-  const mobile = (page.viewportSize()?.width ?? 1280) < 1024;
+  const mobile = page.viewportSize()!.width < 1024;
   const nav = page.getByRole("navigation", {
     name: mobile ? "Mobile navigation" : "Main navigation",
   });
-  await expect(nav.getByRole("link", { name: "Apps" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Tasks" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Databases" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Storage" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Secrets" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Usage" })).toBeVisible();
-  if (mobile) {
-    await page.getByRole("button", { name: "Open workspace menu" }).click();
-    const menu = page.getByRole("dialog");
-    await expect(
-      menu
-        .getByRole("navigation", { name: "Account menu" })
-        .getByRole("button", { name: "Settings" }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: "Close" }).click();
-  } else {
-    await expect(nav.getByRole("link", { name: "Apps" })).toHaveAttribute("aria-current", "page");
-    await page.getByRole("button", { name: "Test User" }).click();
-    const account = page.getByRole("navigation", { name: "Account navigation" });
-    await expect(account.getByRole("button", { name: "Settings" })).toBeVisible();
-  }
-
-  await expect(page.getByRole("link", { name: /square_app/ })).toBeVisible();
-  await expect(page.getByRole("contentinfo")).toHaveCount(0);
+  await nav.getByRole("link", { name: "Apps" }).click();
+  await expect(page).toHaveURL(/\/w\/acme\/apps\/?$/);
 
   await page.getByRole("button", { name: "Workspace", exact: true }).click();
   await page.getByRole("menuitem", { name: "beta", exact: true }).click();

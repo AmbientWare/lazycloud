@@ -13,6 +13,25 @@ import (
 	"github.com/google/uuid"
 )
 
+const changePreview = `-- name: ChangePreview :execrows
+update previews p set changes_sha256 = $1
+where p.release_id = $2 and p.workspace_id = $3 and preview_live(p)
+`
+
+type ChangePreviewParams struct {
+	Changes     []byte
+	ReleaseID   uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+func (q *Queries) ChangePreview(ctx context.Context, arg ChangePreviewParams) (int64, error) {
+	result, err := q.db.Exec(ctx, changePreview, arg.Changes, arg.ReleaseID, arg.WorkspaceID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertPreview = `-- name: InsertPreview :one
 insert into previews (release_id, workspace_id, user_id, kind, lease_expires_at, deadline_at)
 values ($1, $2, $3, $4, now() + make_interval(secs => $5::float8),
@@ -52,7 +71,7 @@ func (q *Queries) InsertPreview(ctx context.Context, arg InsertPreviewParams) (I
 const previewRow = `-- name: PreviewRow :one
 select p.release_id, p.kind, p.lease_expires_at, p.deadline_at, p.created_at,
        preview_live(p)::bool as live,
-       w.name, a.name as app_name, rel.spec, rel.load_error
+       w.name, a.name as app_name, rel.spec
 from previews p
 join releases rel on rel.id = p.release_id
 join workloads w on w.id = rel.workload_id
@@ -75,7 +94,6 @@ type PreviewRowRow struct {
 	Name           string
 	AppName        string
 	Spec           apitypes.WorkloadSpec
-	LoadError      *string
 }
 
 func (q *Queries) PreviewRow(ctx context.Context, arg PreviewRowParams) (PreviewRowRow, error) {
@@ -91,7 +109,6 @@ func (q *Queries) PreviewRow(ctx context.Context, arg PreviewRowParams) (Preview
 		&i.Name,
 		&i.AppName,
 		&i.Spec,
-		&i.LoadError,
 	)
 	return i, err
 }

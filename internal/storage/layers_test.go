@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"errors"
-	"io"
 	"net/http"
 	"testing"
 	"time"
@@ -18,27 +17,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-func putPart(t *testing.T, url string, body []byte) (int, string) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, url, bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, resp.Body)
-	_ = resp.Body.Close()
-	return resp.StatusCode, resp.Header.Get("ETag")
-}
-
 func TestLayerDataUploadsInSignedParts(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	store := NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
 	ctx := t.Context()
-	data := make([]byte, 2*LayerPartBytes+1234)
+	data := make([]byte, LayerPartBytes+1234)
 	if _, err := rand.Read(data); err != nil {
 		t.Fatal(err)
 	}
@@ -49,25 +33,25 @@ func TestLayerDataUploadsInSignedParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	urls, err := store.PresignLayerUpload(ctx, id, uploadID, int64(len(data)), int64(len(index)), time.Minute)
-	if err != nil || len(urls.DataParts) != 3 {
-		t.Fatalf("want 3 parts, got %d %v", len(urls.DataParts), err)
+	if err != nil || len(urls.DataParts) != 2 {
+		t.Fatalf("want 2 parts, got %d %v", len(urls.DataParts), err)
 	}
-	if status, _ := putPart(t, urls.DataParts[2], append(bytes.Clone(data[2*LayerPartBytes:]), 0)); status != http.StatusForbidden {
+	if status, _ := send(t, urls.DataParts[1], append(bytes.Clone(data[LayerPartBytes:]), 0)); status != http.StatusForbidden {
 		t.Fatalf("a part longer than signed answered %d", status)
 	}
-	if status, _ := putPart(t, urls.Index, []byte("a longer index")); status != http.StatusForbidden {
+	if status, _ := send(t, urls.Index, []byte("a longer index")); status != http.StatusForbidden {
 		t.Fatalf("an index longer than signed answered %d", status)
 	}
 	etags := make([]string, len(urls.DataParts))
 	for n, part := range urls.DataParts {
 		end := min(int64(n+1)*LayerPartBytes, int64(len(data)))
-		status, etag := putPart(t, part, data[int64(n)*LayerPartBytes:end])
+		status, etag := send(t, part, data[int64(n)*LayerPartBytes:end])
 		if status != http.StatusOK {
 			t.Fatalf("part %d answered %d", n+1, status)
 		}
 		etags[n] = etag
 	}
-	if status, _ := putPart(t, urls.Index, index); status != http.StatusOK {
+	if status, _ := send(t, urls.Index, index); status != http.StatusOK {
 		t.Fatalf("index answered %d", status)
 	}
 	if err := store.CompleteLayerUpload(ctx, id, uploadID, etags); err != nil {
@@ -96,7 +80,7 @@ func TestLayerDataUploadsInSignedParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := putPart(t, urls.DataParts[0], make([]byte, 10)); status != http.StatusOK {
+	if status, _ := send(t, urls.DataParts[0], make([]byte, 10)); status != http.StatusOK {
 		t.Fatalf("part answered %d", status)
 	}
 	if err := store.AbortLayerUpload(ctx, aborted, uploadID); err != nil {
@@ -105,7 +89,7 @@ func TestLayerDataUploadsInSignedParts(t *testing.T) {
 	if err := store.AbortLayerUpload(ctx, aborted, uploadID); err != nil {
 		t.Fatalf("aborting again: %v", err)
 	}
-	if status, _ := putPart(t, urls.DataParts[0], make([]byte, 10)); status == http.StatusOK {
+	if status, _ := send(t, urls.DataParts[0], make([]byte, 10)); status == http.StatusOK {
 		t.Fatal("an aborted upload took a part")
 	}
 	if _, err := store.LayerSize(ctx, aborted, LayerData); !errors.Is(err, ErrNotFound) {

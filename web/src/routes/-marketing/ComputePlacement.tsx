@@ -1,4 +1,5 @@
 import { computeDestinations } from "./computeDestinations";
+import { useSamples } from "./samples";
 
 const stackSlots = Array.from({ length: 39 }, (_, index) => index - 12);
 
@@ -7,6 +8,7 @@ function ComputeExample({
 }: {
   destination: (typeof computeDestinations)[number]["key"];
 }) {
+  const { agentTask } = useSamples();
   if (destination === "managed") {
     return (
       <div className="compute-example">
@@ -21,41 +23,36 @@ function ComputeExample({
         <div className="compute-workspace">
           <div className="compute-workspace-files">
             <span>Workspace</span>
-            <div>
-              app/
-              <div>
-                api.py <em>+8</em>
+            {agentTask.folders.map((folder) => (
+              <div key={folder.name}>
+                {folder.name}
+                {folder.files.map((file) => (
+                  <div key={file.name}>
+                    {file.name} <em>+{file.added}</em>
+                  </div>
+                ))}
               </div>
-              <div>
-                search.py <em>+32</em>
-              </div>
-            </div>
-            <div>
-              tests/
-              <div>
-                test_search.py <em>+24</em>
-              </div>
-            </div>
+            ))}
           </div>
           <div className="compute-agent-actions">
             <div>
               <span>Read files</span>
-              <small>app/api.py</small>
+              <small>{agentTask.read}</small>
             </div>
             <div>
               <span>Edit source</span>
-              <small>app/search.py</small>
+              <small>{agentTask.edited}</small>
             </div>
             <div data-current="true">
               <span>Run tests</span>
-              <small>uv run pytest</small>
+              <small>{agentTask.test}</small>
             </div>
           </div>
         </div>
         <div className="compute-sandbox-terminal">
-          <span>$ uv run pytest</span>
+          <span>$ {agentTask.test}</span>
           <div>
-            tests/test_search.py <span>···</span>
+            {agentTask.running.name} <span>{agentTask.running.outcome}</span>
             <i aria-hidden="true" />
           </div>
         </div>

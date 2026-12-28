@@ -49,6 +49,7 @@ func newTestAgent(t *testing.T, server *hostServer, logs io.Writer) (*Agent, *gr
 		log:        slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		payload:    hostproto.NewHostServiceClient(conn),
 		http:       http.DefaultClient,
+		sources:    &sourceCache{dir: dir, http: http.DefaultClient},
 		layers:     layers,
 		ctx:        ctx,
 		drain:      ctx,
@@ -114,6 +115,36 @@ func TestCompletionOutlastsAServerOutage(t *testing.T) {
 	if len(view.completions) != 1 || len(view.repeated) != 0 {
 		t.Fatalf("a second outcome for one attempt, or one for an attempt the container does not run: %v %v", view.completions, view.repeated)
 	}
+}
+
+func TestAnAttemptSentBeforeItsSupervisorsReadyMessageStillRuns(t *testing.T) {
+	t.Parallel()
+	server := newHostServer()
+	c := newTestContainer(t, server)
+	c.link.configure = func() *hostproto.Configure { return &hostproto.Configure{} }
+	c.link.serve()
+	attempt := uuid.NewString()
+	c.dispatch(&hostproto.ClaimedTask{TaskId: uuid.NewString(), AttemptId: attempt})
+	stream, err := linkClient(t, c.link.path).Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for run := (*hostproto.RunAttempt)(nil); run == nil; {
+		command, err := stream.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = command.GetRun()
+	}
+	for _, message := range []*hostproto.SupervisorMessage{
+		{Body: &hostproto.SupervisorMessage_Ready{Ready: &hostproto.SlotsReady{}}},
+		{Body: &hostproto.SupervisorMessage_Finished{Finished: succeeded(attempt)}},
+	} {
+		if err := stream.Send(message); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server.view.await(t, "the outcome of attempt "+attempt, func() bool { return server.view.completions[attempt] != nil })
 }
 
 func TestAnExitReportsItsMostSpecificCause(t *testing.T) {

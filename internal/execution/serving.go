@@ -156,11 +156,11 @@ func (e *Execution) planServing(ctx context.Context, tx pgx.Tx, row ServingRelea
 func servingDesired(row ServingReleasesRow, active int) int {
 	switch {
 	case row.Preview:
-		if row.PreviewLive && !row.Failed {
+		if row.PreviewLive && !row.GaveUp {
 			return 1
 		}
 		return 0
-	case row.Stopping || row.Failed:
+	case row.Stopping || row.GaveUp:
 		return 0
 	}
 	if row.Active {

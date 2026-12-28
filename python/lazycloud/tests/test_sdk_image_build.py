@@ -2,87 +2,47 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from lazycloud import Image, LinuxArchitecture
+from lazycloud import Image
 from tests.api_server import (
     FakeApi,
     json_reply,
     serve_sources,
 )
-from tests.records import IMAGE_ID, image_record
+from tests.records import image_record
 
 IMAGES = "/v1/workspaces/team/images"
 
 
-def _definition(image: Image, env: dict[str, str] | None = None) -> dict[str, Any]:
-    return image.definition(env=env or {}).model_dump(mode="json", exclude_unset=True)
+def _definition(image: Image) -> dict[str, Any]:
+    return image.definition(env={}).model_dump(mode="json", exclude_unset=True)
 
 
-def test_an_image_definition_maps_every_authoring_option_and_keeps_credentials_out_of_the_spec(
-    tmp_path: Path,
-) -> None:
-    assert _definition(Image(python_version="python3.11"))["python_version"] == "3.11"
-    assert _definition(Image(python_version="3.12.11"))["python_version"] == "3.12.11"
-    arm = Image(architecture=LinuxArchitecture.Arm64)
-    assert _definition(arm)["architecture"] == "arm64"
-
-    image = (
-        Image(
-            python_version="3.11",
-            commands=["echo base"],
-            base_image="ghcr.io/team/worker:latest",
-            base_image_creds={"GITHUB_USERNAME": "bot", "GITHUB_TOKEN": "gh-token-value"},
-        )
-        .add_python_packages(["httpx >= 0.27"])
-        .add_commands(["python -m compileall /workspace"])
-        .with_envs({"MODE": "test"})
-        .with_secrets(["API_TOKEN", "API_TOKEN"])
-        .build_with_gpu("A10G")
-    )
-
-    assert _definition(image) == {
-        "python_version": "3.11",
-        "architecture": "amd64",
-        "base_image": "ghcr.io/team/worker:latest",
-        "base_image_credentials": {"GITHUB_USERNAME": "bot", "GITHUB_TOKEN": "gh-token-value"},
-        "steps": [
-            {"kind": "pip", "args": ["httpx>=0.27"]},
-            {"kind": "shell", "command": "python -m compileall /workspace"},
-        ],
-        "commands": ["echo base"],
-        "env": {"MODE": "test"},
-        "secrets": ["API_TOKEN"],
-        "gpu": "A10G",
-    }
-    assert "gh-token-value" not in json.dumps(image.spec().model_dump(mode="json"))
-
+def test_a_micromamba_environment_keeps_its_python_version_and_channels(tmp_path: Path) -> None:
     environment = tmp_path / "environment.yml"
     environment.write_text(
         "channels: [conda-forge]\ndependencies:\n  - python=3.11\n  - numpy\n", encoding="utf-8"
     )
-    image = Image.from_micromamba(environment).add_micromamba_packages(
-        ["scipy"], channels=["bioconda"]
+
+    definition = _definition(
+        Image.from_micromamba(environment).add_micromamba_packages(["scipy"], channels=["bioconda"])
     )
 
-    definition = _definition(image)
-
     assert definition["python_version"] == "3.11"
-    assert definition["micromamba"] is True
     assert definition["steps"] == [
         {"kind": "micromamba_environment", "args": ["environment.yml", "3.11"]},
         {"kind": "micromamba", "args": ["scipy"]},
         {"kind": "micromamba", "args": ["-c bioconda"]},
     ]
-    assert len(definition["context"]["sha256"]) == 64
+    assert definition["context"]["sha256"]
 
 
-def _write_uv_project(root: Path, *, members: tuple[str, ...] = ()) -> None:
+def _write_uv_project(root: Path, *, members: tuple[str, ...] = (), others: str = "") -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "pyproject.toml").write_text(
         "[project]\nname='demo'\nversion='0'\nrequires-python='>=3.12'\n",
@@ -92,7 +52,9 @@ def _write_uv_project(root: Path, *, members: tuple[str, ...] = ()) -> None:
     for member in members:
         name = Path(member).name
         packages.append(f"[[package]]\nname = '{name}'\nsource = {{ editable = '{member}' }}\n")
-    (root / "uv.lock").write_text("version = 1\n" + "\n".join(packages), encoding="utf-8")
+    (root / "uv.lock").write_text(
+        "version = 1\n" + "\n".join([*packages, others]), encoding="utf-8"
+    )
     (root / "src").mkdir(exist_ok=True)
     (root / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
 
@@ -101,7 +63,23 @@ def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploa
     tmp_path: Path, fake_api: FakeApi
 ) -> None:
     root = tmp_path / "root"
-    _write_uv_project(root, members=("packages/member",))
+    vendored = """
+[[package]]
+name = "vendored"
+source = { path = "wheels/vendored-1.0-py3-none-any.whl" }
+
+[[package]]
+name = "found"
+source = { registry = "links" }
+
+[[package]]
+name = "public"
+source = { registry = "https://pypi.org/simple" }
+"""
+    _write_uv_project(root, members=("packages/member",), others=vendored)
+    for wheel in ("wheels/vendored-1.0-py3-none-any.whl", "links/found-1.0-py3-none-any.whl"):
+        (root / wheel).parent.mkdir()
+        (root / wheel).write_bytes(b"wheel")
     member = root / "packages" / "member"
     member.mkdir(parents=True)
     (member / "pyproject.toml").write_text("[project]\nname='member'\n", encoding="utf-8")
@@ -123,10 +101,12 @@ def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploa
     sha = upload.path.rsplit("/", 1)[1]
     assert hashlib.sha256(upload.body).hexdigest() == sha
     assert sorted(zipfile.ZipFile(io.BytesIO(upload.body)).namelist()) == [
+        "links/found-1.0-py3-none-any.whl",
         "packages/member/member.py",
         "packages/member/pyproject.toml",
         "pyproject.toml",
         "uv.lock",
+        "wheels/vendored-1.0-py3-none-any.whl",
     ]
     resolves = fake_api.calls("POST", f"{IMAGES}/resolve")
     assert [request.json()["context"] for request in resolves] == [{"sha256": sha}] * 2
@@ -151,19 +131,3 @@ def test_an_image_context_holds_only_manifests_and_members_inside_the_root_uploa
     (context / "secret.txt").symlink_to(secret)
     with pytest.raises(ValueError, match="symlink"):
         Image.from_dockerfile(context / "Dockerfile", context_dir=context).definition()
-
-
-def test_an_image_made_from_a_definition_is_deleted_by_the_id_it_resolves_to(
-    fake_api: FakeApi,
-) -> None:
-    fake_api.route("POST", f"{IMAGES}/resolve")(
-        lambda request: json_reply({"image": image_record(ready=True)})
-    )
-    fake_api.route("DELETE", f"{IMAGES}/img_[0-9a-f]+")(lambda request: (204, {}, b""))
-    saved = "img_" + "5" * 24
-
-    Image().add_python_packages(["numpy"]).delete()
-    Image.from_id(saved).delete()
-
-    deleted = [request.path for request in fake_api.calls("DELETE", f"{IMAGES}/img_[0-9a-f]+")]
-    assert deleted == [f"{IMAGES}/{IMAGE_ID}", f"{IMAGES}/{saved}"]

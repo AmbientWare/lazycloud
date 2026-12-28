@@ -2,8 +2,8 @@
 # Lints and renders the Helm chart, validates the manifests and Argo CD
 # Applications against their schemas and the collector's configuration with
 # the collector, checks that every setting the chart gives a process is one
-# its binary reads, checks the Terraform roots, the workflows and the shell
-# scripts, using pinned tool images. Nothing here reaches AWS, GitHub or a
+# its binary reads, checks the Terraform roots, the workflows and every shell
+# script, using pinned tool images. Nothing here reaches AWS, GitHub or a
 # cluster.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,8 +14,6 @@ terraform=docker.io/hashicorp/terraform:1.16.4@sha256:985cdc6c1d9b0a65b83377f666
 actionlint=docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 shellcheck=docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
 kubernetes=1.36.0
-k8s_schemas="https://raw.githubusercontent.com/yannh/kubernetes-json-schema/8df8a883b68a24a104b4a9e43c1288090ae60b3b/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
-crd_schemas="https://raw.githubusercontent.com/datreeio/CRDs-catalog/d373c2da9702bc9509a004db83e57263fe3bdfc1/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
@@ -57,8 +55,10 @@ refuse "fleet networks without node images" --set config.LAZYCLOUD_FLEET_IMAGES=
 refuse "a chart-owned setting in config" --set config.LAZYCLOUD_PUBLIC_URL=https://elsewhere.example.com
 refuse "a secret in config" --set server.config.LAZYCLOUD_WORKOS_API_KEY=plain
 
-docker run --rm -v "$out:/manifests:ro" -v "$PWD/deploy/argocd:/argocd:ro" "$kubeconform" -strict -summary \
-  -kubernetes-version "$kubernetes" -schema-location "$k8s_schemas" -schema-location "$crd_schemas" \
+docker run --rm --network none -v "$out:/manifests:ro" -v "$PWD/deploy/argocd:/argocd:ro" \
+  -v "$PWD/deploy/schemas:/schemas:ro" "$kubeconform" -strict -summary \
+  -kubernetes-version "$kubernetes" -schema-location '/schemas/{{.ResourceKind}}{{.KindSuffix}}.json' \
+  -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
   /manifests/prod.yaml /manifests/variant.yaml /argocd/apps
 
 # The collector image the chart pins accepts the configuration the chart
@@ -94,19 +94,37 @@ for binary in server scheduler; do
   done
 done
 
+# The providers every root's lock file pins, downloaded once per version of
+# the lock files, so a check asks the registry for nothing.
+providers=$HOME/.cache/lazycloud/terraform/$(cat deploy/terraform/*/.terraform.lock.hcl | sha256sum | cut -c1-16)
+
 # platform-deployment reads the chart's values, so roots see the repository.
+# Their state here is this run's own, not the one an apply uses.
 run_terraform() {
-  dir=$1
+  root=$1
   shift
-  docker run --rm --user "$user" -e HOME=/tmp -e TF_IN_AUTOMATION=1 -v "$PWD:/repo" -w "/repo/$dir" "$terraform" "$@"
+  docker run --rm --user "$user" -e HOME=/tmp -e TF_IN_AUTOMATION=1 -e TF_PLUGIN_CACHE_DIR="${cache:-}" \
+    -e TF_DATA_DIR="/out/$(basename "$root")" -v "$out:/out" -v "$(dirname "$providers"):/providers" \
+    -v "$PWD:/repo:ro" -w "/repo/$root" "$terraform" "$@"
 }
+terraform_init() {
+  run_terraform "$1" init -backend=false -input=false -lockfile=readonly "$2" >/dev/null
+}
+if [ ! -d "$providers" ]; then
+  # A mirror and the plugin cache Terraform fills share one layout.
+  mkdir -p "$(dirname "$providers")" "$out/providers"
+  for root in deploy/terraform/*/; do
+    cache=/out/providers terraform_init "$root" -reconfigure
+  done
+  mv "$out/providers" "$providers"
+fi
 for root in deploy/terraform/*/; do
   run_terraform "$root" fmt -check -recursive -diff
-  run_terraform "$root" init -backend=false -input=false -lockfile=readonly >/dev/null
+  terraform_init "$root" "-plugin-dir=/providers/$(basename "$providers")"
   run_terraform "$root" validate
 done
 
 docker run --rm -v "$PWD:/repo:ro" -w /repo "$actionlint" -no-color
 # shellcheck disable=SC2046 # one word per script
-docker run --rm -v "$PWD:/repo:ro" -w /repo "$shellcheck" -x $(find deploy -name '*.sh' -not -path '*/.terraform/*' | sort)
+docker run --rm -v "$PWD:/repo:ro" -w /repo "$shellcheck" -x $(git ls-files '*.sh')
 echo "deploy checks passed"

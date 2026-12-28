@@ -43,7 +43,6 @@ type release struct {
 	maxPending int
 	route      string
 	methods    []string
-	attempts   int
 }
 
 func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*release, error) {
@@ -54,7 +53,7 @@ func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*releas
 	r := &release{
 		id: id, workload: workload, spec: spec,
 		version:  database.IntOf(version),
-		capacity: 1, authorized: true, timeout: time.Hour, maxPending: 100, attempts: 1,
+		capacity: 1, authorized: true, timeout: time.Hour, maxPending: 100,
 	}
 	concurrency := 1
 	if spec.Concurrency != nil {
@@ -71,9 +70,6 @@ func newRelease(id, workload uuid.UUID, version *int32, rawSpec []byte) (*releas
 	}
 	if spec.Authorized != nil {
 		r.authorized = *spec.Authorized
-	}
-	if spec.RetryPolicy != nil {
-		r.attempts = max(1, spec.RetryPolicy.MaxAttempts)
 	}
 	if h := spec.Http; h != nil {
 		workers := 1
@@ -117,7 +113,7 @@ func (e *Edge) loadRoutes(ctx context.Context) (*routeTable, error) {
 		w := &workload{
 			id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 			appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-			refusal:   execution.Refusal(row.AppName, row.AppState, row.DesiredState, errStopped),
+			refusal:   execution.ReleaseRefusal(execution.ReleaseDeployed, false, row.AppName, row.Name, row.AppState, row.DesiredState),
 			subdomain: row.Subdomain,
 		}
 		if row.Hostname != nil && row.HostnameReady {
@@ -258,12 +254,10 @@ func (e *Edge) readID(ctx context.Context, id uuid.UUID) (target, error) {
 	w := &workload{
 		id: row.WorkloadID, workspace: identity.WorkspaceID(row.WorkspaceID), workspaceName: row.WorkspaceName,
 		appID: row.AppID, app: row.AppName, name: row.Name, kind: apitypes.WorkloadKind(row.Kind),
-		refusal: execution.NamedReleaseRefusal(execution.ReleaseKindOf(database.IntOf(row.Version), row.Preview), row.PreviewLive, row.AppName, row.AppState, row.DesiredState, errStopped),
+		refusal: execution.ReleaseRefusal(execution.ReleaseKindOf(database.IntOf(row.Version), row.Preview), row.PreviewLive, row.AppName, row.Name, row.AppState, row.DesiredState),
 	}
 	return target{workload: w, release: r, container: container}.withPolicy(row.ActiveAuthorized), nil
 }
-
-var errStopped = errors.New("the deployment is stopped")
 
 func (e *Edge) release(ctx context.Context, id uuid.UUID) (*release, error) {
 	e.mu.Lock()

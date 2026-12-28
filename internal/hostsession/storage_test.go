@@ -2,6 +2,7 @@ package hostsession_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,9 @@ func TestStartSendsAWorkspaceGrantFirst(t *testing.T) {
 	volume := mount.GetVolume()
 	if mount.GetMountPath() != "/volumes/models" || !mount.GetReadOnly() || volume.GetPrefix() != "volumes/"+volume.GetVolumeId()+"/" {
 		t.Fatalf("volume mount %v", mount)
+	}
+	if at := strings.TrimPrefix(grant.GetEndpoint(), "http://"); !slices.Contains(start.GetStorageEndpoints(), at) {
+		t.Fatalf("the start names storage at %v, want the grant's %s among them", start.GetStorageEndpoints(), at)
 	}
 
 	client := s3.New(s3.Options{

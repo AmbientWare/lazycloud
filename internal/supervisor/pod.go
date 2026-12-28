@@ -274,7 +274,7 @@ func podStopSignal(name string) (unix.Signal, error) {
 }
 
 func (s *Supervisor) podStartFailed(err error) error {
-	s.loadFailed(&hostproto.RunnerError{Type: "CommandStartError", Message: err.Error()})
+	s.startFailed(&hostproto.RunnerError{Type: "CommandStartError", Message: err.Error()})
 	return ErrLoadFailed
 }
 
@@ -310,7 +310,7 @@ func (s *Supervisor) podReady() {
 	}
 	s.ready = true
 	s.log.Info("pod ready")
-	s.out.push(slotsReady(nil))
+	s.out.push(s.slotsReadyLocked(nil))
 }
 
 func (s *Supervisor) watchPod(ctx context.Context, pod *hostproto.PodProcess) {

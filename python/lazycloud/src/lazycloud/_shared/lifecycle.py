@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 
 from lazycloud._shared.deployments import DeploymentKind
@@ -15,6 +16,7 @@ class LifecycleHookName(StrEnum):
     Retry = "on_retry"
     Failure = "on_failure"
     Finish = "on_finish"
+    Stop = "on_stop"
 
 
 class LifecycleStartupContext(ContractModel):
@@ -45,6 +47,7 @@ class LifecycleTaskContext(ContractModel):
     resource_kind: DeploymentKind = DeploymentKind.Function
     attempt_number: int = 0
     max_attempts: int = 1
+    deadline: datetime | None = None
     duration_seconds: float = 0.0
     error_type: str = ""
     error_message: str = ""

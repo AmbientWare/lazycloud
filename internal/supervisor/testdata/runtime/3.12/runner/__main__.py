@@ -50,15 +50,20 @@ def error(exc):
     return {"type": type(exc).__name__, "message": str(exc), "traceback": traceback.format_exc()}
 
 
+def resolve(reference):
+    module, qualname = reference.split(":")
+    target = importlib.import_module(module)
+    for part in qualname.split("."):
+        target = getattr(target, part)
+    return target
+
+
 def main():
     sock = socket.socket(fileno=int(os.environ["LAZYCLOUD_RUNNER_FD"]))
     load, _ = read_frame(sock)
     sys.path.insert(0, os.getcwd())
     try:
-        module, qualname = load["handler"].split(":")
-        handler = importlib.import_module(module)
-        for part in qualname.split("."):
-            handler = getattr(handler, part)
+        handler = resolve(load["handler"])
     except Exception as exc:
         write_frame(sock, {"type": "load_failed", "error": error(exc)})
         return 1
@@ -67,6 +72,8 @@ def main():
     while True:
         invoke, payload = read_frame(sock)
         if invoke is None:
+            for reference in load["hooks"].get("on_stop", []):
+                resolve(reference)()
             return 0
         if threaded:
             # Attempts share the process; each reports its own output as a frame.

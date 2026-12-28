@@ -255,6 +255,10 @@ func (a *Agent) handle(command *hostproto.ServerMessage) bool {
 		if c := a.lookup(body.Network.GetContainerId()); c != nil {
 			c.updateNetwork(body.Network.GetPolicy(), body.Network.GetVersion())
 		}
+	case *hostproto.ServerMessage_Workspace:
+		if c := a.lookup(body.Workspace.GetContainerId()); c != nil {
+			c.updateWorkspace(body.Workspace)
+		}
 	case *hostproto.ServerMessage_InternalNetworks:
 		a.pods.update(body.InternalNetworks)
 	case *hostproto.ServerMessage_Snapshot:
@@ -312,6 +316,7 @@ func (a *Agent) start(spec *hostproto.StartContainer) {
 		c.runtime = runtimeOf(spec)
 		c.docker = spec.GetDocker()
 		c.checkpointable = spec.GetCheckpointable()
+		c.changes = spec.GetChanges().GetSha256()
 		c.stopGrace = time.Duration(spec.GetPod().GetStopGraceSeconds()) * time.Second
 		a.containers[id] = c
 	}

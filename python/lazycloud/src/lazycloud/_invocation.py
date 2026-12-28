@@ -7,9 +7,24 @@ from typing import Any
 from pydantic import TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 
-from lazycloud._shared.callables import bind_arguments, prepare_callable_arguments
+from lazycloud._shared.arguments import QueryValue
+from lazycloud._shared.callables import (
+    bind_arguments,
+    prepare_callable_arguments,
+    read_bound_arguments,
+)
+from lazycloud._shared.errors import InvalidInputError, rejected_values
 from lazycloud.abstractions.metadata import SchemaInput, schema_metadata
-from lazycloud.schema import OutputValidationError, Schema, ValidationError
+from lazycloud.schema import File, OutputValidationError, Schema, SchemaField, ValidationError
+
+_FIELD_SCHEMAS: dict[str, dict[str, str]] = {
+    "string": {"type": "string"},
+    "integer": {"type": "integer"},
+    "number": {"type": "number"},
+    "boolean": {"type": "boolean"},
+    "file": {"type": "string"},
+    "image": {"type": "string"},
+}
 
 
 def serialize_result(target: Callable[..., Any], value: Any, outputs: SchemaInput) -> Any:
@@ -17,7 +32,7 @@ def serialize_result(target: Callable[..., Any], value: Any, outputs: SchemaInpu
         return value
     if inspect.isawaitable(value):
         return _serialize_awaited_result(target, value, outputs)
-    schema = outputs if isinstance(outputs, Schema) else Schema.from_dict(schema_metadata(outputs))
+    schema = _output_schema(outputs)
     try:
         if isinstance(value, Mapping):
             values = TypeAdapter[dict[str, Any]](dict[str, Any]).validate_python(value)
@@ -32,8 +47,23 @@ def serialize_result(target: Callable[..., Any], value: Any, outputs: SchemaInpu
     except ValidationError as exc:
         raise OutputValidationError(f"invalid output: {exc}") from None
     except PydanticValidationError as exc:
-        detail = "; ".join(error["msg"] for error in exc.errors(include_input=False))
-        raise OutputValidationError(f"invalid output: {detail}") from None
+        raise OutputValidationError(f"invalid output: {rejected_values(exc)}") from None
+
+
+def _output_schema(outputs: SchemaInput) -> Schema:
+    return outputs if isinstance(outputs, Schema) else Schema.from_dict(schema_metadata(outputs))
+
+
+def refuse_file_outputs(outputs: SchemaInput) -> None:
+    if any(_holds_file(field) for field in _output_schema(outputs).fields.values()):
+        raise ValueError(
+            "a File in a result is saved as an artifact of its task, "
+            "and only a function has one; return bytes or a URL"
+        )
+
+
+def _holds_file(field: SchemaField) -> bool:
+    return isinstance(field, File) or any(_holds_file(nested) for nested in field.fields.values())
 
 
 async def _serialize_awaited_result(
@@ -68,6 +98,20 @@ def prepare_arguments(
         return prepare_callable_arguments(target, args, kwargs)
     schema = inputs if isinstance(inputs, Schema) else Schema.from_dict(schema_metadata(inputs))
     bound = bind_arguments(target, args, kwargs)
+    read_bound_arguments(target, bound, described=schema.fields)
+    left_out = {
+        name
+        for name, parameter in bound.signature.parameters.items()
+        if name not in bound.arguments and parameter.default is None
+    }
     bound.apply_defaults()
-    bound.arguments.update(schema.validate(bound.arguments))
+    fields = {name: field for name, field in schema.fields.items() if name not in left_out}
+    for name, field in fields.items():
+        value = bound.arguments.get(name)
+        if isinstance(value, QueryValue):
+            bound.arguments[name] = value.read(_FIELD_SCHEMAS.get(field.type, {}))
+    try:
+        bound.arguments.update(Schema(fields).validate(bound.arguments))
+    except ValidationError as exc:
+        raise InvalidInputError(f"invalid argument {exc}") from None
     return bound.args, bound.kwargs

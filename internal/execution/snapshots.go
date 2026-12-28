@@ -308,12 +308,15 @@ type RemoveArchive func(ctx context.Context, workspace identity.WorkspaceID, sna
 func (e *Execution) DeleteSnapshot(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID) error {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		q := e.queries.WithTx(tx)
-		row, err := q.LockSnapshotForDelete(ctx, LockSnapshotForDeleteParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
+		if err := q.LockSnapshot(ctx, LockSnapshotParams{ID: id, WorkspaceID: uuid.UUID(workspace)}); err != nil {
+			return fmt.Errorf("lock snapshot: %w", err)
+		}
+		row, err := q.SnapshotForDelete(ctx, SnapshotForDeleteParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("lock snapshot: %w", err)
+			return fmt.Errorf("read snapshot: %w", err)
 		}
 		switch {
 		case apitypes.MemorySnapshotState(row.State) == apitypes.MemorySnapshotStatePending:

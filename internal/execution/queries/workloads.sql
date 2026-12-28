@@ -101,7 +101,7 @@ with stalled as (
     join apps a on a.id = w.app_id
     join releases r on r.id = w.active_release_id
     where w.kind = 'pod' and w.desired_state = 'active' and a.state = 'active'
-      and r.start_failures >= @start_failure_limit::int and database_of(w.id) is null
+      and gave_up(r, @start_failure_limit) and database_of(w.id) is null
 ),
 candidates as (
     select c.release_id
@@ -134,7 +134,7 @@ select a.workspace_id,
        (w.active_release_id is not distinct from r.id and w.desired_state = 'active' and a.state = 'active'
         and ws.state = 'active')::bool as active,
        (w.desired_state <> 'active' or a.state <> 'active' or ws.state <> 'active')::bool as stopping,
-       (r.start_failures >= @start_failure_limit::int)::bool as failed,
+       gave_up(r, @start_failure_limit)::bool as gave_up,
        s.replicas,
        coalesce(s.woken_at > now() - make_interval(secs => @wake_seconds::float8), false)::bool as woken,
        coalesce(s.parked, false)::bool as parked,
@@ -222,15 +222,17 @@ for share of root;
 update containers set rate_class = @rate_class
 where workload_id = @workload_id and state <> 'stopped' and purpose = 'serve' and rate_class <> @rate_class;
 
--- name: LockPodWorkload :one
+-- name: LockWorkload :exec
+select 1 from workloads where id = @id for update;
+
+-- name: PodWorkload :one
 select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
        (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
        coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
 from workloads w
 join apps a on a.id = w.app_id
 left join releases r on r.id = w.active_release_id
-where w.id = @id and a.workspace_id = @workspace_id
-for update of w;
+where w.id = @id and a.workspace_id = @workspace_id;
 
 -- name: SetPodReplicas :exec
 insert into pod_states (workload_id, replicas) values (@workload_id, @replicas)

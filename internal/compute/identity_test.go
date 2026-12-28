@@ -33,7 +33,7 @@ func instanceProof(host compute.HostID, accessKey, signedHeaders string) compute
 func TestCloudHostEnrollsOnceWithItsInstanceIdentity(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	o, emulator, _ := launchFleet(t, compute.Fleet{})
+	o, emulator, _ := launchFleet(t)
 	host := compute.NewTestHost(t, o.pool, compute.TestHost{Provider: compute.ProviderAWS, Phase: compute.PhaseProvisioning, Region: "us-east-2",
 		InstanceID: enrollingInstance, Unenrolled: true})
 	dbtest.Exec(t, o.pool, "update hosts set node_role_arn = 'arn:aws:iam::111122223333:role/lazycloud-node' where id = $1", host.String())

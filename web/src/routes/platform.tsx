@@ -7,7 +7,7 @@ export const Route = createFileRoute("/platform")({
       {
         name: "description",
         content:
-          "How LazyCloud works: one Python definition from laptop to production, compute on LazyCloud, your AWS account or your own machines, and typed clients for deployed workloads.",
+          "How LazyCloud works: one code definition from laptop to production, compute on LazyCloud, your AWS account or your own machines, and typed clients for deployed workloads.",
       },
     ],
   }),

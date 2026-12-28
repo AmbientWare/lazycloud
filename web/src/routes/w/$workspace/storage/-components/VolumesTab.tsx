@@ -124,7 +124,7 @@ function VolumeRow({
             {volume.name}
           </span>
           <span className="mt-0.5 block text-2xs text-muted-foreground">
-            {formatBytes(volume.size_bytes)}
+            {volume.size_measured_at ? formatBytes(volume.size_bytes) : "Not measured yet"}
           </span>
         </button>
         <ConfirmButton

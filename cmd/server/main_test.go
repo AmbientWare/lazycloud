@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -22,6 +21,24 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
+// drainWatch reports the server's drain beginning and holds it there until
+// over is done.
+type drainWatch struct {
+	slog.Handler
+	begun chan struct{}
+	over  context.Context
+}
+
+func (drainWatch) Enabled(context.Context, slog.Level) bool { return true }
+
+func (w drainWatch) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == "draining" {
+		close(w.begun)
+		<-w.over.Done()
+	}
+	return nil
+}
+
 // After shutdown starts the server reports draining on /readyz while the
 // API still answers, so a load balancer stops routing to it before its
 // listeners close.
@@ -38,7 +55,7 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := serveConfig{objectStore: storagetest.Config(t), secretsKey: key, drainDelay: 500 * time.Millisecond}
+	cfg := serveConfig{objectStore: storagetest.Config(t), secretsKey: key, drainDelay: time.Millisecond}
 	cfg.images.Registry = "127.0.0.1:1"
 	ls := listeners{http: testkit.Listen(t), grpc: testkit.Listen(t), health: testkit.Listen(t), edge: testkit.Listen(t), relay: testkit.Listen(t)}
 	cfg.edgeURL, cfg.relayURL = "http://lazycloud.localhost:8082", ls.relay.Addr().String()
@@ -51,12 +68,15 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	over, endDrain := context.WithCancel(context.Background())
+	defer endDrain()
+	drain := drainWatch{Handler: slog.DiscardHandler, begun: make(chan struct{}), over: over}
 	done := make(chan error, 1)
 	go func() {
-		done <- serveWith(ctx, pool, pool, cfg, tel, slog.New(slog.DiscardHandler), ls)
+		done <- serveWith(ctx, pool, pool, cfg, tel, slog.New(drain), ls)
 	}()
 
-	waitFor(t, probes+"/readyz", http.StatusOK, done)
+	waitReady(t, probes+"/readyz", done)
 	if status := get(t, probes+"/healthz", ""); status != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200", status)
 	}
@@ -65,19 +85,19 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	}
 
 	cancel()
-	waitFor(t, probes+"/readyz", http.StatusServiceUnavailable, nil)
+	select {
+	case <-drain.begun:
+	case err := <-done:
+		t.Fatalf("the server stopped without draining: %v", err)
+	}
+	if status := get(t, probes+"/readyz", ""); status != http.StatusServiceUnavailable {
+		t.Fatalf("readyz while draining = %d, want 503", status)
+	}
 	if status := get(t, api+"/v1/me", token); status != http.StatusOK {
 		t.Fatalf("API while draining = %d, want 200", status)
 	}
-	err = testkit.Await(t, "the server stops", func() (error, bool) {
-		select {
-		case err := <-done:
-			return err, true
-		default:
-			return nil, false
-		}
-	})
-	if err != nil {
+	endDrain()
+	if err := <-done; err != nil {
 		t.Fatalf("serve: %v", err)
 	}
 	var dialer net.Dialer
@@ -111,12 +131,12 @@ func get(t *testing.T, url, token string) int {
 	return resp.StatusCode
 }
 
-func waitFor(t *testing.T, url string, status int, serving <-chan error) {
+func waitReady(t *testing.T, url string, serving <-chan error) {
 	t.Helper()
-	testkit.Eventually(t, fmt.Sprintf("GET %s returns %d", url, status), func() bool {
+	testkit.Eventually(t, "GET "+url+" returns 200", func() bool {
 		select {
 		case err := <-serving:
-			t.Fatalf("serving ended before GET %s returned %d: %v", url, status, err)
+			t.Fatalf("serving ended before GET %s returned 200: %v", url, err)
 		default:
 		}
 		// A listener nothing serves yet accepts and never answers.
@@ -132,7 +152,7 @@ func waitFor(t *testing.T, url string, status int, serving <-chan error) {
 		}
 		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
-		return resp.StatusCode == status
+		return resp.StatusCode == http.StatusOK
 	})
 }
 

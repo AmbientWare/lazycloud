@@ -89,12 +89,13 @@ func (s *server) ListWorkloads(ctx context.Context, req ListWorkloadsRequestObje
 	if err != nil {
 		return nil, err
 	}
-	for n := range page.Workloads {
-		if err := s.podWorkload(ctx, &page.Workloads[n]); err != nil {
+	out := make([]apitypes.Workload, len(page.Workloads))
+	for n, w := range page.Workloads {
+		if out[n], err = s.workloadOut(ctx, ws, w); err != nil {
 			return nil, err
 		}
 	}
-	return ListWorkloads200JSONResponse{Workloads: page.Workloads, NextCursor: pick.NilIfZero(page.Next)}, nil
+	return ListWorkloads200JSONResponse{Workloads: out, NextCursor: pick.NilIfZero(page.Next)}, nil
 }
 
 func (s *server) findWorkload(ctx context.Context, app string, kind apitypes.WorkloadKind, name string) (identity.Workspace, control.WorkloadID, error) {
@@ -109,12 +110,12 @@ func (s *server) invokeURLs(ws identity.Workspace, app string, spec apitypes.Wor
 	return &url, &path
 }
 
-func (s *server) workloadOut(ctx context.Context, ws identity.Workspace, id control.WorkloadID) (apitypes.Workload, error) {
+func (s *server) readWorkload(ctx context.Context, ws identity.Workspace, id control.WorkloadID) (apitypes.Workload, error) {
 	w, err := s.owners.Control.GetWorkload(ctx, ws.ID, id)
 	if err != nil {
 		return apitypes.Workload{}, err
 	}
-	return w, s.podWorkload(ctx, &w)
+	return s.workloadOut(ctx, ws, w)
 }
 
 func (s *server) GetWorkload(ctx context.Context, req GetWorkloadRequestObject) (GetWorkloadResponseObject, error) {
@@ -122,7 +123,7 @@ func (s *server) GetWorkload(ctx context.Context, req GetWorkloadRequestObject) 
 	if err != nil {
 		return nil, err
 	}
-	w, err := s.workloadOut(ctx, ws, id)
+	w, err := s.readWorkload(ctx, ws, id)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +168,11 @@ func (s *server) StopWorkload(ctx context.Context, req StopWorkloadRequestObject
 	if err != nil {
 		return nil, err
 	}
-	return StopWorkload200JSONResponse(w), nil
+	out, err := s.workloadOut(ctx, ws, w)
+	if err != nil {
+		return nil, err
+	}
+	return StopWorkload200JSONResponse(out), nil
 }
 
 func (s *server) StartWorkload(ctx context.Context, req StartWorkloadRequestObject) (StartWorkloadResponseObject, error) {
@@ -183,7 +188,11 @@ func (s *server) StartWorkload(ctx context.Context, req StartWorkloadRequestObje
 	if err != nil {
 		return nil, err
 	}
-	return StartWorkload200JSONResponse(w), nil
+	out, err := s.workloadOut(ctx, ws, w)
+	if err != nil {
+		return nil, err
+	}
+	return StartWorkload200JSONResponse(out), nil
 }
 
 func (s *server) DeleteWorkload(ctx context.Context, req DeleteWorkloadRequestObject) (DeleteWorkloadResponseObject, error) {
@@ -195,7 +204,11 @@ func (s *server) DeleteWorkload(ctx context.Context, req DeleteWorkloadRequestOb
 	if err != nil {
 		return nil, err
 	}
-	return DeleteWorkload200JSONResponse(w), nil
+	out, err := s.workloadOut(ctx, ws, w)
+	if err != nil {
+		return nil, err
+	}
+	return DeleteWorkload200JSONResponse(out), nil
 }
 
 func (s *server) ListWorkloadVersions(ctx context.Context, req ListWorkloadVersionsRequestObject) (ListWorkloadVersionsResponseObject, error) {

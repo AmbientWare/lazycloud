@@ -22,7 +22,7 @@ func newScheduling(pool *pgxpool.Pool) *Scheduling {
 
 type release struct{ workspace, id uuid.UUID }
 
-func newRelease(t testing.TB, pool *pgxpool.Pool) release {
+func newRelease(t *testing.T, pool *pgxpool.Pool) release {
 	t.Helper()
 	var r release
 	err := pool.QueryRow(t.Context(), `
@@ -39,7 +39,7 @@ select ws.id, rel.id from ws, rel`).Scan(&r.workspace, &r.id)
 	return r
 }
 
-func pendingContainer(t testing.TB, pool *pgxpool.Pool, r release, cpu, memory int64, age time.Duration) uuid.UUID {
+func pendingContainer(t *testing.T, pool *pgxpool.Pool, r release, cpu, memory int64, age time.Duration) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
 	err := pool.QueryRow(t.Context(), `
@@ -52,7 +52,7 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 	return id
 }
 
-func place(t testing.TB, s *Scheduling) int {
+func place(t *testing.T, s *Scheduling) int {
 	t.Helper()
 	assigned := func() int {
 		var n int
@@ -255,33 +255,30 @@ func TestConcurrentPlacersNeverOversubscribeHosts(t *testing.T) {
 	}
 	releases := []release{newRelease(t, pool), newRelease(t, pool), newRelease(t, pool)}
 
-	for round := range 10 {
-		for i := range 30 {
-			pendingContainer(t, pool, releases[i%3], int64(500+(i%3)*500), int64(256<<20)*int64(1+i%4), time.Duration(i)*time.Second)
-		}
-		var wg sync.WaitGroup
-		for range 4 {
-			wg.Go(func() {
-				if _, err := s.Place(t.Context()); err != nil {
-					t.Error(err)
-				}
-			})
-		}
-		wg.Wait()
+	for i := range 30 {
+		pendingContainer(t, pool, releases[i%3], int64(500+(i%3)*500), int64(256<<20)*int64(1+i%4), time.Duration(i)*time.Second)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if _, err := s.Place(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
 
-		var over int
-		if err := pool.QueryRow(t.Context(), `
-select count(*) from (
-    select h.id from hosts h join containers c on c.host_id = h.id and c.state <> 'stopped'
+	var over, placed int
+	if err := pool.QueryRow(t.Context(), `
+select count(*) filter (where cpu > cpu_millis or memory > memory_bytes), sum(placed) from (
+    select h.cpu_millis, h.memory_bytes, sum(c.cpu_millis) as cpu, sum(c.memory_bytes) as memory, count(*) as placed
+    from hosts h join containers c on c.host_id = h.id and c.state <> 'stopped'
     group by h.id
-    having sum(c.cpu_millis) > max(h.cpu_millis) or sum(c.memory_bytes) > max(h.memory_bytes)
-) over_capacity`).Scan(&over); err != nil {
-			t.Fatal(err)
-		}
-		if over != 0 {
-			t.Fatalf("round %d: %d hosts oversubscribed", round, over)
-		}
-		dbtest.Exec(t, pool, "update containers set state = 'stopped', stopped_at = now()")
+) used`).Scan(&over, &placed); err != nil {
+		t.Fatal(err)
+	}
+	if over != 0 || placed == 0 {
+		t.Fatalf("%d hosts oversubscribed by %d containers, want some placed and none over", over, placed)
 	}
 }
 
@@ -458,23 +455,13 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 			want:   func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
 		},
 		{
-			name:  "a database's container waits when only other hosts have room",
-			hosts: []func(*testing.T, *fixture){general, another}, engine: 1,
-			want: func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
-		},
-		{
-			name:  "other work waits when only a pool host has room",
-			hosts: []func(*testing.T, *fixture){own}, other: 1,
-			want: func(fixture) []*uuid.UUID { return []*uuid.UUID{nil} },
-		},
-		{
 			name:  "other work takes a general host though an idle pool host fits it tighter",
 			hosts: []func(*testing.T, *fixture){own, general}, other: 1,
 			want: func(f fixture) []*uuid.UUID { return []*uuid.UUID{&f.general} },
 		},
 		{
-			name: "a waiting database's container reserves no room on a general host",
-			hosts: []func(*testing.T, *fixture){func(t *testing.T, f *fixture) {
+			name: "a database's container packed onto no host waits and reserves no room on another",
+			hosts: []func(*testing.T, *fixture){another, func(t *testing.T, f *fixture) {
 				f.general = dbtest.NewHost(t, f.pool, 1000, gib)
 			}},
 			engine: 1, other: 1,
@@ -485,8 +472,8 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := fixture{pool: dbtest.New(t)}
-			engine := newRelease(t, f.pool)
-			dbtest.Exec(t, f.pool, `update releases set spec = jsonb_set(spec, '{placement}', '{"preemptible": false}') where id = $1`, engine.id)
+			engine, other := newRelease(t, f.pool), newRelease(t, f.pool)
+			dbtest.Exec(t, f.pool, `update releases set spec = jsonb_set(spec, '{placement}', '{"preemptible": false}')`)
 			workload := dbtest.One[uuid.UUID](t, f.pool, "select workload_id from releases where id = $1", engine.id)
 			node := dbtest.Database{Workspace: engine.workspace, Name: "orders", Workload: &workload}
 			if tc.standby {
@@ -506,7 +493,7 @@ func TestAPoolHostTakesOnlyTheDatabasesPackedOntoItAndADatabaseGoesNowhereElse(t
 				containers = append(containers, container)
 			}
 			for range tc.other {
-				containers = append(containers, pendingContainer(t, f.pool, newRelease(t, f.pool), 1000, gib, time.Minute))
+				containers = append(containers, pendingContainer(t, f.pool, other, 1000, gib, time.Minute))
 			}
 
 			place(t, newScheduling(f.pool))

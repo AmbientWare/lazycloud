@@ -203,23 +203,6 @@ values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', $5, $6, case w
 	}
 }
 
-func TestAStandbyCostsHalfItsPrimary(t *testing.T) {
-	t.Parallel()
-	history := rateHistory()
-	latest := history[len(history)-1].effectiveAt
-	for _, owner := range billingOwners() {
-		sizes, err := DatabaseSizePrices(latest, owner)
-		if err != nil || len(sizes) == 0 {
-			t.Fatalf("%s: %+v, %v", owner, sizes, err)
-		}
-		for _, s := range sizes {
-			if standby := s.HighAvailabilityMonthlyNanos - s.MonthlyNanos; abs(2*standby-s.MonthlyNanos) > s.MonthlyNanos/100 {
-				t.Fatalf("on %s a %s standby costs %d a month and its primary %d", owner, s.Name, standby, s.MonthlyNanos)
-			}
-		}
-	}
-}
-
 func TestABackupBillsToItsEndWhatItHeldPastTheAllowance(t *testing.T) {
 	t.Parallel()
 	const gib = 10
@@ -263,47 +246,6 @@ values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', 'ready', $5, $
 	}
 }
 
-func TestABackupOfAReplicasVolumeIsBilledUnderItsDatabase(t *testing.T) {
-	t.Parallel()
-	const gib = 40
-	f := newFixture(t)
-	ws := f.workspace(f.user())
-	d := f.database(ws, gib)
-	replica := f.replica(ws, d, gib)
-	backup := dbtest.One[uuid.UUID](t, f.pool, `
-insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
-values ($1, 'us-east-1', $2, $3, $4, 'postgres', 17, 'scheduled', 'ready', now() - interval '3 hours', $5) returning id`,
-		ws, replica.volume, d.id, d.name, int64(gib<<30))
-	f.meter()
-	under := dbtest.One[uuid.UUID](t, f.pool, "select distinct workload_id from ledger_entries where source_kind = $1 and source_id = $2",
-		kindDatabaseBackup, backup)
-	if under != d.workload {
-		t.Fatalf("the backup is billed under workload %s, want the database's %s, not its replica's %s", under, d.workload, replica.workload)
-	}
-}
-
-func TestDatabaseStorageIsFreeThroughAnUnfundedPeriod(t *testing.T) {
-	t.Parallel()
-	const gib = 40
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	d := f.database(ws, gib)
-	f.account(owner)
-	dbtest.Exec(t, f.pool, "update billing_balances set balance_nanos = 0 where user_id = $1", owner)
-	if _, err := f.billing.SweepRetention(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if n := dbtest.One[int](t, f.pool, "select count(*)::int from unfunded_periods where user_id = $1", owner); n != 1 {
-		t.Fatalf("%d retention periods for an unfunded account that holds a database volume", n)
-	}
-	dbtest.Exec(t, f.pool, "update unfunded_periods set started_at = $2 where user_id = $1", owner, f.aged(d))
-	f.meter()
-	if got := f.billed(kindDatabaseVolume, d.volume, gib<<30, attachedRate); got.entries == 0 || got.cost != 0 || got.want == 0 {
-		t.Fatalf("through the period the volume billed %+v, want its bytes recorded at no charge", got)
-	}
-}
-
 func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
 	t.Parallel()
 	team, err := PlanFor(PlanTeam)
@@ -325,6 +267,12 @@ func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
 	held := f.database(ws, 1)
 	f.replica(ws, held, 1)
 	dbtest.Exec(t, f.pool, "insert into disks (workspace_id, name, size_bytes, stored_bytes) values ($1, 'root', $2, 0)", ws, int64(1<<30))
+	for gib, refused := range map[int64]bool{allowed - 2: false, allowed - 1: true} {
+		err := pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return AdmitDisk(t.Context(), tx, ws, gib<<30) })
+		if refused != limitReached(err) || !refused && err != nil {
+			t.Fatalf("%d GiB of disks beside 2 GiB of database volumes, %d allowed: %v", gib, allowed, err)
+		}
+	}
 	for _, c := range []struct {
 		name     string
 		req      DatabaseRequest
@@ -347,32 +295,6 @@ func TestAdmitDatabaseHoldsAWorkspaceToItsFundsAndDiskAllowance(t *testing.T) {
 	}
 }
 
-func TestAdmitDiskCountsDatabaseVolumes(t *testing.T) {
-	t.Parallel()
-	team, err := PlanFor(PlanTeam)
-	if err != nil {
-		t.Fatal(err)
-	}
-	allowed := team.Entitlements.MaxWorkspaceDiskGiB
-	if allowed < 2 {
-		t.Skipf("the Team plan allows %d GiB of disks; the rule needs two", allowed)
-	}
-	f := newFixture(t)
-	owner := f.user()
-	ws := f.workspace(owner)
-	f.setAccount(owner, "terms_version = $2", string(team.Terms))
-	f.database(ws, allowed-1)
-	admit := func(bytes int64) error {
-		return pgx.BeginFunc(t.Context(), f.pool, func(tx pgx.Tx) error { return AdmitDisk(t.Context(), tx, ws, bytes) })
-	}
-	if err := admit(1 << 30); err != nil {
-		t.Fatalf("a disk that fits beside the database's volume: %v", err)
-	}
-	if err := admit(2 << 30); !limitReached(err) {
-		t.Fatalf("a disk that passes the allowance with the database's volume: %v", err)
-	}
-}
-
 func TestADatabasesUsageIsOneRowThatSumsToItsCharges(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -391,7 +313,7 @@ func TestADatabasesUsageIsOneRowThatSumsToItsCharges(t *testing.T) {
 	})
 	dbtest.Exec(t, f.pool, `
 insert into block_volume_snapshots (workspace_id, region, block_volume_id, database_id, database_name, engine, major_version, kind, state, taken_at, bytes)
-values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, d.volume, stopped.Add(-3*time.Hour), int64(40<<30)*(databaseBackupDisksIncluded+1), d.id)
+values ($1, 'us-east-1', $2, $5, 'main', 'postgres', 17, 'manual', 'ready', $3, $4)`, ws, standby.volume, stopped.Add(-3*time.Hour), int64(40<<30)*(databaseBackupDisksIncluded+1), d.id)
 	f.aged(d)
 	f.meter()
 

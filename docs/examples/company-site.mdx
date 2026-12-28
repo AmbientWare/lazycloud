@@ -27,7 +27,7 @@ three.
 
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
-| `site` | ASGI app, a Python web server | Serves the pages and takes the form's `POST /waitlist` | Pages and form share one address, so the form needs no extra setup; a quarter CPU is enough for small files |
+| `site` | web app | Serves the pages and takes the form's `POST /waitlist` | Pages and form share one address, so the form needs no extra setup; a quarter CPU is enough for small files |
 | `send-confirmation` | CPU function | Sends one confirmation email through Resend | Email runs in the background, so the visitor gets an answer without waiting for Resend, and a failed send retries alone |
 | `list-signups` | CPU function | Returns every signup, oldest first | You run it from your terminal with your own sign-in, so the list never appears on the public site |
 
@@ -45,22 +45,42 @@ again.
   <Step title="Download">
     <ExampleSetup />
 
-    ```bash
+    <CodeGroup>
+
+    ```bash Python
     lazycloud example download company-site
     cd company-site
     uv sync
-    uv run lazycloud stack init
-    uv run lazycloud login
+    lazycloud stack init
+    lazycloud login
     ```
+
+    ```bash Go
+    lazycloud example download company-site --language go
+    cd company-site
+    go mod tidy
+    lazycloud stack init
+    lazycloud login
+    ```
+
+    </CodeGroup>
   </Step>
   <Step title="Configure">
     Create a [Resend](https://resend.com) account and an API key. The
     script asks for the key and for the address the emails come from, and
     stores both as secrets.
 
-    ```bash
-    uv run python -m company_site.configure
+    <CodeGroup>
+
+    ```bash Python
+    uv run python configure.py
     ```
+
+    ```bash Go
+    go run . configure
+    ```
+
+    </CodeGroup>
 
     Press Enter at the second question to use Resend's test sender. It
     delivers only to the email address that owns your Resend account, which
@@ -69,10 +89,10 @@ again.
   </Step>
   <Step title="Deploy">
     ```bash
-    uv run lazycloud deploy company_site.app:app
+    lazycloud deploy
     ```
 
-    The deploy builds two images and prints the `site` URL.
+    The deploy builds the app's images and prints the `site` URL.
   </Step>
   <Step title="Use">
     Open the URL in a browser, type your email address into the form and
@@ -80,57 +100,89 @@ again.
     To see everyone on the waitlist:
 
     ```bash
-    uv run lazycloud run company_site.app:list_signups
+    lazycloud run app:list-signups
     ```
 
     Each signup shows `confirmation_sent_at`, the time its email went out,
-    or `null` while the email waits. `uv run lazycloud task list --app company_site`
+    or `null` while the email waits. `lazycloud task list --app company_site`
     shows each email's attempts and errors.
   </Step>
 </Steps>
 
 ## A public web app
 
-An [ASGI app](/concepts/endpoints#serve-an-existing-fastapi-app) normally
-asks every request for a LazyCloud token. A visitor's browser has none, so
-`authorized=False` [makes the URL public](/concepts/endpoints#require-a-token).
-From then on your own code decides who may do what. Here the pages and the
-form are open to everyone and the list of signups stays out of the web app.
+A [web app](/concepts/endpoints#serve-an-existing-fastapi-app) normally asks
+every request for a LazyCloud token. A visitor's browser has none, so this one
+turns that check off, which [makes the URL
+public](/concepts/endpoints#require-a-token). From then on your own
+code decides who may do what. Here the pages and the form are open to everyone
+and the list of signups stays out of the web app.
 
-```python company_site/app.py
+<CodeGroup>
+
+```python Python
+# app.py
 api = create_site(SIGNUPS, queue_confirmation)
 site = app.asgi(
     name="site",
     image=image,
     cpu=0.25,
     memory="256Mi",
-    concurrent_requests=16,
-    keep_warm_seconds=300,
+    concurrency=16,
+    keep_warm=300,
     # Visitors have no LazyCloud token, so the pages and the form are public.
     authorized=False,
 )(api)
 ```
 
+```go Go
+// app.go
+var _ = app.Web("site", web.New(signups, queueConfirmation), lazycloud.WebOptions{
+	CPU:         0.25,
+	Memory:      "256Mi",
+	Concurrency: 16,
+	KeepWarm:    new(5 * time.Minute),
+	// Visitors have no LazyCloud token, so the pages and the form are public.
+	Authorized: new(false),
+})
+```
+
+</CodeGroup>
+
 ## Pages from a folder
 
-The pages are plain HTML and CSS files in `company_site/site`. LazyCloud
-[uploads the project folder](/concepts#what-gets-uploaded) on every deploy,
-so the files reach the container with the code. The last line of
-`create_site` hands that folder to FastAPI, which serves `index.html` for
-`/` and `pricing/index.html` for `/pricing/`. To change the site, edit the
-files and deploy again.
+The pages are plain HTML and CSS files in a `site` folder that reaches the
+container with your code. Python [uploads the project
+folder](/concepts#what-gets-uploaded) and the web app mounts `site` from it; Go
+compiles the files into the program. Both serve `index.html` for `/` and
+`pricing/index.html` for `/pricing/`. To change the site, edit the files and
+deploy again.
 
-```python company_site/web.py
+<CodeGroup>
+
+```python Python
+# company_site/web.py
     # Mounted last so /waitlist matches first.
     site.mount("/", StaticFiles(directory=SITE_DIR, html=True), name="pages")
     return site
 ```
 
+```go Go
+// internal/web/web.go
+//go:embed site
+var embedded embed.FS
+```
+
+</CodeGroup>
+
 The form sends the address to `/waitlist` with a few lines of JavaScript in
 the page. The line under the input then says "You are on the list", or
 shows the reason the route gave for refusing the address.
 
-```html company_site/site/index.html
+<CodeGroup>
+
+```html Python
+<!-- company_site/site/index.html -->
         const response = await fetch("/waitlist", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -138,16 +190,30 @@ shows the reason the route gave for refusing the address.
         }).catch(() => null);
 ```
 
+```html Go
+<!-- internal/web/site/index.html -->
+        const response = await fetch("/waitlist", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: form.email.value }),
+        }).catch(() => null);
+```
+
+</CodeGroup>
+
 ## The waitlist route
 
 The route checks the address, saves the signup and queues the email. A
-[map](/concepts/queues-maps#map) key expires after seven days unless it is
-set with `ttl=0`, so every signup is written with `ttl=0`. The key comes
-from the address, so someone who joins twice still has one record. The
-answer is the same for a new address and a known one, so the form does not
+[map](/concepts/queues-maps#map) key expires after seven days unless it is set
+with a TTL of 0, so every signup is written that way. The
+key comes from the address, so someone who joins twice still has one record.
+The answer is the same for a new address and a known one, so the form does not
 reveal who is already on the list.
 
-```python company_site/web.py
+<CodeGroup>
+
+```python Python
+# company_site/web.py
     @site.post("/waitlist", status_code=status.HTTP_202_ACCEPTED)
     def join_waitlist(request: JoinRequest) -> Joined:
         stored = signups.get(signup_id(request.email))
@@ -168,19 +234,49 @@ reveal who is already on the list.
         return Joined(email=signup.email)
 ```
 
-`queue_confirmation` calls `send_confirmation.spawn(signup_id)`.
-[`.spawn()`](/concepts/functions#submit-work-in-the-background) hands the
-work to LazyCloud and returns at once.
+```go Go
+// internal/web/web.go
+		signup, err := waitlist.Join(ctx, signups, request.Email)
+		switch {
+		case errors.Is(err, waitlist.ErrNotAnAddress):
+			refuse(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		case errors.Is(err, waitlist.ErrFull):
+			refuse(w, http.StatusServiceUnavailable, err.Error())
+			return
+		case err != nil:
+			slog.ErrorContext(ctx, "store a signup", "error", err)
+			refuse(w, http.StatusInternalServerError, "could not store the signup")
+			return
+		}
+		if signup.ConfirmationSentAt == nil {
+			if err := queueConfirmation(ctx, signup.ID); err != nil {
+				slog.ErrorContext(ctx, "queue a confirmation", "error", err)
+				refuse(w, http.StatusServiceUnavailable, "could not queue the confirmation email")
+				return
+			}
+		}
+		writeJSON(w, http.StatusAccepted, joinRequest{Email: signup.Email})
+```
+
+</CodeGroup>
+
+Queueing the confirmation
+[spawns](/concepts/functions#submit-work-in-the-background) `send-confirmation`,
+which hands the work to LazyCloud and returns at once.
 
 ## A background email with retries
 
 When a send fails, LazyCloud [runs the function again](/concepts/timeouts-and-retries),
 up to four more times, thirty seconds apart. A retry starts from the top, so
 the function first checks whether the email already went out.
-`max_pending_tasks` caps how many emails can wait in line. Past that the
+The function also caps how many emails can wait in line, at 200. Past that the
 form answers with an error and queues nothing more.
 
-```python company_site/app.py
+<CodeGroup>
+
+```python Python
+# app.py
 @app.function(
     name="send-confirmation",
     image=email_image,
@@ -209,13 +305,45 @@ def send_confirmation(signup_id: str) -> Signup | None:
     return signup
 ```
 
+```go Go
+// app.go
+var sendConfirmation = app.Function("send-confirmation", func(ctx context.Context, in signupInput) (*waitlist.Signup, error) {
+	signup, ok, err := signups.Get(ctx, in.SignupID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if signup.ConfirmationSentAt != nil {
+		return &signup, nil
+	}
+	err = resend.SendConfirmation(ctx, os.Getenv(resendAPIKey.Name), os.Getenv(waitlistSender.Name), signup)
+	if err != nil {
+		return nil, err
+	}
+	signup.ConfirmationSentAt = new(time.Now().UTC())
+	return &signup, waitlist.Save(ctx, signups, signup)
+}, lazycloud.FunctionOptions{
+	CPU:             0.25,
+	Memory:          "256Mi",
+	Timeout:         time.Minute,
+	Retries:         new(4),
+	RetryDelay:      30 * time.Second,
+	MaxPendingTasks: 200,
+	Secrets:         []string{resendAPIKey.Name, waitlistSender.Name},
+})
+```
+
+</CodeGroup>
+
 A [secret](/concepts/secrets) reaches the function as an environment
 variable with the same name. The request to Resend carries an idempotency
 key, a label that tells Resend to send one email for that label however
 many times the request arrives. It covers the case where the email went out
 but the function stopped before it saved the time.
 
-```python company_site/resend.py
+<CodeGroup>
+
+```python Python
+# company_site/resend.py
             headers={
                 "Authorization": f"Bearer {api_key}",
                 # Resend sends one email per key for 24 hours, so a retry cannot send a second.
@@ -223,37 +351,77 @@ but the function stopped before it saved the time.
             },
 ```
 
+```go Go
+// internal/resend/resend.go
+	request.Header.Set("Authorization", "Bearer "+apiKey)
+	request.Header.Set("Content-Type", "application/json")
+	// Resend sends one email per key for 24 hours, so a retry cannot send a second.
+	request.Header.Set("Idempotency-Key", "waitlist-confirmation/"+signup.ID)
+```
+
+</CodeGroup>
+
 ## Listing the signups
 
-`list_signups` is a function with no web address. `lazycloud run` calls it
-with your sign-in and prints what it returns.
+Listing the signups is a function with no web address. `lazycloud run` calls
+it with your sign-in and prints what it returns.
 
-```python company_site/app.py
+<CodeGroup>
+
+```python Python
+# app.py
 def list_signups() -> list[Signup]:
     return load_signups(SIGNUPS)
 ```
 
+```go Go
+// app.go
+var _ = app.Function("list-signups", func(ctx context.Context, _ lazycloud.None) ([]waitlist.Signup, error) {
+	return waitlist.List(ctx, signups)
+}, lazycloud.FunctionOptions{
+	CPU:     0.25,
+	Memory:  "256Mi",
+	Timeout: 5 * time.Minute,
+	Retries: new(1),
+})
+```
+
+</CodeGroup>
+
 ## Adapt it
 
-- The pages and the stylesheet are in `company_site/site`. The colors,
-  typefaces and spacing are variables at the top of `styles.css`, and each
-  page loads its typefaces from Google Fonts with one `<link>`. `COMPANY` in
-  `resend.py` sets the name in the email, and `confirmation_email` holds its
-  words.
-- A public form attracts bots. Before you share the link widely, add a
-  CAPTCHA check to `join_waitlist`. `MAX_SIGNUPS` in `waitlist.py` caps the
-  list.
-- On Team and Business plans, `domain="www.example.com"` on `app.asgi`
-  serves the site from [your own domain](/platform/domains).
+- The pages and the stylesheet are in the `site` folder, under `company_site` or
+  `internal/web`. The colors, typefaces and spacing are
+  variables at the top of `styles.css`, and each page loads its typefaces from
+  Google Fonts with one `<link>`. The company's name and the words of the
+  email are at the top of `resend.py` or `resend.go`.
+- A public form attracts bots. Before you share the link widely, add a CAPTCHA
+  check to the `/waitlist` route. `MAX_SIGNUPS` in `waitlist.py`, or
+  `maxSignups` in `waitlist.go`, caps the list.
+- On Team and Business plans, the web app's `domain` option serves the site from
+  [your own domain](/platform/domains).
 
 ## Clean up
 
+The `lazycloud` delete commands ask before they remove anything.
+
 ```bash
-uv run lazycloud app delete company_site
-uv run lazycloud secret delete RESEND_API_KEY
-uv run lazycloud secret delete WAITLIST_SENDER
-uv run python -c "from company_site.app import SIGNUPS; SIGNUPS.delete()"
+lazycloud app delete company_site
+lazycloud secret delete RESEND_API_KEY
+lazycloud secret delete WAITLIST_SENDER
 ```
 
-The last command deletes the waitlist, so save the output of `list_signups`
-first if you need the addresses.
+<CodeGroup>
+
+```bash Python
+uv run python -c "from app import SIGNUPS; SIGNUPS.delete()"
+```
+
+```bash Go
+go run . delete-signups
+```
+
+</CodeGroup>
+
+The last command deletes the waitlist, so list the signups first and save the
+output if you need the addresses.

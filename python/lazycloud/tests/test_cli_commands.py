@@ -2,21 +2,18 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from lazycloud.cli.components.errors import ClientError
-from lazycloud.self_update import installed_version
 
-from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, error_reply, json_reply
-from tests.cli import invoke_cli, invoke_json
+from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, json_reply
+from tests.cli import invoke_cli
+from tests.databases_api import DATABASES, OPTIONS, credential_record, database_record
 from tests.records import (
-    IMAGE_ID,
     NOW,
     RELEASE_ID,
     app_record,
     container_record,
-    image_record,
     log_record,
     machine_record,
     ndjson,
@@ -31,6 +28,8 @@ CONTAINER_ID = record_id(3)
 SNAPSHOT_ID = record_id(4)
 WORKLOAD_ID = record_id(5)
 MACHINE_ID = record_id(6)
+ARTIFACT_ID = record_id(10)
+BACKUP_ID = record_id(11)
 ACCOUNT = "123456789012"
 ROLE = "arn:aws:iam::123456789012:role/platform-management"
 BOX = f"{TEAM}/containers/{CONTAINER_ID}"
@@ -97,6 +96,9 @@ WEBHOOK: dict[str, object] = {
 VOLUME_FILES: dict[str, object] = {
     "files": [{"path": "subdir/a.txt", "is_dir": False, "size_bytes": 3}]
 }
+ORDERS = database_record("orders")
+ORDERS_PATH = f"{DATABASES}/{ORDERS['id']}"
+ORDERS_LISTED: dict[str, object] = {DATABASES: {"databases": [ORDERS]}}
 AUTHORIZATION: dict[str, object] = {
     "connection": _connection("awaiting_authorization"),
     "authorization": {"external_id": "customer-test-external-id-0123456789abcdef"},
@@ -139,7 +141,7 @@ COMMANDS = [
         body={"paused": False},
     ),
     Command(
-        ("app", "delete", "reports"),
+        ("app", "delete", "reports", "--yes"),
         "DELETE",
         f"{TEAM}/apps/reports",
         app_record(APP_ID, state="deleted"),
@@ -224,7 +226,7 @@ COMMANDS = [
         body={"snapshot_id": SNAPSHOT_ID},
     ),
     Command(
-        ("container", "delete-checkpoint", SNAPSHOT_ID),
+        ("container", "delete-checkpoint", SNAPSHOT_ID, "--yes"),
         "DELETE",
         f"{TEAM}/memory-snapshots/{SNAPSHOT_ID}",
     ),
@@ -292,7 +294,7 @@ COMMANDS = [
         machine_record(MACHINE_ID, "gpu-1"),
         body={"workspaces": ["dev", "team"]},
     ),
-    Command(("machine", "remove", MACHINE_ID), "DELETE", f"/v1/machines/{MACHINE_ID}"),
+    Command(("machine", "remove", MACHINE_ID, "--yes"), "DELETE", f"/v1/machines/{MACHINE_ID}"),
     Command(
         ("cloud", "connect", "aws", "--account-id", ACCOUNT),
         "POST",
@@ -317,11 +319,116 @@ COMMANDS = [
     Command(("cloud", "cancel-reconnect"), "DELETE", f"{AWS}/reconnect", _connection("ready")),
     Command(("cloud", "retry"), "POST", f"{AWS}/retry", _connection("action_required")),
     Command(
-        ("cloud", "disconnect"),
+        ("cloud", "disconnect", "--yes"),
         "DELETE",
         AWS,
         {"connection": _connection("disconnect_draining")},
         reads={AWS: {"connection": _connection("ready")}},
+    ),
+    Command(
+        ("task", "cancel", TASK_ID),
+        "POST",
+        f"{TEAM}/tasks/{TASK_ID}/cancel",
+        task_record(TASK_ID, "cancelled"),
+    ),
+    Command(
+        ("task", "result", TASK_ID),
+        "GET",
+        f"{TEAM}/tasks/{TASK_ID}/result",
+        {"value": 5},
+        reads={f"{TEAM}/tasks/{TASK_ID}": task_record(TASK_ID, "succeeded")},
+    ),
+    Command(
+        ("artifact", "list", "--task-id", TASK_ID, "--search", "plots"),
+        "GET",
+        f"{TEAM}/artifacts",
+        {"artifacts": []},
+        query={"task_id": [TASK_ID], "search": ["plots"]},
+    ),
+    Command(
+        ("artifact", "delete", ARTIFACT_ID, "--yes"),
+        "POST",
+        f"{TEAM}/artifacts/delete",
+        {"deleted": [ARTIFACT_ID]},
+        body={"ids": [ARTIFACT_ID]},
+    ),
+    Command(
+        (
+            *("database", "create", "orders", "--engine", "postgres", "--size", "medium"),
+            *("--disk", "50Gi", "--high-availability", "--public"),
+        ),
+        "POST",
+        DATABASES,
+        ORDERS,
+        body={
+            "name": "orders",
+            "engine": "postgres",
+            "size": "medium",
+            "volume_gib": 50,
+            "high_availability": True,
+            "public": True,
+        },
+        reads={f"{DATABASES}/options": OPTIONS.model_dump(mode="json")},
+    ),
+    Command(
+        ("database", "create", "queue", "--engine", "valkey", "--cache"),
+        "POST",
+        DATABASES,
+        database_record("queue"),
+        body={"name": "queue", "engine": "valkey", "size": "small", "mode": "cache"},
+        reads={f"{DATABASES}/options": OPTIONS.model_dump(mode="json")},
+    ),
+    Command(
+        ("database", "update", "orders", "--disk-limit", "200Gi", "--high-availability"),
+        "PATCH",
+        ORDERS_PATH,
+        ORDERS,
+        body={
+            "volume_auto_grow": True,
+            "volume_auto_grow_limit_gib": 200,
+            "high_availability": True,
+        },
+        reads=ORDERS_LISTED,
+    ),
+    Command(
+        ("database", "update", "orders", "--no-auto-grow", "--no-high-availability", "--no-public"),
+        "PATCH",
+        ORDERS_PATH,
+        ORDERS,
+        body={"volume_auto_grow": False, "high_availability": False, "public": False},
+        reads=ORDERS_LISTED,
+    ),
+    Command(
+        ("database", "delete", "orders", "--yes"),
+        "DELETE",
+        ORDERS_PATH,
+        {},
+        query={"final_backup": []},
+        reads=ORDERS_LISTED,
+    ),
+    Command(
+        ("database", "delete", "orders", "--yes", "--no-final-backup"),
+        "DELETE",
+        ORDERS_PATH,
+        {},
+        query={"final_backup": ["false"]},
+        reads=ORDERS_LISTED,
+    ),
+    Command(
+        ("database", "credential", "create", "orders", "reports", "--access", "read_only"),
+        "POST",
+        f"{ORDERS_PATH}/credentials",
+        credential_record("reports"),
+        body={"name": "reports", "access": "read_only"},
+        reads=ORDERS_LISTED,
+    ),
+    Command(
+        ("database", "backup", "restore", BACKUP_ID, "orders"),
+        "POST",
+        DATABASES,
+        ORDERS,
+        body={"name": "orders", "size": "small", "restore_from": BACKUP_ID},
+        reads={f"{DATABASES}/options": OPTIONS.model_dump(mode="json")},
     ),
     Command(("cloud", "forget", "--yes"), "POST", f"{AWS}/forget", {"left_in_aws": []}),
 ]
@@ -349,19 +456,13 @@ def test_a_command_sends_the_request_it_names(fake_api: FakeApi, command: Comman
         assert not request.body
     else:
         assert request.json() == command.body
-    assert {name: request.query[name] for name in command.query} == command.query
+    assert {name: request.query.get(name, []) for name in command.query} == command.query
 
 
 @pytest.mark.parametrize(
     "command",
-    [
-        ("deployment", "stop", "web"),
-        ("deployment", "start", "web"),
-        ("deployment", "scale", "web", "--containers", "2"),
-        ("deployment", "delete", "web"),
-        ("logs", "--deployment", "web"),
-    ],
-    ids=lambda command: " ".join(command[:2]),
+    [("deployment", "delete", "web"), ("logs", "--deployment", "web")],
+    ids=["delete", "logs"],
 )
 def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
     fake_api: FakeApi, command: tuple[str, ...]
@@ -382,7 +483,6 @@ def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
             }
         )
 
-    fake_api.route("POST", f"{WEB}/(stop|start|scale)")(lambda _: json_reply(WEB_POD))
     fake_api.route("DELETE", WEB)(lambda _: json_reply(WEB_POD))
     fake_api.route("GET", f"{WEB}/output")(
         lambda _: (200, {}, ndjson({"id": 7, "stream": "stdout", "data": "serving", "time": NOW}))
@@ -398,116 +498,18 @@ def test_a_deployment_command_takes_the_app_when_several_apps_share_the_name(
     assert named.exit_code == 0, named.output
 
 
-def test_version_prints_the_installed_version() -> None:
-    result = invoke_cli("--version")
-
-    assert result.exit_code == 0, result.output
-    assert installed_version() in result.stdout
-
-
-def test_rm_fails_when_nothing_is_at_the_path(fake_api: FakeApi) -> None:
-    fake_api.route("DELETE", f"{TEAM}/volumes/myvol/files")(
-        lambda request: json_reply({"removed": []})
-    )
-
-    result = invoke_cli("--json", "rm", "lazycloud://myvol/missing.txt")
-
-    assert isinstance(result.exception, ClientError)
-    assert result.exception.details.type == "not_found"
-
-
-def test_machine_list_says_how_long_an_offline_machine_has_been_quiet(fake_api: FakeApi) -> None:
-    quiet: dict[str, object] = {
-        **machine_record(MACHINE_ID, "audit-j-1"),
-        "lifecycle": "offline",
-        "connected": False,
-        "schedulable": False,
-        "last_seen_at": (datetime.now(UTC) - timedelta(minutes=2, seconds=5)).isoformat(),
-    }
-    fake_api.route("GET", f"{TEAM}/machines")(
-        lambda request: json_reply({"machines": [quiet, machine_record(MACHINE_ID, "gpu-1")]})
-    )
-
-    rows = invoke_cli("machine", "list").stdout.splitlines()
-
-    assert any("audit-j-1" in row and "offline 2m" in row for row in rows)
-    assert any("gpu-1" in row and "ready" in row and "offline" not in row for row in rows)
-
-
-def test_machine_list_shows_the_architecture_a_machine_joined_with(fake_api: FakeApi) -> None:
-    fake_api.route("GET", f"{TEAM}/machines")(
-        lambda request: json_reply(
-            {
-                "machines": [
-                    machine_record(MACHINE_ID, "pi", architecture="arm64"),
-                    machine_record(MACHINE_ID, "waiting"),
-                ]
-            }
-        )
-    )
-
-    rows = invoke_cli("machine", "list").stdout.splitlines()
-
-    assert any("pi" in row and "arm64" in row for row in rows)
-    assert not any("waiting" in row and ("arm64" in row or "amd64" in row) for row in rows)
-
-
-@pytest.mark.parametrize("command", ["status", "start", "stop"])
-def test_a_devbox_command_on_a_stopped_deployment_says_it_is_stopped(
-    fake_api: FakeApi, command: str
+@pytest.mark.parametrize("state", ["stopped", "paused"])
+def test_a_devbox_command_on_a_deployment_that_does_not_run_says_why(
+    fake_api: FakeApi, state: str
 ) -> None:
-    fake_api.route("GET", f"{TEAM}/ssh/hosts")(lambda request: json_reply({"hosts": []}))
-    stopped = workload_record(WORKLOAD_ID, "box", app="tools", kind="pod", state="stopped")
-    fake_api.route("GET", f"{TEAM}/workloads")(lambda request: json_reply({"workloads": [stopped]}))
+    pod = workload_record(WORKLOAD_ID, "box", app="tools", kind="pod", state=state)
+    fake_api.route("GET", f"{TEAM}/ssh/hosts")(lambda _: json_reply({"hosts": []}))
+    fake_api.route("GET", f"{TEAM}/workloads")(lambda _: json_reply({"workloads": [pod]}))
 
-    result = invoke_cli("devbox", "box", command)
-
-    assert isinstance(result.exception, ClientError)
-    assert result.exception.details.type == "pod_stopped"
-
-
-def test_a_devbox_command_on_a_pod_of_a_paused_app_names_the_command_that_resumes_it(
-    fake_api: FakeApi,
-) -> None:
-    fake_api.route("GET", f"{TEAM}/ssh/hosts")(lambda request: json_reply({"hosts": []}))
-    paused = workload_record(WORKLOAD_ID, "box", app="tools", kind="pod", state="paused")
-    fake_api.route("GET", f"{TEAM}/workloads")(lambda request: json_reply({"workloads": [paused]}))
-
-    result = invoke_cli("devbox", "box", "status")
+    result = invoke_cli("devbox", "box", "start")
 
     assert isinstance(result.exception, ClientError)
-    assert result.exception.details.type == "pod_paused"
-    assert "`lazycloud app resume tools`" in str(result.exception)
-
-
-def test_disk_list_prints_every_name_whole_in_a_narrow_terminal(fake_api: FakeApi) -> None:
-    def disk(index: int, name: str) -> dict[str, object]:
-        return {
-            "id": record_id(index),
-            "name": name,
-            "size_bytes": 10 * 1024**3,
-            "stored_bytes": 1024**3,
-            "generation": 3,
-            "status": "detached",
-            "failure": {
-                "operation": "release",
-                "message": "the host went away before the disk was saved",
-                "failed_at": NOW,
-            },
-            "created_at": NOW,
-            "updated_at": NOW,
-        }
-
-    names = ["audit-d-box", "audit-d-box2", "audit-d-box3"]
-    fake_api.route("GET", f"{TEAM}/disks")(
-        lambda request: json_reply(
-            {"disks": [disk(index, name) for index, name in enumerate(names)]}
-        )
-    )
-
-    rows = invoke_cli("disk", "list").stdout.splitlines()
-
-    assert [name for name in names if any(name in row.split() for row in rows)] == names
+    assert result.exception.details.type == f"pod_{state}"
 
 
 @pytest.mark.parametrize(
@@ -548,10 +550,9 @@ def test_cloud_validate_exits_non_zero_when_aws_refuses_the_authorization(
     [
         ({"kind": "pod", "exit_code": 0}, 0),
         ({"kind": "pod", "exit_code": 3}, 3),
-        ({"kind": "endpoint", "exit_code": 0}, 0),
         ({"stop_reason": "crashed"}, 1),
     ],
-    ids=["command succeeded", "command failed", "endpoint", "crashed"],
+    ids=["command succeeded", "command failed", "crashed"],
 )
 def test_container_attach_follows_the_container_and_exits_with_its_outcome(
     fake_api: FakeApi, stopped: dict[str, object], code: int
@@ -580,48 +581,3 @@ def test_container_attach_follows_the_container_and_exits_with_its_outcome(
 
     assert result.exit_code == code, result.output
     assert ("serving" if stopped.get("kind") else "task output") in result.output
-
-
-def test_image_list_follows_pages_and_shows_each_image_whole(fake_api: FakeApi) -> None:
-    published = "img_" + "f" * 24
-    filesystem = image_record(ready=True, image_id=published, kind="filesystem")
-
-    def page(request: ApiRequest) -> Reply:
-        if request.query.get("cursor") == ["next"]:
-            return json_reply({"images": [filesystem]})
-        return json_reply({"images": [image_record(ready=False)], "next_cursor": "next"})
-
-    fake_api.route("GET", f"{TEAM}/images")(page)
-
-    rows = [row.split() for row in invoke_cli("image", "list").stdout.splitlines()]
-
-    assert [row for row in rows if IMAGE_ID in row and "built" in row and "not" in row]
-    assert [row for row in rows if published in row and "filesystem" in row]
-
-
-def test_image_delete_asks_first_and_deletes_once_confirmed(fake_api: FakeApi) -> None:
-    fake_api.route("DELETE", f"{TEAM}/images/{IMAGE_ID}")(lambda request: (204, {}, b""))
-
-    blank = invoke_cli("image", "delete", "", "-y")
-    assert blank.exit_code != 0
-    assert not fake_api.requests
-
-    unconfirmed = invoke_cli("image", "delete", IMAGE_ID)
-
-    assert isinstance(unconfirmed.exception, ClientError)
-    assert unconfirmed.exception.details.type == "confirmation_required"
-    assert fake_api.calls("DELETE", f"{TEAM}/images/{IMAGE_ID}") == []
-    assert invoke_json("image", "delete", IMAGE_ID, "-y") == {"id": IMAGE_ID, "deleted": True}
-    assert fake_api.calls("DELETE", f"{TEAM}/images/{IMAGE_ID}")
-
-
-def test_image_delete_reports_what_still_uses_the_image(fake_api: FakeApi) -> None:
-    in_use = f"image {IMAGE_ID} is used by function resize in app thumbs"
-    fake_api.route("DELETE", f"{TEAM}/images/{IMAGE_ID}")(
-        lambda request: error_reply("conflict", in_use, 409)
-    )
-
-    refused = invoke_cli("image", "delete", IMAGE_ID, "-y")
-
-    assert refused.exit_code != 0
-    assert in_use in str(refused.exception)

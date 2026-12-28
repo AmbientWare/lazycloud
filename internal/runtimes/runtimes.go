@@ -6,8 +6,10 @@ package runtimes
 import (
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 )
@@ -16,6 +18,10 @@ type Runtime interface {
 	Command() []string
 	// Check refuses a resolved spec this runtime cannot run.
 	Check(spec apitypes.WorkloadSpec) error
+	// Derived is a pattern, as path.Match reads it, of the files running a
+	// source file leaves in the workspace that would outlive an edit of it;
+	// empty for none.
+	Derived(source string) string
 }
 
 // ErrUnknown marks a workload whose runtime this platform does not run.
@@ -33,7 +39,7 @@ func Of(kind apitypes.Runtime) (Runtime, error) {
 
 func checkReferences(spec apitypes.WorkloadSpec, pattern *regexp.Regexp, form string) error {
 	h := spec.LifecycleHooks
-	for _, reference := range slices.Concat([]string{*spec.Handler}, *h.OnStart, *h.OnRunning, *h.OnSuccess, *h.OnError, *h.OnRetry, *h.OnFailure, *h.OnFinish) {
+	for _, reference := range slices.Concat([]string{*spec.Handler}, *h.OnStart, *h.OnRunning, *h.OnSuccess, *h.OnError, *h.OnRetry, *h.OnFailure, *h.OnFinish, *h.OnStop) {
 		if !pattern.MatchString(reference) {
 			return fmt.Errorf("handler or hook %q is not %s", reference, form)
 		}
@@ -54,18 +60,30 @@ func (python) Check(spec apitypes.WorkloadSpec) error {
 	return checkReferences(spec, pythonReference, "module:qualname")
 }
 
+// Derived names the bytecode Python caches for a module. Python trusts a
+// cache whose source has the same size and modification second, so an edit
+// within the second the old file was written would leave the old module
+// running.
+func (python) Derived(source string) string {
+	module, ok := strings.CutSuffix(source, ".py")
+	if !ok {
+		return ""
+	}
+	dir, stem := path.Split(module)
+	literal := strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+	return literal.Replace(dir+"__pycache__/"+stem) + ".*.pyc"
+}
+
 var goReference = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
-// goProgram is the file at the root of a go workload's source archive.
-const goProgram = "app"
+const goProgram = ".lazycloud/app"
 
 type golang struct{}
 
 func (golang) Command() []string { return []string{"./" + goProgram} }
 
+func (golang) Derived(string) string { return "" }
+
 func (golang) Check(spec apitypes.WorkloadSpec) error {
-	if spec.Image.PythonVersion != nil {
-		return errors.New("the go runtime takes an image without python_version")
-	}
 	return checkReferences(spec, goReference, "a name the program registers")
 }

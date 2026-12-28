@@ -1,7 +1,5 @@
 from enum import StrEnum
 
-DEFAULT_ENDPOINT_METHODS = ("GET", "POST")
-
 
 class DeploymentKind(StrEnum):
     Function = "function"
@@ -11,7 +9,4 @@ class DeploymentKind(StrEnum):
     Sandbox = "sandbox"
 
 
-__all__ = [
-    "DEFAULT_ENDPOINT_METHODS",
-    "DeploymentKind",
-]
+__all__ = ["DeploymentKind"]

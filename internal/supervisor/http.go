@@ -41,31 +41,40 @@ func (sl *slot) serveHTTP(ctx context.Context, p *runnerProcess, cfg *hostproto.
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("load handler: %w", ctx.Err())
 		}
-		sl.sup.loadFailed(loadErr)
+		sl.sup.loadFailed(loadErr, p.source)
 		return false, ErrLoadFailed
 	}
 	p.readers.Go(func() { sl.readHTTPOutput(ctx, p) })
+	if sl.sup.outdated(p) {
+		return true, nil
+	}
 	sl.http.open(p.httpAddr, max(1, int(cfg.GetHttp().GetConcurrency())))
 	defer sl.http.stopAccepting()
-	sl.sup.slotLoaded(sl)
+	sl.sup.slotLoaded(sl, p)
 	loaded := time.Now()
-	select {
-	case <-ctx.Done():
-		return false, fmt.Errorf("serve requests: %w", ctx.Err())
-	case <-p.done:
-		sl.http.stopAccepting()
-		if !hostproto.Sleep(ctx, time.Second-time.Since(loaded)) {
-			return false, fmt.Errorf("restart runner: %w", ctx.Err())
+	for {
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("serve requests: %w", ctx.Err())
+		case <-p.done:
+			sl.http.stopAccepting()
+			sl.sup.retire(p)
+			if !hostproto.Sleep(ctx, time.Second-time.Since(loaded)) {
+				return false, fmt.Errorf("restart runner: %w", ctx.Err())
+			}
+			return true, nil
+		case <-sl.sup.drain:
+			sl.http.stopAccepting()
+			sl.http.waitIdle(ctx, p.done)
+			return false, nil
+		case <-sl.reload:
+			if !sl.sup.outdated(p) {
+				continue
+			}
+			sl.http.stopAccepting()
+			sl.http.waitIdle(ctx, p.done)
+			return true, nil
 		}
-		return true, nil
-	case <-sl.sup.drain:
-		sl.http.stopAccepting()
-		sl.http.waitIdle(ctx, p.done)
-		return false, nil
-	case <-sl.reload:
-		sl.http.stopAccepting()
-		sl.http.waitIdle(ctx, p.done)
-		return true, nil
 	}
 }
 
@@ -338,7 +347,12 @@ func (h *httpWorker) open(addr string, concurrency int) {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
+			// ReverseProxy drops the pairs Go cannot parse, which a workload may read.
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.Out.Host = pr.In.Host
+			if pr.Out.Body == nil {
+				hostproto.WithoutBody(pr.Out)
+			}
 			for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
 				if values := pr.In.Header.Values(name); len(values) > 0 {
 					pr.Out.Header[name] = values
@@ -356,7 +370,7 @@ func (h *httpWorker) open(addr string, concurrency int) {
 				refuseBusy(w, BusyFull, "the worker is restarting")
 				return
 			}
-			answerAsWorkload(w, err)
+			answerUnanswered(w, err)
 		},
 	}
 	h.workers.mu.Lock()
@@ -369,8 +383,8 @@ func workerRestarting(err error) bool {
 	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
 
-func answerAsWorkload(w http.ResponseWriter, err error) {
-	apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the worker failed: "+err.Error())
+func answerUnanswered(w http.ResponseWriter, err error) {
+	apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the workload ended the request without answering it: "+err.Error())
 }
 
 func (h *httpWorker) stopAccepting() {

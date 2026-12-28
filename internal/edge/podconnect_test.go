@@ -218,7 +218,7 @@ func TestAPodConnectionWakesTheStoppedPodAndHoldsItsContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval, PodTicketKey: signer})
+	e := newTestEdgeConfig(t, pool, Config{PodTicketKey: signer})
 	go func() { _ = e.Run(t.Context()) }()
 	host, podHost := dbtest.NewHost(t, pool, 4000, 1<<32), dbtest.NewHost(t, pool, 4000, 1<<32)
 	certificate := sha256.Sum256([]byte("certificate"))

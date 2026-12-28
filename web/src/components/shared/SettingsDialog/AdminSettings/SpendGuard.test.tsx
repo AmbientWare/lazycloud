@@ -1,13 +1,11 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
-import { stubResizeObserver } from "@/test/resize-observer";
 import { renderInWorkspace } from "@/test/workspace-routes";
 
 import { SpendGuard } from "./SpendGuard";
 
 it("saves the amount and the browser's local times as UTC", async () => {
-  stubResizeObserver();
   const newYorkInWinter = 5 * 60;
   vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(newYorkInWinter);
   const saved: unknown[] = [];
@@ -28,7 +26,7 @@ it("saves the amount and the browser's local times as UTC", async () => {
   fireEvent.change(screen.getByLabelText("Limit $"), { target: { value: "75.50" } });
   fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
 
-  await vi.waitFor(() =>
+  await waitFor(() =>
     expect(saved).toEqual([
       {
         enabled: true,

@@ -13,23 +13,12 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-func (c *linkConn) configureWith(t *testing.T, cfg *hostproto.Configure) {
-	t.Helper()
-	workspace, err := filepath.Abs("testdata/workspace")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.RunnerCommand = []string{"python3", "-m", "runner"}
-	cfg.WorkingDirectory = workspace
-	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: cfg}})
-}
-
 func TestSupervisorRedactsSecretsFromOutputAndFailures(t *testing.T) {
 	t.Setenv("WR_SECRET", "hunter2-hunter2")
 	t.Run("a runner per slot", func(t *testing.T) {
 		h := startSupervisor(t)
 		c := h.accept()
-		c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 1, SecretEnv: []string{"WR_SECRET"}})
+		c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 1, SecretEnv: []string{"WR_SECRET"}})
 		c.until(t, isReady)
 
 		c.run(t, "leak", `{"args": ["echo", "hunter2-hunter2"]}`)
@@ -58,7 +47,7 @@ func TestSupervisorRedactsSecretsFromOutputAndFailures(t *testing.T) {
 	t.Run("slots sharing one runner", func(t *testing.T) {
 		h := startSupervisor(t)
 		c := h.accept()
-		c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: true, SecretEnv: []string{"WR_SECRET"}})
+		c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: true, SecretEnv: []string{"WR_SECRET"}})
 		c.until(t, isReady)
 
 		c.run(t, "split", `{"args": ["split", "hunter2-hunter2"]}`)
@@ -98,6 +87,7 @@ func (l *apiLink) API(stream hostproto.ContainerLink_APIServer) error {
 }
 
 func TestContainerAPISocketRelaysRequestsToTheAgent(t *testing.T) {
+	t.Parallel()
 	client := containerAPI(t, &apiLink{})
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://container/v1/x?y=1", strings.NewReader("payload"))
 	req.Header.Set("Authorization", "Bearer lc_should_not_pass")

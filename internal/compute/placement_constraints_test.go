@@ -110,9 +110,7 @@ func TestWorkIsPlacedOnlyOnAHostThatMeetsItsConstraints(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := o.compute.OpenSession(t.Context(), machine, compute.SessionOpen{BootID: "boot", Capacity: gpu}); err != nil {
-			t.Fatal(err)
-		}
+		openSession(t, o, machine, compute.SessionOpen{BootID: "boot", Capacity: gpu})
 
 		got := constrained(t, o, dev, `{}`, `{"placement": {"machine": "gpu-box"}}`)
 		if got[0] != nil {
@@ -162,9 +160,7 @@ func TestAssignmentRecordsWhoseMachineAndWhichGPUBillingPrices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := o.compute.OpenSession(t.Context(), machine, compute.SessionOpen{BootID: "boot", Capacity: gpu}); err != nil {
-		t.Fatal(err)
-	}
+	openSession(t, o, machine, compute.SessionOpen{BootID: "boot", Capacity: gpu})
 	onFleet := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"resources": {"gpu": ["L4"]}}`), 1000, gib)
 	onMachine := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"resources": {"gpu": ["L40S"]}, "placement": {"machine": "gpu-box"}}`), 1000, gib)
 	cpuOnMachine := pendingContainer(t, o.pool, dev, newRelease(t, o.pool, dev, `{"placement": {"machine": "gpu-box"}}`), 1000, gib)

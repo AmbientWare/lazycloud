@@ -24,10 +24,9 @@ OpenAI-compatible URL, and an endpoint that shows their answers side by side.
 | `sql-server` | GPU pod | vLLM's own OpenAI-compatible server with the adapter loaded | A server command is what a pod runs; `authorized=True` checks the bearer token before a request wakes the GPU |
 | `compare` | endpoint | Asks both models and runs both answers | A quarter CPU that scales to zero |
 
-One volume holds the weights, data, checkpoints and adapters. Two secrets,
-`SQL_SERVER_URL` and `SQL_SERVER_TOKEN`, reach only `compare`. Nothing holds
-a GPU while idle. The volume holds about 3 GB of base weights plus the
-adapter and two checkpoints per run.
+One volume holds the weights, data, checkpoints and adapters. Nothing holds a
+GPU while idle, and there are no secrets to set. The volume holds about 3 GB
+of base weights plus the adapter and two checkpoints per run.
 
 ## Run it
 
@@ -39,8 +38,8 @@ adapter and two checkpoints per run.
     lazycloud example download lora-fine-tune
     cd lora-fine-tune
     uv sync
-    uv run lazycloud stack init
-    uv run lazycloud login
+    lazycloud stack init
+    lazycloud login
     ```
 
     PyTorch, PEFT and vLLM sit in the `gpu` dependency group and the dataset
@@ -48,7 +47,7 @@ adapter and two checkpoints per run.
   </Step>
   <Step title="Deploy">
     ```bash
-    uv run lazycloud deploy lora_sql.app:app
+    lazycloud deploy
     ```
 
     Deploying starts nothing. The pod waits for its first request and the
@@ -56,37 +55,30 @@ adapter and two checkpoints per run.
   </Step>
   <Step title="Train and evaluate">
     ```bash
-    uv run lazycloud run lora_sql.data:prepare_data
-    uv run lazycloud run lora_sql.train:train
-    uv run lazycloud run lora_sql.evaluate:evaluate
+    lazycloud run app:prepare_data
+    lazycloud run app:train
+    lazycloud run app:evaluate
     ```
 
     `evaluate` returns both accuracies and a `report_url`. A second run with
     other settings gets its own name:
 
     ```bash
-    uv run lazycloud run lora_sql.train:train sql-r32 '{"lora_rank": 32, "lora_alpha": 64}'
-    uv run lazycloud run lora_sql.evaluate:evaluate sql-r32
-    ```
-  </Step>
-  <Step title="Configure">
-    Create an access token in the dashboard under Settings, then Tokens. The
-    script asks for it and for the `sql-server` URL from the deploy output,
-    the one whose host ends in `-8000`, and stores both as secrets.
-
-    ```bash
-    uv run python -m lora_sql.configure
+    lazycloud run app:train sql-r32 '{"lora_rank": 32, "lora_alpha": 64}'
+    lazycloud run app:evaluate sql-r32
     ```
   </Step>
   <Step title="Use">
     ```bash
-    uv run python -m lora_sql.ask "Which customers spent more than 100 in total?"
+    uv run python ask.py "Which customers spent more than 100 in total?"
     ```
 
     `--database` points at your own file of `CREATE TABLE` and `INSERT`
     statements. The first request after an idle period starts the GPU pod.
-    Any OpenAI client can call the server directly, with your token as the
-    API key and `base` or `tuned` as the model.
+    Any OpenAI client can call the server directly. Its URL is the one in the
+    deploy output whose host ends in `-8000`, the API key is an
+    [access token](/platform/auth#ci-and-scripts), and the model is `base` or
+    `tuned`.
   </Step>
 </Steps>
 
@@ -131,7 +123,8 @@ def train(run: str = DEFAULT_RUN, settings: TrainingConfig | None = None) -> Tra
 
 [`.map`](/concepts/functions#run-many-inputs-at-once) runs one call per batch, the
 [autoscaler](/concepts/scaling#more-containers) spreads them over up to ten
-containers, and a batch that fails after its retries yields `None`.
+containers. A batch that fails after its retries raises its error here, which
+fails the evaluation.
 
 ```python lora_sql/evaluate.py
 @app.function(
@@ -150,11 +143,8 @@ def score_batch(cases: list[ScoringCase]) -> list[bool]:
 ```python lora_sql/evaluate.py
 def score(cases: Sequence[ScoringCase]) -> list[bool]:
     """Run each predicted query against its database, in parallel batches."""
-    results = list(score_batch.map([(list(batch),) for batch in batched(cases, SCORING_BATCH)]))
-    failed = sum(result is None for result in results)
-    if failed:
-        raise RuntimeError(f"{failed} of {len(results)} scoring batches failed")
-    return [correct for result in results if result is not None for correct in result]
+    batches = [(list(batch),) for batch in batched(cases, SCORING_BATCH)]
+    return [correct for scored in score_batch.map(batches) for correct in scored]
 ```
 
 ## The report as an artifact
@@ -175,10 +165,10 @@ time.
 ## A pod behind an endpoint
 
 `sql-server` is a [pod](/concepts/pods) that runs `vllm serve` with
-`health_check_path="/health"`, stops after five idle minutes and checks a
-LazyCloud token on every request. A container holds no credential of its
-own, so the [endpoint](/concepts/endpoints) reads the pod's URL and a token
-from [secrets](/concepts/secrets).
+`health_check_path="/health"` and stops after five idle minutes. Requests to its
+public URL need a LazyCloud token. The [endpoint](/concepts/endpoints) calls it at its
+[internal name](/concepts/pods#reach-a-pod-from-your-other-workloads) instead, which
+only containers of the workspace reach, so it needs no token.
 
 ```python lora_sql/compare.py
 @app.endpoint(
@@ -191,10 +181,63 @@ from [secrets](/concepts/secrets).
     concurrency=8,
     keep_warm=120,
     timeout_seconds=300,
-    secrets=[server_url.name, server_token.name],
 )
 async def compare(question: Question, context: Context) -> Comparison:
 ```
+
+## Call it from your own app
+
+The project is in Python because PEFT and vLLM are Python libraries. An app in
+any language can use what it deploys. `sql-server` answers any OpenAI client, and
+a [typed package](/concepts/apps#call-deployed-workloads-from-other-projects),
+exported in that app's project, calls the functions:
+
+<CodeGroup>
+
+```bash Python
+lazycloud app export lora_sql
+```
+
+```bash Go
+lazycloud app export lora_sql --language go
+```
+
+</CodeGroup>
+
+This scores a run and waits for the result. Arguments you leave out keep the
+function's defaults:
+
+<CodeGroup>
+
+```python Python
+from lazycloud_clients.lora_sql import evaluate
+
+result = evaluate.remote(run="sql-r32")
+print(result.base_accuracy, result.tuned_accuracy, result.report_url)
+```
+
+```go Go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"example.com/shop/lazycloudclients/lorasql" // example.com/shop is your module path
+)
+
+func main() {
+	in := lorasql.EvaluateInput{Run: new("sql-r32")}
+	result, err := lorasql.Evaluate.Remote(context.Background(), in)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(result.BaseAccuracy, result.TunedAccuracy, result.ReportURL)
+}
+```
+
+</CodeGroup>
 
 ## Adapt it
 
@@ -208,12 +251,11 @@ async def compare(question: Question, context: Context) -> Comparison:
 
 ## Clean up
 
+The `lazycloud` delete commands ask before they remove anything.
+
 ```bash
-uv run lazycloud app delete lora_sql
-uv run lazycloud volume delete lora-sql
-uv run lazycloud secret delete SQL_SERVER_URL
-uv run lazycloud secret delete SQL_SERVER_TOKEN
+lazycloud app delete lora_sql
+lazycloud volume delete lora-sql
 ```
 
-Then delete the access token in the dashboard. Keeping the volume keeps the
-base weights, datasets and adapters for the next run.
+Keeping the volume keeps the base weights, datasets and adapters for the next run.

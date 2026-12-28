@@ -1,5 +1,5 @@
 ---
-title: "deploy, run, serve, shell, dev"
+title: "deploy, run, prepare, serve, shell, dev"
 description: "Deploy apps, call a function once, run a live preview, and open remote shells."
 ---
 
@@ -7,99 +7,125 @@ import WorkspaceFlag from '/snippets/workspace-flag.mdx';
 
 [Core concepts](/concepts) explains when each command fits and where calls
 go. None of them overrides a workload's configuration; that comes only from
-its decorator or constructor.
+its definition in code.
 
 ## lazycloud deploy
 
 ```bash
-uv run lazycloud deploy HANDLER [HANDLER ...] [options]
+lazycloud deploy [HANDLER ...] [options]
 ```
 
 Deploys one workload or a whole app, chosen by
 [handler reference](/cli/overview#handler-references):
 
 ```bash
-uv run lazycloud deploy quickstart           # the module's only app
-uv run lazycloud deploy myproject.api:app    # one app in a module
-uv run lazycloud deploy quickstart:hello     # one workload
+lazycloud deploy                     # everything the file app defines
+lazycloud deploy billing.app         # the file app in the folder billing
+lazycloud deploy app:hello           # one app or workload
+lazycloud deploy app billing.app     # several files together
 ```
 
-The deployment name comes from the workload's `name=`. `--source-root <dir>`
+The deployment name is the workload's name. `--source-root <dir>`
 uploads a different directory. A failure stops the command and leaves what
 already deployed. Deploying one pod or devbox prints its role and the
 idle time and capacity it resolved to; an app deploy lists its devboxes.
 
 ```bash
-uv run lazycloud deploy page_stats.api --diff
-uv run lazycloud deploy page_stats.api -d -p
-uv run lazycloud deploy page_stats.api -p
+lazycloud deploy --diff
+lazycloud deploy -d -p
+lazycloud deploy -p
 ```
 
 `--diff`, or `-d`, lists each workload as `add`, `redeploy`, `retain`, or,
-with `--prune`, `remove`, and changes nothing. It imports your modules but
+with `--prune`, `remove`, and changes nothing. It loads your program but
 compares no source or configuration. `--prune`, or `-p`,
 [removes workloads](/concepts/apps#remove-workloads) the code no longer
-declares. Several references deploy separate apps together.
+declares.
 
 ## lazycloud run
 
 ```bash
-uv run lazycloud run HANDLER [ARGS]... [options]
+lazycloud run HANDLER [ARGS]... [options]
 ```
 
 Calls a function once in the cloud and prints the result. See
 [where a call goes](/concepts#where-a-call-goes) for when it uses a preview
-or an existing deployment. JSON arguments become Python values. Other
-arguments stay strings.
+or an existing deployment. Each argument is read as JSON. One that is not
+JSON, or that fills a text parameter, is passed as text.
 
 ```bash
-uv run lazycloud run quickstart:hello LazyCloud
-uv run lazycloud run reports:summarize_sales '[1200, 3500, 800]'
+lazycloud run app:hello LazyCloud
+lazycloud run app:summarize_sales '[1200, 3500, 800]'
 ```
 
-Arguments are positional, so lists and objects need quotes. A pod handler
-starts an instance with the given command, and a plain Python callable runs
-locally. Logs go to stderr and the result to stdout. `--json` prints
+Arguments are positional, in the order of the function's parameters or its input
+struct's fields. Lists and objects need quotes. A pod handler starts an instance with
+the given command. Logs go to stderr and the result to stdout. `--json` prints
 the result as JSON, and `--output result.json` saves it to a file.
+
+## lazycloud prepare
+
+```bash
+lazycloud prepare HANDLER [--json]
+```
+
+Uploads the working tree of one workload and prints the ID of the release
+that runs it, without deploying or starting anything. Unchanged code gives
+the same release.
 
 ## lazycloud serve
 
 ```bash
-uv run lazycloud serve HANDLER [--timeout <seconds>] [--sync-dir <dir>]
+lazycloud serve HANDLER [--timeout <seconds>] [--sync-dir <dir>]
 ```
 
-Runs a function, endpoint, or ASGI app as a
+Runs a function, endpoint, or web app as a
 [live preview](/concepts#develop-test-deploy) until Ctrl+C or `--timeout`
-seconds. Each edit syncs only changed files. `--sync-dir` syncs a directory
-other than the current one. The Python form:
+seconds. Each edit syncs only changed files and reloads your code, compiling it
+again if it is Go. When a Go program does not compile, the error is shown and
+the last one that did keeps running. `--sync-dir` syncs a directory other than
+the current one.
 
-```python
-from page_stats import analyze
+Code can start a preview of a function, endpoint, web app, or whole app too:
+
+<CodeGroup>
+
+```python Python
+from app import analyze
 
 analyze.serve(sync_dir=".")
 ```
 
-Functions, endpoints, ASGI apps, and apps all have `.serve()`.
+```go Go
+func main() {
+	lazycloud.Main(func(ctx context.Context) error {
+		return analyze.Serve(ctx, lazycloud.ServeOptions{SyncDir: "."})
+	}, app)
+}
+```
+
+</CodeGroup>
 
 ## lazycloud shell
 
 ```bash
-uv run lazycloud shell HANDLER [--sync-dir <dir>] [options]
-uv run lazycloud shell --container-id <id>
+lazycloud shell HANDLER [--sync-dir <dir>] [options]
+lazycloud shell --container-id <id>
 ```
 
 Opens a shell in a new container of the handler's image, which stops when
-its last shell closes, or attaches one to a running container.
+its last shell closes, or attaches one to a running container. The SDKs open the
+same shell from code.
 
 ## lazycloud ssh
 
 ```bash
-uv run lazycloud ssh NAME [--app <app>] [-- <ssh options> <command>]
-uv run lazycloud ssh-config [NAME...] [--app <app>] [--prune]
+lazycloud ssh NAME [--app <app>] [-- <ssh options> <command>]
+lazycloud ssh-config [NAME...] [--app <app>] [--prune]
 ```
 
-`ssh` opens a session on a [devbox](/concepts/dev-machines) or a pod with
-`ssh=True`. Anything after `--` goes to `ssh`, such as
+`ssh` opens a session on a [devbox](/concepts/dev-machines) or a pod with its `ssh`
+option on. Anything after `--` goes to `ssh`, such as
 `-L 8080:localhost:8080` or a command. `ssh-config` writes host entries named
 `lazycloud-<workspace>-<app>-<name>` for VS Code, Cursor, and plain `ssh`, one
 per name, or one for every devbox and SSH pod in the workspace when none is
@@ -111,12 +137,12 @@ renew the login certificate.
 ## lazycloud devbox
 
 ```bash
-uv run lazycloud devbox list [--app <app>] [--limit <n>] [--cursor <cursor>]
-uv run lazycloud devbox NAME status [--app <app>]
-uv run lazycloud devbox NAME start [--app <app>]
-uv run lazycloud devbox NAME stop [--app <app>]
-uv run lazycloud devbox NAME ssh [--app <app>] [-- <ssh options> <command>]
-uv run lazycloud devbox NAME login HARNESS [--app <app>]
+lazycloud devbox list [--app <app>] [--limit <n>] [--cursor <cursor>]
+lazycloud devbox NAME status [--app <app>]
+lazycloud devbox NAME start [--app <app>]
+lazycloud devbox NAME stop [--app <app>]
+lazycloud devbox NAME ssh [--app <app>] [-- <ssh options> <command>]
+lazycloud devbox NAME login HARNESS [--app <app>]
 ```
 
 `list` returns a page of deployed devboxes and `status` shows one box's live
@@ -138,12 +164,12 @@ provider selection, and credential persistence.
 ## lazycloud dev
 
 ```bash
-uv run lazycloud dev [HANDLER] [--sync <dir>] [options]
+lazycloud dev [HANDLER] [--sync <dir>] [options]
 ```
 
 Opens a shell in a remote container with your working directory synced in.
-`--sync` defaults to `./`. Without a handler, `dev` uses the managed Python
-image with default resources; a GPU or custom image comes from a workload
-passed as the handler.
+`--sync` defaults to `./`. Without a handler, the container has default resources
+and the managed Python image. A handler gives it that workload's image, GPU, and
+other resources.
 
 <WorkspaceFlag />

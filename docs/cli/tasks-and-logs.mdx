@@ -1,35 +1,51 @@
 ---
-title: "task and logs"
-description: "Revisit a run, retrieve background results, or investigate a failed task."
+title: "task, requests, logs"
+description: "Revisit a run, retrieve background results, or investigate a failed task or request."
 ---
 
 import WorkspaceFlag from '/snippets/workspace-flag.mdx';
 
-`uv run lazycloud run` already displays a function's logs and result. These
-commands cover an earlier run, a scheduled task, or work submitted with
-`.spawn()`.
+`lazycloud run` already displays a function's logs and result. These
+commands cover an earlier run, a scheduled task, work submitted in the
+background, or a request to an endpoint or web app.
 
 ## lazycloud task
 
 ```bash
-uv run lazycloud task list [--limit <n>] [--app <name>]          # recent tasks, default 100
-uv run lazycloud task show TASK_ID                                # status, timing, deployment, container
-uv run lazycloud task result TASK_ID [--no-wait] [--timeout <s>] [--output FILE]  # waits for completion by default
-uv run lazycloud task logs TASK_ID [--limit <n>]                  # recent log lines, default 250
-uv run lazycloud task stop TASK_IDS...                            # cancel several queued or running tasks
-uv run lazycloud task cancel TASK_ID                              # cancel one queued or running task
-uv run lazycloud task rerun TASK_ID                               # submit its input again as a new task
+lazycloud task list [--limit <n>] [--app <name>]          # recent tasks, default 100
+lazycloud task show TASK_ID                                # status, timing, deployment, container
+lazycloud task result TASK_ID [--no-wait] [--timeout <s>] [--output FILE]  # waits for completion by default
+lazycloud task logs TASK_ID [--limit <n>]                  # recent log lines, default 250
+lazycloud task stop TASK_IDS...                            # cancel several queued or running tasks
+lazycloud task cancel TASK_ID                              # cancel one queued or running task
+lazycloud task rerun TASK_ID                               # submit its input again as a new task
 ```
 
 ```bash
-uv run lazycloud task list --limit 20 --app api_demo
-uv run lazycloud task result <task-id> --timeout 60
+lazycloud task list --limit 20 --app api_demo
+lazycloud task result <task-id> --timeout 60
+```
+
+## lazycloud requests
+
+```bash
+lazycloud requests list APP[:NAME] [--limit <n>]    # newest first, default 50, up to 1000
+lazycloud requests logs REQUEST_ID                  # what the workload wrote while serving it
+```
+
+`list` shows the requests an app's endpoints and web apps served, each with its
+method, path, status and duration. `APP:NAME` narrows it to one of them. A
+request's ID is also the `X-Request-Id` header of its response.
+
+```bash
+lazycloud requests list api_demo:count_words --limit 20
+lazycloud requests logs <request-id>
 ```
 
 ## lazycloud logs
 
 ```bash
-uv run lazycloud logs (--deployment <name-or-id> | --task-id <id> | --container-id <id>) [options]
+lazycloud logs (--deployment <name-or-id> | --task-id <id> | --container-id <id>) [options]
 ```
 
 Prints logs for exactly one source, or streams them with `--follow`.
@@ -43,8 +59,8 @@ Prints logs for exactly one source, or streams them with `--follow`.
 | `--max-events <n>` | Stop after N streamed events. `0`, the default, is unlimited. |
 
 ```bash
-uv run lazycloud logs --deployment count_words --follow --show-timestamp
-uv run lazycloud logs --task-id <task-id> -n 1000
+lazycloud logs --deployment count_words --follow --show-timestamp
+lazycloud logs --task-id <task-id> -n 1000
 ```
 
 <WorkspaceFlag />

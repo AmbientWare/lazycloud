@@ -100,6 +100,17 @@ func (q *Queries) ClaimDueWebhookDeliveries(ctx context.Context, arg ClaimDueWeb
 	return items, nil
 }
 
+const countWebhooks = `-- name: CountWebhooks :one
+select count(*) from webhooks where workspace_id = $1
+`
+
+func (q *Queries) CountWebhooks(ctx context.Context, workspaceID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countWebhooks, workspaceID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteWebhook = `-- name: DeleteWebhook :execrows
 delete from webhooks where workspace_id = $1 and id = $2
 `
@@ -335,20 +346,13 @@ func (q *Queries) ListWebhooks(ctx context.Context, arg ListWebhooksParams) ([]W
 	return items, nil
 }
 
-const lockWorkspaceWebhooks = `-- name: LockWorkspaceWebhooks :one
-select (select count(*) from webhooks h where h.workspace_id = w.id)::int as webhooks
-from workspaces w
-where w.id = $1
-for update of w
+const lockWorkspace = `-- name: LockWorkspace :exec
+select 1 from workspaces where id = $1 for update
 `
 
-// Locks the workspace's webhooks for a create, which the limit counts, and
-// returns how many there are.
-func (q *Queries) LockWorkspaceWebhooks(ctx context.Context, workspaceID uuid.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, lockWorkspaceWebhooks, workspaceID)
-	var webhooks int32
-	err := row.Scan(&webhooks)
-	return webhooks, err
+func (q *Queries) LockWorkspace(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockWorkspace, id)
+	return err
 }
 
 const nextWebhookDeliveryAt = `-- name: NextWebhookDeliveryAt :many

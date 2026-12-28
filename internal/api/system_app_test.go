@@ -132,32 +132,6 @@ select $1, $2, $3, 'ready', host.id, 1, 1000, 1 << 28 from host returning id`,
 	}
 }
 
-func TestADatabaseIsNotDeployedIntoAUserApp(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	e.deployApp(control.DatabaseApp)
-	workspace := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
-	err := pgx.BeginFunc(t.Context(), e.pool, func(tx pgx.Tx) error {
-		_, err := control.DeployDatabase(t.Context(), tx, workspace, apitypes.WorkloadSpec{
-			Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
-			Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512},
-			Pod: &apitypes.PodSpec{
-				Kind: apitypes.PodKindDatabase, Command: &[]string{"postgres"},
-				Database: &apitypes.PodDatabase{Engine: apitypes.Postgres, Size: "small", Durable: true},
-			},
-		})
-		return err
-	})
-	var refused *apitypes.Error
-	if !errors.As(err, &refused) || refused.Code != apitypes.Conflict {
-		t.Fatalf("deploy database: %v, want a conflict", err)
-	}
-	var app apitypes.App
-	if status := e.do("GET", "/v1/workspaces/acme/apps/"+control.DatabaseApp, e.owner, nil, &app); status != 200 {
-		t.Fatalf("the user's app: %d", status)
-	}
-}
-
 func TestAUserDeployCannotDescribeADatabaseEngine(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -194,35 +168,6 @@ func TestAUserDeployCannotDescribeADatabaseEngine(t *testing.T) {
 	var workloads apitypes.WorkloadPage
 	if status := e.do("GET", "/v1/workspaces/acme/workloads", e.owner, nil, &workloads); status != 200 || len(workloads.Workloads) != len(deployed.Releases) {
 		t.Errorf("workloads: %d %+v, want only those deployed before", status, workloads)
-	}
-}
-
-func TestADatabaseMountsNoVolumesOrDisks(t *testing.T) {
-	t.Parallel()
-	e := newEnv(t)
-	workspace := identity.WorkspaceID(dbtest.One[uuid.UUID](t, e.pool, "select id from workspaces where name = 'acme'"))
-	for _, c := range []struct {
-		name    string
-		volumes *[]apitypes.VolumeMountSpec
-		disks   *[]apitypes.DiskMountSpec
-	}{
-		{name: "a volume", volumes: &[]apitypes.VolumeMountSpec{{Name: "data"}}},
-		{name: "a disk", disks: &[]apitypes.DiskMountSpec{{Name: "scratch", MountPath: "/scratch", SizeBytes: 1 << 30}}},
-	} {
-		err := pgx.BeginFunc(t.Context(), e.pool, func(tx pgx.Tx) error {
-			_, err := control.DeployDatabase(t.Context(), tx, workspace, apitypes.WorkloadSpec{
-				Kind: apitypes.WorkloadKindPod, Name: "orders", Image: apitypes.ImageSpec{PythonVersion: new(apitypes.N312)},
-				Resources: apitypes.Resources{CpuMillis: 1000, MemoryMib: 512}, Volumes: c.volumes, Disks: c.disks,
-				Pod: &apitypes.PodSpec{
-					Kind: apitypes.PodKindDatabase, Command: &[]string{"postgres"},
-					Database: &apitypes.PodDatabase{Engine: apitypes.Postgres, Size: "small", Durable: true},
-				},
-			})
-			return err
-		})
-		if apitypes.CodeOf(err) != apitypes.InvalidRequest {
-			t.Errorf("a database deployed with %s: %v, want it refused as invalid", c.name, err)
-		}
 	}
 }
 

@@ -8,7 +8,7 @@ description: "Sign the CLI in, choose a workspace, and manage stored credentials
 Sign in once on your machine:
 
 ```bash
-uv run lazycloud login
+lazycloud login
 ```
 
 Prints a link and a code. Approving the code in the browser signs the CLI in as
@@ -26,7 +26,7 @@ CI needs no login step. It reads `LAZYCLOUD_TOKEN` from your secret store and
 profile:
 
 ```bash
-uv run lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <name>
+lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <name>
 ```
 
 `--profile <name>` saves the sign-in under a named profile, and
@@ -35,11 +35,11 @@ uv run lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace <name>
 ## lazycloud workspace
 
 ```bash
-uv run lazycloud workspace list
-uv run lazycloud workspace create NAME [--cloud aws]   # creates and selects it
-uv run lazycloud workspace use NAME                    # the workspace later commands act in
-uv run lazycloud workspace rename NAME                 # renames the current workspace
-uv run lazycloud workspace delete NAME [-y]            # deletes everything in it; -y skips the prompt
+lazycloud workspace list
+lazycloud workspace create NAME [--cloud aws]   # creates and selects it
+lazycloud workspace use NAME                    # the workspace later commands act in
+lazycloud workspace rename NAME                 # renames the current workspace
+lazycloud workspace delete NAME [-y]            # deletes everything in it; -y skips the prompt
 ```
 
 [Compute](/platform/compute#where-a-workload-runs) covers where a new
@@ -54,12 +54,12 @@ Profiles hold separate sign-ins; one is active at a time. Switching
 workspaces within one account needs no new profile.
 
 ```bash
-uv run lazycloud profile list
-uv run lazycloud profile current
-uv run lazycloud profile show [--profile <name>]
-uv run lazycloud profile set [--profile <name>] [--workspace <name>] [--token <token>] [--no-activate]
-uv run lazycloud profile activate NAME
-uv run lazycloud profile delete NAME
+lazycloud profile list
+lazycloud profile current
+lazycloud profile show [--profile <name>]
+lazycloud profile set [--profile <name>] [--workspace <name>] [--token <token>] [--no-activate]
+lazycloud profile activate NAME
+lazycloud profile delete NAME
 ```
 
 `LAZYCLOUD_PROFILE=<name>` uses a profile for one command.
@@ -67,8 +67,8 @@ uv run lazycloud profile delete NAME
 ## lazycloud token
 
 ```bash
-uv run lazycloud token show [--profile <name>]     # whether the profile holds a token
-uv run lazycloud token set VALUE [--profile <name>]
+lazycloud token show [--profile <name>]     # whether the profile holds a token
+lazycloud token set VALUE [--profile <name>]
 ```
 
 The dashboard creates and deletes tokens under Settings, then Tokens. These

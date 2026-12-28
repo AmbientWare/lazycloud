@@ -65,7 +65,6 @@ func TestInstallReleaseRefusesBadReleases(t *testing.T) {
 			if err == nil {
 				t.Fatal("installed a bad release")
 			}
-			t.Log(err)
 			if linkTarget(t, root, "current") != "releases/1.0.0" {
 				t.Fatalf("current moved to %q", linkTarget(t, root, "current"))
 			}

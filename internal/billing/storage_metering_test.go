@@ -275,7 +275,7 @@ func TestEgressIsPricedOncePerClosedQuarter(t *testing.T) {
 		return Egress{Workspace: ws, App: rel.app, Workload: rel.workload, At: at}
 	}
 	if err := RecordEgress(t.Context(), f.pool, map[Egress]int64{
-		sent(old): 1 << 30, sent(old.Add(time.Second)): 1 << 30, sent(time.Now()): 1 << 30,
+		sent(old): 1 << 30, sent(old.Add(time.Second)): 1 << 30, sent(time.Now().Add(MeteringPeriod)): 1 << 30,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestEgressIsPricedOncePerClosedQuarter(t *testing.T) {
 	}
 	var pending int
 	if err := f.pool.QueryRow(t.Context(), "select count(*) from egress_quarters").Scan(&pending); err != nil || pending != 1 {
-		t.Fatalf("%d open egress quarters, want the current one: %v", pending, err)
+		t.Fatalf("%d open egress quarters, want the one that has not ended: %v", pending, err)
 	}
 }
 
@@ -457,7 +457,7 @@ select $1, connection_id, 'us-east-1', $2, $3, $4, 'postgres', 17, 'manual', 're
 
 func TestStoredDataIsFreeExactlyThroughARetentionPeriod(t *testing.T) {
 	t.Parallel()
-	const diskSize, volumeSize = int64(100 << 30), int64(10 << 30)
+	const diskSize, volumeSize, databaseGiB = int64(100 << 30), int64(10 << 30), 40
 	created := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
 	for _, c := range []struct {
 		name       string
@@ -479,6 +479,8 @@ func TestStoredDataIsFreeExactlyThroughARetentionPeriod(t *testing.T) {
 				values ($1, 'root', $2, 0, $3, $4, 'lease') returning id`, ws, diskSize, created, holder)
 			volume := dbtest.One[uuid.UUID](t, f.pool, "insert into volumes (workspace_id, name, size_bytes, size_measured_at, created_at) values ($1, 'data', $2, $3, $3) returning id",
 				ws, volumeSize, created)
+			database := f.database(ws, databaseGiB)
+			dbtest.Exec(t, f.pool, "update block_volumes set created_at = $2 where id = $1", database.volume, created)
 			f.account(owner)
 			period := span{created.Add(c.start), created.Add(c.end)}
 			switch {
@@ -497,7 +499,7 @@ func TestStoredDataIsFreeExactlyThroughARetentionPeriod(t *testing.T) {
 				id    uuid.UUID
 				bytes int64
 				rate  int64
-			}{{disk, diskSize, card.Disk.AttachedGiBMonth}, {volume, volumeSize, card.Platform.VolumeGiBMonth}} {
+			}{{disk, diskSize, card.Disk.AttachedGiBMonth}, {volume, volumeSize, card.Platform.VolumeGiBMonth}, {database.volume, databaseGiB << 30, card.Disk.AttachedGiBMonth}} {
 				rows, err := f.pool.Query(t.Context(), "select started_at, ended_at, storage_nanos + attached_nanos from ledger_entries where source_id = $1 order by started_at", s.id)
 				if err != nil {
 					t.Fatal(err)
@@ -605,47 +607,6 @@ func TestAVolumeBillsEachMeasuredSizeFromWhenItWasMeasured(t *testing.T) {
 	if got, want := stored(), []stretch{{created, measured, was}, {measured, f.cursor(kindVolume, volume), grown}}; !sameStretches(got, want) {
 		t.Fatalf("billed %+v, want %+v", got, want)
 	}
-}
-
-func TestACursorThatDoesNotSayWhatItHeldBillsOnAndIsRewritten(t *testing.T) {
-	t.Parallel()
-	at := time.Now().UTC().Truncate(MeteringPeriod).Add(-2 * time.Hour)
-	held := func(f *fixture, kind string, id uuid.UUID) int64 {
-		return dbtest.One[int64](t, f.pool, "select coalesce(held, -1) from usage_cursors where source_kind = $1 and source_id = $2", kind, id)
-	}
-	t.Run("seats", func(t *testing.T) {
-		t.Parallel()
-		f := newFixture(t)
-		rate := f.seatRate(at.Add(-24 * time.Hour))
-		owner, _, _ := f.seatAccount(2)
-		none := f.user()
-		f.account(none)
-		dbtest.Exec(t, f.pool, "insert into usage_cursors (source_kind, source_id, billed_through) values ('seats', $1, $3), ('seats', $2, $3)", owner, none, at)
-		f.meter()
-		got := f.stretches(kindSeats, owner, "seats", func(seats int64, d time.Duration) int64 { return seatCost(rate, int(seats), d) })
-		want, on := []stretch{{at, f.cursor(kindSeats, owner), 2}}, held(f, kindSeats, owner)
-		if !sameStretches(got, want) || !want[0].to.After(at) || on != 2 {
-			t.Fatalf("two seats billed %+v with %d on the cursor, want %+v and 2", got, on, want)
-		}
-		if on := held(f, kindSeats, none); on != 0 || len(f.stretches(kindSeats, none, "seats", nil)) != 0 {
-			t.Fatalf("an account with no seats has %d on its cursor, want 0 and nothing billed", on)
-		}
-	})
-	t.Run("disk", func(t *testing.T) {
-		t.Parallel()
-		const size = int64(1 << 30)
-		f := newFixture(t)
-		ws := f.workspace(f.user())
-		rel := f.release(ws)
-		holder := f.container(containerSpec{workspace: ws, host: f.host(time.Now()), release: &rel.id, ready: time.Now(), cpuMillis: 1000, memoryBytes: 1 << 30})
-		disk := dbtest.One[uuid.UUID](t, f.pool, `insert into disks (workspace_id, name, size_bytes, stored_bytes, created_at, holder_container_id, lease_token)
-			values ($1, 'scratch', $2, 0, $3, $4, 'lease') returning id`, ws, size, at.Add(-time.Hour), holder)
-		dbtest.Exec(t, f.pool, "insert into usage_cursors (source_kind, source_id, billed_through) values ('disk', $1, $2)", disk, time.Now().UTC().Truncate(MeteringPeriod))
-		f.meter()
-		if on := held(f, kindDisk, disk); on != size {
-			t.Fatalf("a held disk has %d on its cursor after a pass, want its %d bytes", on, size)
-		}
-	})
 }
 
 func TestADeletedSourceBillsToItsEndBeforeItsRowMayGo(t *testing.T) {

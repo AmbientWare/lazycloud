@@ -116,25 +116,22 @@ select done.id, live.id, c.id from done, live, c`, uuid.UUID(doomed.ID), uuid.UU
 		from image_reference_deletions`, doomed.ID.String(), keep.ID.String()).Scan(&queued, &kept); err != nil || queued != 2 || kept != 0 {
 		t.Fatalf("repositories queued for the sweep: %d of the deleted workspace (want its build cache and filesystems), %d of the kept one, %v", queued, kept, err)
 	}
-	var billed int
-	if err := pool.QueryRow(ctx, "select count(distinct source_id) from ledger_entries where source_id = any($1)",
-		[]uuid.UUID{uuid.UUID(container), buildContainer}).Scan(&billed); err != nil || billed != 2 {
-		t.Fatalf("containers billed before their rows went: %d %v", billed, err)
+	if billed := dbtest.One[int](t, pool, "select count(distinct source_id) from ledger_entries where source_id = any($1)",
+		[]uuid.UUID{uuid.UUID(container), buildContainer}); billed != 2 {
+		t.Fatalf("containers billed before their rows went: %d", billed)
 	}
 	if progress, err := store.DeleteWorkspaceStorage(ctx, slog.New(slog.DiscardHandler), doomed.ID); err != nil || progress != storage.DeletionDone {
 		t.Fatalf("objects left: %s err %v", progress, err)
 	}
-	var rows int
-	if err := pool.QueryRow(ctx, `select (select count(*) from tasks where workspace_id = $1) + (select count(*) from containers where workspace_id = $1)
-		+ (select count(*) from source_objects where workspace_id = $1)`, uuid.UUID(doomed.ID)).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("rows left %d %v", rows, err)
+	if rows := dbtest.One[int](t, pool, `select (select count(*) from tasks where workspace_id = $1) + (select count(*) from containers where workspace_id = $1)
+		+ (select count(*) from source_objects where workspace_id = $1)`, uuid.UUID(doomed.ID)); rows != 0 {
+		t.Fatalf("rows left %d", rows)
 	}
 	if _, err := exec.Plan(ctx, logger); err != nil {
 		t.Fatal(err)
 	}
-	var pending int
-	if err := pool.QueryRow(ctx, "select count(*) from containers where release_id = $1 and state = 'pending'", keepRelease).Scan(&pending); err != nil || pending != 1 {
-		t.Fatalf("kept workspace containers %d %v", pending, err)
+	if pending := dbtest.One[int](t, pool, "select count(*) from containers where release_id = $1 and state = 'pending'", keepRelease); pending != 1 {
+		t.Fatalf("kept workspace containers %d", pending)
 	}
 	if upload, err := store.RegisterSource(ctx, keep.ID, keepSource.digest, keepSource.size); err != nil || !upload.Present {
 		t.Fatalf("kept source %+v %v", upload, err)
@@ -229,20 +226,14 @@ func deployFunction(t *testing.T, pool *pgxpool.Pool, ws identity.WorkspaceID) u
 	spec := `{"name":"summarize","runtime": "python", "handler": "m:f","source":{"sha256":"00"},"image":{"python_version":"3.12"},
 		"resources":{"cpu_millis":1000,"memory_mib":256},"autoscaler":{"min_containers":1,"max_containers":2},
 		"timeout_seconds":3600,"concurrency":1,"keep_warm_seconds":10,"max_pending_tasks":100,"retry_policy":{"max_attempts":1}}`
-	var release uuid.UUID
-	err := pool.QueryRow(t.Context(), `
+	release := dbtest.One[uuid.UUID](t, pool, `
 with app as (insert into apps (workspace_id, name, state) values ($1, 'reports', 'active') returning id),
      wl as (insert into workloads (app_id, kind, name, desired_state) select id, 'function', 'summarize', 'active' from app returning id),
      rel as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
              select id, 1, $2::jsonb, sha256('spec'), sha256('src') from wl returning id)
-select id from rel`, uuid.UUID(ws), spec).Scan(&release)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), `update workloads w set active_release_id = r.id, next_version = 2
-		from releases r where r.workload_id = w.id and r.id = $1`, release); err != nil {
-		t.Fatal(err)
-	}
+select id from rel`, uuid.UUID(ws), spec)
+	dbtest.Exec(t, pool, `update workloads w set active_release_id = r.id, next_version = 2
+		from releases r where r.workload_id = w.id and r.id = $1`, release)
 	return release
 }
 

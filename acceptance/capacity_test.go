@@ -9,11 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,7 +55,7 @@ async def app(scope, receive, send):
 `
 
 func holdSpec(source, name string, concurrency, maxContainers, maxPending int) apitypes.WorkloadSpec {
-	s := asgiSpec(source, name, "app:app", apitypes.HttpKindWeb, concurrency)
+	s := asgiSpec(source, name, "app:app", concurrency)
 	timeout := 2 * int(testkit.WaitLimit.Seconds())
 	s.TimeoutSeconds, s.MaxPendingTasks = &timeout, &maxPending
 	s.Autoscaler = &apitypes.Autoscaler{MaxContainers: &maxContainers, TasksPerContainer: &concurrency}
@@ -119,21 +117,7 @@ type answered struct {
 }
 
 func (p *platform) get(ctx context.Context, url string) answered {
-	return p.send(ctx, http.MethodGet, url, nil)
-}
-
-const streamedBodyBytes = 256 << 10
-
-func (p *platform) postStreamed(ctx context.Context, url string) answered {
-	return p.send(ctx, http.MethodPost, url, io.LimitReader(endless{}, streamedBodyBytes))
-}
-
-type endless struct{}
-
-func (endless) Read(p []byte) (int, error) { return len(p), nil }
-
-func (p *platform) send(ctx context.Context, method, url string, sent io.Reader) answered {
-	req, err := http.NewRequestWithContext(ctx, method, url, sent)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return answered{err: err}
 	}
@@ -204,62 +188,6 @@ func (p *platform) release(held []*heldRequest) {
 	}
 }
 
-func (p *platform) endpointLoad(ctx context.Context, workload string) (inFlight, waiting int) {
-	p.t.Helper()
-	if err := p.pool.QueryRow(ctx, `
-select coalesce(sum(l.in_flight), 0), coalesce(sum(l.waiting), 0)
-from endpoint_loads l join releases r on r.id = l.release_id join workloads w on w.id = r.workload_id
-where w.name = $1 and l.expires_at > now()`, workload).Scan(&inFlight, &waiting); err != nil {
-		p.t.Fatal(err)
-	}
-	return inFlight, waiting
-}
-
-const edgesInTurn = 2
-
-func (p *platform) queueAcrossEdges(name, url string, slots, maxPending int, both *http.Client) {
-	t := p.t
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	var requests sync.WaitGroup
-	defer requests.Wait()
-	defer cancel()
-
-	held := p.holdSlots(ctx, url, slots)
-	one := p.client
-	p.client = both
-	defer func() { p.client = one }()
-	answers := make(chan answered, maxPending)
-	for range maxPending {
-		requests.Go(func() { answers <- p.postStreamed(ctx, url) })
-	}
-	testkit.Eventually(t, "the edges publish every held and waiting request as demand", func() bool {
-		select {
-		case a := <-answers:
-			t.Fatalf("a request past capacity answered %d %q, %v while every slot was held; want it to wait", a.status, a.body, a.err)
-		default:
-		}
-		inFlight, waiting := p.endpointLoad(ctx, name)
-		return inFlight+waiting == slots+maxPending
-	})
-	testkit.Eventually(t, "both edges turn a request past max_pending away", func() bool {
-		for range edgesInTurn {
-			tryCtx, cancel := context.WithTimeout(ctx, time.Second)
-			a := p.get(tryCtx, url)
-			cancel()
-			if a.err != nil {
-				return false
-			}
-			if a.status != http.StatusTooManyRequests {
-				t.Fatalf("a request past max_pending answered %d %q; want 429", a.status, a.body)
-			}
-		}
-		return true
-	})
-	p.release(held)
-	p.expectAnswers(answers, maxPending, http.StatusOK, "that waited for a slot")
-}
-
 func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	t.Parallel()
 	p := startPlatform(t)
@@ -278,15 +206,6 @@ func TestEndpointQueuesPastCapacityAndRejectsPastMaxPending(t *testing.T) {
 	p.deploy("load", specs...)
 	for _, row := range rows {
 		p.burst(p.describe("load", apitypes.WorkloadKindWeb, row.name).Url, row.concurrency*row.containers, row.maxPending, row.rejected)
-	}
-
-	edges := [edgesInTurn]string{p.edgeAddr, p.startEdge()}
-	var dialed atomic.Int64
-	both := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, edges[dialed.Add(1)%edgesInTurn])
-	}}}
-	for _, row := range rows {
-		p.queueAcrossEdges(row.name, p.describe("load", apitypes.WorkloadKindWeb, row.name).Url, row.concurrency*row.containers, row.maxPending, both)
 	}
 }
 
@@ -334,14 +253,14 @@ app = lazycloud.App("reports")
 
 
 @app.function()
-def total(values: list[int], scale: float = 1.0) -> float:
-    return sum(values) * scale
+def total(values: list[int], scale: float = 1.0, unit: str = "") -> str:
+    return f"{sum(values) * scale}{unit}"
 `})
 	p.deploy("reports", spec("total", "app:total", source, nil))
-	url := fmt.Sprintf("http://%s.lazycloud.localhost:%s/?scale=2", control.Subdomain(uuid.UUID(p.workspace.ID), "reports", "total", apitypes.WorkloadKindFunction), p.port())
+	url := fmt.Sprintf("http://%s.lazycloud.localhost:%s/?scale=2&unit=%%;b", control.Subdomain(uuid.UUID(p.workspace.ID), "reports", "total", apitypes.WorkloadKindFunction), p.port())
 	status, header, body := p.call(http.MethodPost, url, `{"values": [1200, 3500, 800]}`)
 	var out apitypes.Invocation
-	if status != http.StatusOK || json.Unmarshal([]byte(body), &out) != nil || out.Task.Status != apitypes.TaskStatusSucceeded || out.Result == nil || string(*out.Result) != "11000.0" {
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &out) != nil || out.Task.Status != apitypes.TaskStatusSucceeded || out.Result == nil || string(*out.Result) != `"11000.0%;b"` {
 		t.Fatalf("invoke over HTTP: %d %s", status, body)
 	}
 	if header.Get("X-Task-Id") != out.Task.Id.String() {

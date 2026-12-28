@@ -134,6 +134,13 @@ def current_installation() -> Installation:
     )
 
 
+def runs_as_a_tool() -> bool:
+    """Whether this is the global CLI, in an environment of its own."""
+    prefix, home = Path(sys.prefix).resolve(), Path.home()
+    roots = (_uv_tool_dir(os.environ, home), *_pipx_venv_dirs(os.environ, home))
+    return any(_within(prefix, root) for root in roots)
+
+
 def _uv_project(prefix: Path, cwd: Path, environ: Mapping[str, str]) -> Path | None:
     start = Path(environ.get("UV_PROJECT", cwd)).resolve()
     for candidate in dict.fromkeys((prefix.parent, start, *start.parents)):

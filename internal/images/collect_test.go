@@ -2,6 +2,7 @@ package images_test
 
 import (
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -55,7 +56,13 @@ func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {
 	holds := []string{"held", "deployed", "referenced", "running", "previewed", "queued", "restorable", "building", "started"}
 	ids, references := map[string]string{}, map[string]string{}
 	for _, name := range append(holds, "orphan") {
-		ids[name], references[name] = f.built(t, gone, host, withEnv(name))
+		r, err := f.images.Resolve(ctx, gone, withEnv(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		repository := f.imageRepository(t, r.Image.ID)
+		ids[name], references[name] = r.Image.ID, repository+"@"+pushRandom(t, repository+":built")
+		dbtest.Exec(t, f.pool, "update images set reference = $2, ready_at = now() where id = $1", ids[name], references[name])
 	}
 	if _, err := f.images.Resolve(ctx, live, withEnv("held")); err != nil {
 		t.Fatal(err)
@@ -83,6 +90,9 @@ func TestOnlySharedCopiesNobodyHoldsAreCollected(t *testing.T) {
 		values ($1, $2, 'available', 1, $3, now())`, uuid.UUID(live), release, hex64("7"))
 	dbtest.Exec(t, f.pool, `insert into image_builds (image_digest, state, workspace_id, deadline_at)
 		select digest, 'building', $1, now() + interval '1 hour' from images where id = $2`, uuid.UUID(live), ids["building"])
+	if err := f.images.RecordUses(ctx, slices.Collect(maps.Values(references))); err != nil {
+		t.Fatal(err)
+	}
 	f.removeWorkspace(t, gone, references["started"])
 
 	f.sweep(t)

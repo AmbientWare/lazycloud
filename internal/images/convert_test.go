@@ -3,6 +3,7 @@ package images_test
 import (
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -158,9 +159,13 @@ func TestTransientMirrorFailuresBuildAgain(t *testing.T) {
 	if second == first {
 		t.Fatal("a transient failure was not built again")
 	}
-	placeAndStart(t, f, host)
+	container := placeAndStart(t, f, host)
 	expire(second)
 	f.conversionFailure(t, ws, id, reference)
+	if commands, err := f.execution.HostCommands(t.Context(), host); err != nil || !slices.ContainsFunc(commands.Stop,
+		func(stop execution.StopCommand) bool { return stop.Container == container }) {
+		t.Fatalf("the host is not told to stop a build past its deadline: %+v %v", commands, err)
+	}
 
 	_, content := f.pinned(t, ws, "c")
 	f.conversion(t, ws, id, content)
@@ -300,7 +305,7 @@ with owner as (insert into users (email) values ('owner-' || $1::text || '@examp
      conn as (insert into cloud_connections (account_id, aws_account_id, phase) select id, '123456789012', 'ready' from owner returning id),
      ws as (update workspaces set connection_id = (select id from conn) where id = $1::uuid)
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at, kind, connection_id)
-select 'c', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, now(), 'connection', id from conn
+select 'c', sha256(gen_random_uuid()::text::bytea), 'online', 8000, 1::bigint << 34, now() + interval '1 hour', 'connection', id from conn
 returning id`, uuid.UUID(ws)).Scan(&host); err != nil {
 		t.Fatal(err)
 	}

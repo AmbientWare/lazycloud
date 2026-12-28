@@ -101,9 +101,8 @@ func TestSubmitRejectsUpstreamOutsideTheWorkspace(t *testing.T) {
 			t.Fatalf("submit naming another workspace's task as %s: %v, want an invalid request", name, err)
 		}
 	}
-	var tasks int
-	if err := pool.QueryRow(t.Context(), "select count(*) from tasks where workspace_id = $1", uuid.UUID(f.workspace)).Scan(&tasks); err != nil || tasks != 0 {
-		t.Fatalf("%d tasks after a rejected submit (%v)", tasks, err)
+	if tasks := dbtest.One[int](t, pool, "select count(*) from tasks where workspace_id = $1", uuid.UUID(f.workspace)); tasks != 0 {
+		t.Fatalf("%d tasks after a rejected submit", tasks)
 	}
 }
 
@@ -121,13 +120,11 @@ func TestOversizedDependencyResultsFailTheDependent(t *testing.T) {
 	if err != nil || len(claimed) != 4 {
 		t.Fatalf("claim %d %v", len(claimed), err)
 	}
-	result := make([]byte, MaxPayloadBytes)
-	for _, c := range claimed {
-		if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-			Attempt: c.Attempt, State: AttemptSucceeded, Result: result,
-		}}})[0]; err != nil {
-			t.Fatal(err)
+	for i, c := range claimed {
+		if i == len(claimed)-1 {
+			dbtest.Exec(t, pool, "update task_results set data = convert_to(repeat('a', $1), 'UTF8')", MaxPayloadBytes)
 		}
+		finish(t, e, attemptFixture{attempt: c.Attempt, host: host, container: container}, AttemptSucceeded, nil)
 	}
 	assertTooLarge := func(id TaskID) {
 		t.Helper()

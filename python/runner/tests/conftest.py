@@ -33,11 +33,9 @@ class RunnerClient:
         child.close()
 
     def send(self, header: dict[str, Any], payload: bytes = b"") -> None:
-        self.send_raw(json.dumps(header).encode(), payload)
-
-    def send_raw(self, header: bytes, payload: bytes = b"") -> None:
+        frame = json.dumps(header).encode()
         self.sock.sendall(
-            len(header).to_bytes(4, "big") + header + len(payload).to_bytes(4, "big") + payload
+            len(frame).to_bytes(4, "big") + frame + len(payload).to_bytes(4, "big") + payload
         )
 
     def receive(self) -> tuple[dict[str, Any], bytes]:
@@ -91,7 +89,7 @@ class RunnerClient:
 
 
 class HttpRunner(RunnerClient):
-    def __init__(self, workdir: Path, handler: str, kind: str) -> None:
+    def __init__(self, workdir: Path, handler: str, kind: str, **load: Any) -> None:
         self.path = str(workdir / f"{handler.rpartition(':')[2]}.sock")
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(self.path)
@@ -104,6 +102,7 @@ class HttpRunner(RunnerClient):
                 "protocol_version": 1,
                 "handler": handler,
                 "http": {"kind": kind, "concurrency": 4},
+                **load,
             }
         )
         self.client = httpx.Client(
@@ -139,11 +138,11 @@ def start_runner() -> Iterator[Callable[[Path], RunnerClient]]:
 
 
 @pytest.fixture
-def start_http_runner() -> Iterator[Callable[[Path, str, str], HttpRunner]]:
+def start_http_runner() -> Iterator[Callable[..., HttpRunner]]:
     runners: list[HttpRunner] = []
 
-    def start(workdir: Path, handler: str, kind: str) -> HttpRunner:
-        runner = HttpRunner(workdir, handler, kind)
+    def start(workdir: Path, handler: str, kind: str, **load: Any) -> HttpRunner:
+        runner = HttpRunner(workdir, handler, kind, **load)
         runners.append(runner)
         return runner
 

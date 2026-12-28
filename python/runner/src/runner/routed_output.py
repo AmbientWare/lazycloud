@@ -112,6 +112,16 @@ def install() -> None:
 
 
 @contextmanager
+def task_output(attempt_id: str, send: SendOutput) -> Iterator[None]:
+    output = _AttemptOutput(attempt_id, send)
+    _ATTEMPT.set(output)
+    try:
+        yield
+    finally:
+        output.flush()
+
+
+@contextmanager
 def attempt_output(attempt_id: str, send: SendOutput) -> Iterator[None]:
     output = _AttemptOutput(attempt_id, send)
     token = _ATTEMPT.set(output)
@@ -122,4 +132,11 @@ def attempt_output(attempt_id: str, send: SendOutput) -> Iterator[None]:
         output.flush()
 
 
-__all__ = ["MAX_FRAME_BYTES", "SendOutput", "attempt_output", "install", "utf8_chunks"]
+__all__ = [
+    "MAX_FRAME_BYTES",
+    "SendOutput",
+    "attempt_output",
+    "install",
+    "task_output",
+    "utf8_chunks",
+]

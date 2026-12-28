@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -20,7 +22,6 @@ import (
 func TestQueuedCallbacksWakeAnIdleScheduler(t *testing.T) {
 	pool := dbtest.New(t)
 	schedulerEnv(t, pool)
-	rollupCurrent(t, pool)
 	release := holdLeadership(t, pool)
 	t.Setenv("LAZYCLOUD_CALLBACK_ALLOW_PRIVATE", "1")
 	var delivered atomic.Bool
@@ -39,7 +40,10 @@ func TestQueuedCallbacksWakeAnIdleScheduler(t *testing.T) {
 	stopped := runScheduler(ctx, t, ticks)
 	waitOK(t, "http://"+health+"/readyz")
 	release()
-	led(t, []string{"http://" + scrape + "/metrics"})
+	testkit.Await(t, "every loop finishes its first pass and the one it runs on leading", func() (map[string]int, bool) {
+		counts := passes(t, "http://"+scrape+"/metrics")
+		return counts, len(counts) > 0 && slices.Min(slices.Collect(maps.Values(counts))) >= 2
+	})
 
 	err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `

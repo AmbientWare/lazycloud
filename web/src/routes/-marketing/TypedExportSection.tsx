@@ -1,35 +1,13 @@
 import { CodeBlock } from "@/components/ui/code-block";
+import { LANGUAGES } from "@/lib/languages";
+import { useLanguageChoice } from "@/lib/languages/choice";
 
+import { LanguagePanel, LanguageStack, LanguageTabs, LanguageTabsList } from "./LanguageTabs";
 import { MarketingCard, SectionHeading, StatusDot, shell } from "./MarketingPrimitives";
 import { MarketingReveal } from "./MarketingReveal";
+import { SAMPLES } from "./samples";
+import { GeneratedPackagePanel, TypedImportPanel, useTypedClientClock } from "./TypedClientPreview";
 import { usePreviewActivity } from "./usePreviewActivity";
-import {
-  GeneratedPackagePanel,
-  TypedImportPanel,
-  typedClientPhase,
-  useTypedClientClock,
-} from "./TypedClientPreview";
-
-const defineExample = `from lazycloud import App
-from pydantic import BaseModel
-
-app = App("review_app")
-
-class Review(BaseModel):
-    summary: str
-    risks: list[str]
-
-@app.endpoint(route="/review")
-def review_patch(diff: str) -> Review:
-    added = [line[1:] for line in diff.splitlines()
-             if line.startswith("+") and not line.startswith("+++")]
-    risks = ["Review added TODOs"] if any("TODO" in line for line in added) else []
-    return Review(summary=f"{len(added)} added lines", risks=risks)
-
-@app.function(retries=3)
-def run_checks(commit_sha: str) -> dict[str, bool]:
-    valid = len(commit_sha) == 40 and all(c in "0123456789abcdef" for c in commit_sha)
-    return {"valid_commit_sha": valid}`;
 
 function PhaseHeader({ title, caption }: { title: string; caption: string }) {
   return (
@@ -41,8 +19,12 @@ function PhaseHeader({ title, caption }: { title: string; caption: string }) {
 }
 
 function TypedExportStory({ active }: { active: boolean }) {
-  const clock = useTypedClientClock(active);
-  const phase = typedClientPhase(clock);
+  const runtime = useLanguageChoice((state) => state.runtime);
+  const { typedClient } = SAMPLES[runtime];
+  const { clock, phase } = useTypedClientClock(active, {
+    sample: typedClient,
+    language: LANGUAGES[runtime],
+  });
 
   return (
     <div className={shell}>
@@ -53,48 +35,71 @@ function TypedExportStory({ active }: { active: boolean }) {
             Export a typed package <em>for your app.</em>
           </>
         }
-        body="Call deployed functions, endpoints, and ASGI routes from Python with autocomplete and type checking. ASGI route types come from OpenAPI."
+        body="Call deployed functions, endpoints, and web app routes from another project with autocomplete and type checking. Route types come from OpenAPI."
       />
 
       <div className="grid grid-cols-[1.02fr_0.98fr] gap-4 sm:gap-6 lg:gap-7 max-lg:grid-cols-1">
         <MarketingReveal className="relative flex min-w-0 flex-col">
           <PhaseHeader caption="your app" title="Define" />
           <MarketingCard surface="frame" className="flex flex-1 flex-col p-4 sm:p-5">
-            <div className="mb-4 flex justify-between font-mono text-2xs text-muted-foreground">
-              <span className="text-foreground">review_app.py</span>
-              <span>Python</span>
-            </div>
-            <MarketingCard surface="inset" asChild>
-              <CodeBlock
-                className="flex flex-1 flex-col"
-                bodyClassName="flex-1 p-3 text-2xs leading-loose sm:p-4 sm:text-xs"
-                footer={
-                  <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2">
-                    <span className="text-brand">$</span>
-                    <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
-                      uv run lazycloud deploy review_app:app
-                    </span>
-                    <strong className="ml-auto inline-flex shrink-0 items-center gap-1.5 font-medium text-positive">
-                      <StatusDot /> 2 workloads deployed
-                    </strong>
-                  </div>
-                }
-              >
-                {defineExample}
-              </CodeBlock>
-            </MarketingCard>
+            <LanguageTabs className="flex flex-1 flex-col">
+              <div className="mb-4 flex items-center justify-between font-mono text-2xs">
+                <span>{typedClient.source.file}</span>
+                <LanguageTabsList />
+              </div>
+              <LanguagePanel className="flex-1">
+                {({ samples, language }) => (
+                  <MarketingCard surface="inset" asChild>
+                    <CodeBlock
+                      syntax={language.syntax}
+                      className="flex flex-1 flex-col"
+                      bodyClassName="flex-1 p-3 text-2xs leading-loose max-sm:overflow-x-auto max-sm:whitespace-pre sm:p-4 sm:text-xs lg:leading-relaxed"
+                      footer={
+                        <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 py-2">
+                          <span className="text-brand">$</span>
+                          <span className="grow">lazycloud deploy</span>
+                          <strong className="ml-auto inline-flex shrink-0 items-center gap-1.5 font-medium text-positive">
+                            <StatusDot /> 2 workloads deployed
+                          </strong>
+                        </div>
+                      }
+                    >
+                      {samples.typedClient.source.code}
+                    </CodeBlock>
+                  </MarketingCard>
+                )}
+              </LanguagePanel>
+            </LanguageTabs>
           </MarketingCard>
         </MarketingReveal>
 
         <div className="flex min-w-0 flex-col gap-4 sm:gap-5 lg:gap-7">
-          <MarketingReveal className="relative flex min-w-0 flex-col" delay={80}>
+          <MarketingReveal className="relative flex min-w-0 grow flex-col" delay={80}>
             <PhaseHeader caption="a typed package" title="Generate" />
-            <GeneratedPackagePanel active={phase === "generate"} clock={clock} />
+            <LanguageStack>
+              {({ samples, language, active: shown }) => (
+                <GeneratedPackagePanel
+                  active={phase === "generate"}
+                  clock={shown ? clock : Infinity}
+                  sample={samples.typedClient}
+                  language={language}
+                />
+              )}
+            </LanguageStack>
           </MarketingReveal>
 
-          <MarketingReveal className="relative flex min-w-0 flex-col" delay={140}>
+          <MarketingReveal className="relative flex min-w-0 grow flex-col" delay={140}>
             <PhaseHeader caption="from another project" title="Import" />
-            <TypedImportPanel active={phase === "import"} clock={clock} />
+            <LanguageStack>
+              {({ samples, language, active: shown }) => (
+                <TypedImportPanel
+                  active={phase === "import"}
+                  clock={shown ? clock : Infinity}
+                  sample={samples.typedClient}
+                  language={language}
+                />
+              )}
+            </LanguageStack>
           </MarketingReveal>
         </div>
       </div>

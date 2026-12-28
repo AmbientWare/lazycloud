@@ -275,7 +275,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	body.upgrade = r.Header.Get("Upgrade") != ""
 	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
 	if err != nil {
-		e.failPod(w, r, err)
+		e.failPod(w, r, body.failure(ctx, err))
 		return
 	}
 	defer e.holds.hold(uuid.UUID(container))()

@@ -8,20 +8,39 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from lazycloud.exceptions import ProgramError
+from lazycloud.programs import WorkloadSource, project_path
 
-class HandlerReferenceError(ValueError):
-    pass
+
+def import_folders() -> list[Path]:
+    project = Path.cwd().resolve()
+    entries = dict.fromkeys(Path(entry).resolve() for entry in sys.path)
+    return [
+        entry.relative_to(project)
+        for entry in entries
+        if project in entry.parents
+        and entry.is_dir()
+        and not entry.is_relative_to(Path(sys.prefix).resolve())
+        and not (entry / "__init__.py").is_file()
+    ]
 
 
-@dataclass(frozen=True, slots=True)
-class SourceRootReference:
-    handler: str
-    root: Path
-    archive_prefix: tuple[str, ...]
+def module_name(file: Path) -> str:
+    relative = project_path(file)
+    holding = [folder for folder in import_folders() if relative.is_relative_to(folder)]
+    if holding:
+        relative = relative.relative_to(max(holding, key=lambda folder: len(folder.parts)))
+    parts = relative.parent.parts if file.name == "__init__.py" else relative.with_suffix("").parts
+    if not parts or not all(part.isidentifier() for part in parts):
+        raise ProgramError(
+            f"Python cannot import {relative}",
+            hint="Name its folders and the file with letters, digits and underscores only.",
+        )
+    return ".".join(parts)
 
 
 def dotted_reference(func: Callable[..., Any]) -> str:
-    module_name = getattr(func, "__module__", "") or ""
+    module = getattr(func, "__module__", "") or ""
     name = getattr(func, "__qualname__", None) or getattr(func, "__name__", None)
     if name is None:
         # An ASGI application instance (FastAPI, Starlette, or a raw callable
@@ -29,9 +48,9 @@ def dotted_reference(func: Callable[..., Any]) -> str:
         # its class to the framework package. Naming that would produce a handler
         # that cannot import, so resolve the module the instance is bound in.
         return _bound_instance_reference(func)
-    if module_name not in {"", "__main__"}:
-        return f"{module_name}:{name}"
-    return f"{_module_name_from_source(func, name)}:{name}"
+    if module in {"", "__main__"}:
+        module = _main_module(func, name)
+    return f"{module}:{name}"
 
 
 @dataclass(frozen=True, order=True, slots=True)
@@ -56,7 +75,7 @@ def _bound_instance_reference(target: object) -> str:
                     _ModuleBinding(_is_installed_module(module), module_name, attribute)
                 )
     if not bindings:
-        raise HandlerReferenceError(
+        raise ProgramError(
             "cannot build a deployable handler reference for an application instance: "
             "it is not bound to a module attribute. Assign it at module level, or "
             "deploy the module attribute that holds it."
@@ -76,96 +95,59 @@ def _is_installed_module(module: Any) -> bool:
     return "site-packages" in source or "dist-packages" in source
 
 
-def source_root_handler_reference(
-    reference: str,
-    source_root: str | Path,
-) -> SourceRootReference:
-    root = Path(source_root).expanduser().resolve()
-    if not root.is_dir():
-        msg = f"deployment source root is not a directory: {root}"
-        raise HandlerReferenceError(msg)
-    module_name, separator, object_path = reference.partition(":")
-    if not separator or not module_name or not object_path:
-        raise HandlerReferenceError("handler reference must include both module and object")
-    source = _handler_module_source(module_name, root)
+def module_source(reference: str, root: Path) -> WorkloadSource:
+    module = reference.partition(":")[0]
+    source = _handler_module_source(module, root)
     try:
         relative = source.relative_to(root)
     except ValueError as exc:
         msg = f"handler module {source} is outside deployment source root {root}"
-        raise HandlerReferenceError(msg) from exc
-    relative_module_parts = (
+        raise ProgramError(msg) from exc
+    relative_parts = (
         relative.parent.parts if relative.name == "__init__.py" else relative.with_suffix("").parts
     )
-    if relative_module_parts and not all(part.isidentifier() for part in relative_module_parts):
-        msg = f"handler path {relative} is not importable from deployment source root {root}"
-        raise HandlerReferenceError(msg)
-    module_parts = tuple(module_name.split("."))
-    if not module_parts or not all(part.isidentifier() for part in module_parts):
-        raise HandlerReferenceError(f"handler module {module_name!r} is not importable")
-    if (
-        relative_module_parts
-        and module_parts[-len(relative_module_parts) :] != relative_module_parts
-    ):
+    module_parts = tuple(module.split("."))
+    if not all(part.isidentifier() for part in module_parts):
+        raise ProgramError(f"handler module {module!r} is not importable")
+    if any(relative_parts == (*folder.parts, *module_parts) for folder in import_folders()):
+        return WorkloadSource()
+    if relative_parts and module_parts[-len(relative_parts) :] != relative_parts:
         msg = (
-            f"handler module {module_name!r} does not match its source path {relative}; "
+            f"handler module {module!r} does not match its source path {relative}; "
             "load the handler through its canonical module name"
         )
-        raise HandlerReferenceError(msg)
-    archive_prefix = (
-        module_parts if not relative_module_parts else module_parts[: -len(relative_module_parts)]
-    )
-    return SourceRootReference(
-        handler=reference,
-        root=root,
-        archive_prefix=archive_prefix,
-    )
+        raise ProgramError(msg)
+    return WorkloadSource(prefix=module_parts[: len(module_parts) - len(relative_parts)])
 
 
-def _handler_module_source(module_name: str, root: Path) -> Path:
-    loaded = sys.modules.get(module_name)
-    loaded_file = getattr(loaded, "__file__", None)
-    if isinstance(loaded_file, str) and loaded_file:
-        return Path(loaded_file).resolve()
+def _module_file(module: str) -> Path | None:
+    loaded = getattr(sys.modules.get(module), "__file__", None)
+    if isinstance(loaded, str) and loaded:
+        return Path(loaded).resolve()
     try:
-        spec = importlib.util.find_spec(module_name)
-    except (ImportError, ModuleNotFoundError, ValueError):
-        spec = None
-    origin = spec.origin if spec is not None else None
-    if isinstance(origin, str) and origin not in {"built-in", "frozen"}:
-        return Path(origin).resolve()
-    relative = Path(*module_name.split("."))
-    candidates = (root / relative.with_suffix(".py"), root / relative / "__init__.py")
-    for candidate in candidates:
+        spec = importlib.util.find_spec(module)
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.has_location or spec.origin is None:
+        return None
+    return Path(spec.origin).resolve()
+
+
+def _handler_module_source(module: str, root: Path) -> Path:
+    if (file := _module_file(module)) is not None:
+        return file
+    relative = Path(*module.split("."))
+    for candidate in (root / relative.with_suffix(".py"), root / relative / "__init__.py"):
         if candidate.is_file():
             return candidate.resolve()
-    msg = f"handler module {module_name!r} is not present in deployment source root {root}"
-    raise HandlerReferenceError(msg)
+    raise ProgramError(f"handler module {module!r} is not present in deployment source root {root}")
 
 
-def _module_name_from_source(func: Callable[..., Any], name: str) -> str:
-    module = inspect.getmodule(func)
-    source_file = getattr(module, "__file__", None)
+def _main_module(func: Callable[..., Any], name: str) -> str:
+    source_file = getattr(inspect.getmodule(func), "__file__", None)
     if not source_file:
-        msg = (
+        raise ProgramError(
             f"cannot build a deployable handler reference for {name!r}: it is defined "
             "in __main__ without a source file; move it into an importable module"
         )
-        raise HandlerReferenceError(msg)
-    resolved = Path(source_file).resolve()
-    try:
-        relative = resolved.relative_to(Path.cwd().resolve())
-    except ValueError as exc:
-        msg = (
-            f"cannot build a deployable handler reference for {name!r}: its source file "
-            f"{resolved} is outside the current directory, so the deployed source bundle "
-            "cannot load it; run from the project root containing it"
-        )
-        raise HandlerReferenceError(msg) from exc
-    parts = relative.with_suffix("").parts
-    if not parts or not all(part.isidentifier() for part in parts):
-        msg = (
-            f"cannot build a deployable handler reference for {name!r}: source path "
-            f"{relative} is not importable as a Python module"
-        )
-        raise HandlerReferenceError(msg)
-    return ".".join(parts)
+    return module_name(Path(source_file))

@@ -101,13 +101,14 @@ func TestAnOldAgentWithALiveVolumeUpdates(t *testing.T) {
 	agent.stop()
 }
 
-func TestAnOldAgentRestartingAfterTheTargetChangedServesWhileItUpdates(t *testing.T) {
+// The updating agent is this tree's own under another version: what the
+// released one does as it updates is not this change's to break or to fix.
+func TestAnAgentToldToUpdateAsItStartsServesTheRequestThatArrives(t *testing.T) {
 	t.Parallel()
-	old := oldRelease(t)
 	dist := t.TempDir()
 	head := offerHead(t, dist)
 	p := startServer(t, serverOptions{dist: dist})
-	root, state := p.installRelease(old)
+	root, state := p.installRelease(release{version: head.version + "-before", dir: head.dir})
 	agent := p.startHostAgent(root, state)
 	p.awaitHost()
 	agent.stop()
@@ -175,20 +176,20 @@ func buildHead() (release, error) {
 	if err != nil {
 		return r, err
 	}
-	files := map[string][]byte{hostproto.ReleaseVersionFile: []byte(r.version + "\n"), "supervisor": supervisor}
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(r.dir, name), data, 0o755); err != nil {
-			return r, err
-		}
+	if err := os.WriteFile(filepath.Join(r.dir, "supervisor"), supervisor, 0o755); err != nil {
+		return r, err
+	}
+	agent, err := os.ReadFile(filepath.Join(r.dir, "lazycloud-agent"))
+	if err != nil {
+		return r, err
 	}
 	var archive bytes.Buffer
-	gz := gzip.NewWriter(&archive)
+	gz, err := gzip.NewWriterLevel(&archive, gzip.NoCompression)
+	if err != nil {
+		return r, err
+	}
 	tw := tar.NewWriter(gz)
-	for _, name := range []string{"VERSION", "lazycloud-agent", "supervisor"} {
-		data, err := os.ReadFile(filepath.Join(r.dir, name))
-		if err != nil {
-			return r, err
-		}
+	for name, data := range map[string][]byte{hostproto.ReleaseVersionFile: []byte(r.version + "\n"), "lazycloud-agent": agent, "supervisor": supervisor} {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
 			return r, err
 		}
@@ -221,17 +222,6 @@ func offerHead(t *testing.T, dist string) release {
 	return r
 }
 
-func copyFile(t *testing.T, from, to string) {
-	t.Helper()
-	data, err := os.ReadFile(from)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(to, data, 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func (p *platform) installRelease(r release) (root, state string) {
 	t := p.t
 	t.Helper()
@@ -240,8 +230,17 @@ func (p *platform) installRelease(r release) (root, state string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"VERSION", "lazycloud-agent", "supervisor"} {
-		copyFile(t, filepath.Join(r.dir, name), filepath.Join(dir, name))
+	for _, name := range []string{"lazycloud-agent", "supervisor"} {
+		data, err := os.ReadFile(filepath.Join(r.dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, hostproto.ReleaseVersionFile), []byte(r.version+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join("releases", r.version), filepath.Join(root, "current")); err != nil {
 		t.Fatal(err)

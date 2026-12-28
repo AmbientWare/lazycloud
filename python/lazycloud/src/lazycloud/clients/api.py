@@ -2,21 +2,23 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from io import BytesIO
 from pathlib import Path
 from typing import Literal, Protocol, TypeVar, overload
 from urllib.parse import quote
 from uuid import UUID
+from zipfile import ZipFile
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
 from lazycloud._shared.client_version import (
     RECOMMENDED_CLIENT_VERSION_HEADER,
-    client_version,
     report_client_version,
+    user_agent,
 )
 from lazycloud._shared.task_context import current_task_id
-from lazycloud.config import settings
+from lazycloud.config import MAX_RETRY_DELAY_SECONDS, settings
 from lazycloud.contracts.api import (
     App,
     AppPage,
@@ -89,7 +91,7 @@ T = TypeVar("T")
 _WAIT_READ_MARGIN_SECONDS = 15.0
 _SOURCE_UPLOAD_TIMEOUT_SECONDS = 600.0
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
-
+TRANSFER_ATTEMPTS = 5
 
 _LOG_HEARTBEAT_WINDOW_SECONDS = 45.0
 
@@ -231,28 +233,47 @@ class ApiClient:
                     if progress is not None:
                         progress(sent)
 
-        try:
-            response = httpx.request(
-                target.method,
-                target.url,
-                headers=headers,
-                content=archive if isinstance(archive, bytes) else chunks(archive),
-                timeout=httpx.Timeout(self.timeout_seconds, write=_SOURCE_UPLOAD_TIMEOUT_SECONDS),
-            )
-        except httpx.HTTPError as exc:
-            raise ApiConnectionError(
-                "PUT", "source upload", str(exc) or type(exc).__name__
-            ) from exc
-        if response.status_code >= 300:
-            raise ApiError(
-                status_code=response.status_code,
-                code=None,
-                message=f"source upload was rejected: {response.text[:500]}",
-            )
+        def send() -> None:
+            try:
+                response = httpx.request(
+                    target.method,
+                    target.url,
+                    headers=headers,
+                    content=archive if isinstance(archive, bytes) else chunks(archive),
+                    timeout=httpx.Timeout(
+                        self.timeout_seconds, write=_SOURCE_UPLOAD_TIMEOUT_SECONDS
+                    ),
+                )
+            except httpx.HTTPError as exc:
+                raise ApiConnectionError(
+                    "PUT", "source upload", str(exc) or type(exc).__name__
+                ) from exc
+            if response.status_code >= 300:
+                raise ApiError(
+                    status_code=response.status_code,
+                    code=None,
+                    message=f"source upload was rejected: {response.text[:500]}",
+                )
 
-    def store_source(self, workspace: str, sha256: str, archive: Path | bytes) -> bool:
+        retry(send, attempts=TRANSFER_ATTEMPTS)
+
+    def store_source(
+        self,
+        workspace: str,
+        sha256: str,
+        archive: Path | bytes,
+        *,
+        progress: Callable[[int], None] | None = None,
+    ) -> bool:
         size = len(archive) if isinstance(archive, bytes) else archive.stat().st_size
-        request = SourceUploadRequest(sha256=sha256, size_bytes=size)
+        with ZipFile(BytesIO(archive) if isinstance(archive, bytes) else archive) as opened:
+            entries = opened.infolist()
+        request = SourceUploadRequest(
+            sha256=sha256,
+            size_bytes=size,
+            files=len(entries),
+            unpacked_bytes=sum(entry.file_size for entry in entries),
+        )
         state = self.create_source_upload(workspace, request)
         if state.present:
             return False
@@ -262,7 +283,7 @@ class ApiClient:
                 code=None,
                 message=f"source {sha256} is missing and the API gave no upload target",
             )
-        self.upload_source(state.upload, archive)
+        self.upload_source(state.upload, archive, progress=progress)
         if not self.create_source_upload(workspace, request).present:
             raise ApiError(
                 status_code=200,
@@ -774,7 +795,7 @@ class ApiClient:
 
     def _client(self) -> httpx.Client:
         if self._http is None:
-            headers = {"User-Agent": f"lazycloud/{client_version()}"}
+            headers = {"User-Agent": user_agent()}
             if self.container_api:
                 self._http = httpx.Client(
                     base_url=_CONTAINER_BASE_URL,
@@ -904,7 +925,8 @@ def retry(
                 or (seconds is not None and time.monotonic() - failing_since >= seconds)
             ):
                 raise
-        time.sleep(min(settings().retry_delay_seconds * 2 ** (failures - 1), 8.0))
+        delay = settings().retry_delay_seconds * 2 ** (failures - 1)
+        time.sleep(min(delay, MAX_RETRY_DELAY_SECONDS))
 
 
 def _api_error(response: httpx.Response) -> ApiError:

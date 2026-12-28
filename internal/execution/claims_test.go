@@ -1,7 +1,9 @@
 package execution
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -38,13 +40,12 @@ func TestConcurrentClaimsNeverShareATask(t *testing.T) {
 				if len(claimed) == 0 {
 					return
 				}
-				for _, c := range claimed {
-					err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
-						Attempt: c.Attempt, State: AttemptSucceeded, Result: []byte("1"),
-					}}})[0]
-					if err != nil {
-						t.Errorf("complete: %v", err)
-					}
+				done := make([]Completion, len(claimed))
+				for i, c := range claimed {
+					done[i] = Completion{Container: container, Outcome: AttemptOutcome{Attempt: c.Attempt, State: AttemptSucceeded, Result: []byte("1")}}
+				}
+				if err := errors.Join(e.CompleteAttempts(t.Context(), host, done)...); err != nil {
+					t.Errorf("complete: %v", err)
 				}
 				mu.Lock()
 				for _, c := range claimed {
@@ -90,20 +91,18 @@ func TestClaimRequiresAReadyContainerOnTheHost(t *testing.T) {
 	}
 }
 
-type claimResult struct {
-	tasks []ClaimedTask
-	err   error
-}
-
-func claimWaiting(t *testing.T, pool *pgxpool.Pool, l *database.Listener, host compute.HostID, container ContainerID) <-chan claimResult {
+func claimWaiting(t *testing.T, pool *pgxpool.Pool, l *database.Listener, host compute.HostID, container ContainerID) <-chan []ClaimedTask {
 	t.Helper()
 	return afterFirstPass(t, pool, func(e *Execution) {
 		if _, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0); err != nil {
 			t.Fatal(err)
 		}
-	}, func(e *Execution) claimResult {
-		claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, time.Minute)
-		return claimResult{claimed, err}
+	}, func(ctx context.Context, e *Execution) []ClaimedTask {
+		claimed, err := e.ClaimTasks(ctx, l, host, container, 1, untilWoken)
+		if err != nil {
+			t.Error(err)
+		}
+		return claimed
 	})
 }
 
@@ -117,8 +116,8 @@ func TestWaitingClaimsWakeOnSubmitAndReady(t *testing.T) {
 
 	claim := claimWaiting(t, pool, l, host, container)
 	submit(t, e, f, 1)
-	if got := <-claim; got.err != nil || len(got.tasks) != 1 || string(got.tasks[0].Input) != `{"args": [1], "kwargs": {}}` {
-		t.Fatalf("claimed %+v, %v; want the task submitted during the wait", got.tasks, got.err)
+	if got := <-claim; len(got) != 1 || string(got[0].Input) != `{"args": [1], "kwargs": {}}` {
+		t.Fatalf("claimed %+v; want the task submitted during the wait", got)
 	}
 
 	host, starting := placedContainer(t, pool, f, ContainerStarting, 1)
@@ -127,8 +126,8 @@ func TestWaitingClaimsWakeOnSubmitAndReady(t *testing.T) {
 	if _, err := e.ApplyReport(t.Context(), host, ContainerReport{Container: starting, Phase: ReportReady, ObservedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-claim; got.err != nil || len(got.tasks) != 1 {
-		t.Fatalf("claimed %d, %v; want the ready report to wake the claim", len(got.tasks), got.err)
+	if got := <-claim; len(got) != 1 {
+		t.Fatalf("claimed %d; want the ready report to wake the claim", len(got))
 	}
 }
 
@@ -138,12 +137,8 @@ func TestClaimCapsTotalInputBytes(t *testing.T) {
 	e := NewExecution(pool)
 	l := listen(t, pool)
 	f := deployedFunction(t, pool, `{"runtime": "python", "max_pending_tasks": 10}`)
-	input := TaskInput{Arguments: make([]byte, MaxPayloadBytes)}
-	if _, err := e.Submit(t.Context(), SubmitRequest{
-		Workspace: f.workspace, App: "reports", Function: "summarize", Inputs: []TaskInput{input, input, input, input, input},
-	}); err != nil {
-		t.Fatal(err)
-	}
+	submit(t, e, f, 5)
+	dbtest.Exec(t, pool, "update task_inputs set data = convert_to(repeat('a', $1), 'UTF8')", MaxPayloadBytes)
 	host, container := placedContainer(t, pool, f, ContainerReady, 5)
 
 	claimed, err := e.ClaimTasks(t.Context(), l, host, container, 5, 0)
@@ -160,6 +155,41 @@ func TestClaimCapsTotalInputBytes(t *testing.T) {
 	claimed, err = e.ClaimTasks(t.Context(), l, host, container, 5, 0)
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("second claim got %d: %v", len(claimed), err)
+	}
+}
+
+// The hooks around a failing handler say whether another attempt follows
+// before the platform has recorded the failure.
+func TestAClaimSaysWhetherAnotherAttemptFollowsAFailingHandler(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	l := listen(t, pool)
+	for spec, want := range map[string][]bool{
+		`{"max_pending_tasks": 1}`:                                                                  {false},
+		`{"max_pending_tasks": 1, "retry_policy": {"max_attempts": 2}}`:                             {true, false},
+		`{"max_pending_tasks": 1, "retry_policy": {"max_attempts": 2, "retry_on": ["timeout"]}}`:    {false},
+		`{"max_pending_tasks": 1, "retry_policy": {"max_attempts": 2, "retry_on": ["user_error"]}}`: {true, false},
+	} {
+		f := deployedFunction(t, pool, spec)
+		submit(t, e, f, 1)
+		host, container := placedContainer(t, pool, f, ContainerReady, 1)
+		var got []bool
+		for {
+			claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(claimed) == 0 {
+				break
+			}
+			got = append(got, claimed[0].RetryOnError)
+			finish(t, e, attemptFixture{attempt: claimed[0].Attempt, host: host, container: container}, AttemptFailed,
+				&Failure{Kind: FailureUserError, Type: "ValueError", Message: "bad"})
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: the attempts said %v, want %v", spec, got, want)
+		}
 	}
 }
 
@@ -194,5 +224,46 @@ func TestCompletionIsFencedByContainerAndHost(t *testing.T) {
 	got, err := e.TaskResult(t.Context(), f.workspace, claimed[0].Task)
 	if err != nil || string(got.Value) != "5500" {
 		t.Fatalf("result %q, err %v", got.Value, err)
+	}
+}
+
+func TestAnUndoneClaimLeavesNoTrace(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	l := listen(t, pool)
+	f := deployedFunction(t, pool, `{"max_pending_tasks": 10, "retry_policy": {"max_attempts": 1}}`)
+	submit(t, e, f, 2)
+	host, container := placedContainer(t, pool, f, ContainerReady, 1)
+	_, otherContainer := placedContainer(t, pool, f, ContainerReady, 1)
+	claim := func() ClaimedTask {
+		t.Helper()
+		claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0)
+		if err != nil || len(claimed) != 1 {
+			t.Fatalf("claim: %d, %v", len(claimed), err)
+		}
+		return claimed[0]
+	}
+	undo := func(on ContainerID, attempt AttemptID) error {
+		t.Helper()
+		return e.CompleteAttempts(t.Context(), host, []Completion{{Container: on, Outcome: AttemptOutcome{Attempt: attempt, State: AttemptUnstarted}}})[0]
+	}
+	first := claim()
+	if err := undo(otherContainer, first.Attempt); !errors.Is(err, ErrStaleAttempt) {
+		t.Fatalf("wrong container: got %v, want ErrStaleAttempt", err)
+	}
+	if err := undo(container, first.Attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := undo(container, first.Attempt); !errors.Is(err, ErrStaleAttempt) {
+		t.Fatalf("undone twice: got %v, want ErrStaleAttempt", err)
+	}
+	task, err := e.GetTask(t.Context(), l, f.workspace, first.Task, 0)
+	if err != nil || task.Status != TaskQueued || task.StartedAt != nil {
+		t.Fatalf("the task of an undone claim: %+v, %v", task, err)
+	}
+	again := claim()
+	if again.Task != first.Task || again.Number != 1 || again.MaxAttempts != first.MaxAttempts {
+		t.Fatalf("claimed %+v after undoing %+v; want the same task's first attempt", again, first)
 	}
 }

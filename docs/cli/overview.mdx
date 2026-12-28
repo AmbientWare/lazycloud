@@ -8,43 +8,82 @@ The `lazycloud` command installs with the `lazycloud-client` package
 once ([Sign-in and tokens](/platform/auth)).
 
 ```text
-uv run lazycloud [--json] [--debug] COMMAND [ARGS]...
+lazycloud [--json] [--debug] COMMAND [ARGS]...
 ```
 
 `--json` prints one JSON document to stdout. Progress goes to stderr, an error
 is one JSON document as the last line of stderr with a nonzero exit, and
 log-follow commands print one JSON record per line. The interactive commands
-`shell`, `dev`, and `serve` reject it. `--debug` shows full tracebacks. `-h` or `--help` works on every
-command. Without `--json`, output is for humans, unstyled when redirected.
+`shell`, `dev`, and `serve` reject it. `--debug` shows full tracebacks. `-h` or
+`--help` works on every command. Without `--json`, output is for humans, unstyled
+when redirected.
 `lazycloud --version` prints the installed version.
 
 [Core concepts](/concepts) explains when `run`, `serve`, and
 `deploy` each fit.
 
+## Commands that ask first
+
+Commands that delete stored data, a whole app, or a connection ask before they do it,
+such as `volume delete`, `app delete`, and `cloud disconnect`. `-y` or `--yes` skips the
+question. With `--json`, or where there is no terminal to ask in, they fail unless you
+pass it.
+
 ## Handler references
 
-Commands that take a `HANDLER` use `module:object`, resolved from your project
-root:
+Commands that take a `HANDLER` read it as the file that defines your app, without
+its extension, and optionally a colon and a name:
 
-- `quickstart:hello` selects `hello` in `quickstart.py`.
-- `myproject.api:app` selects `app` in `myproject/api.py`.
+| Handler | What it names |
+| --- | --- |
+| `app` | Everything every app in the file `app` defines |
+| `app:hello` | The app or the workload named `hello` |
+| `billing.app:hello` | The same, in the file `app` of the folder `billing` |
+| `app:billing.function.hello` | The function `hello` of the app `billing` |
+| `app:billing.*` | Every workload of the app `billing` |
 
-Dots separate directory names, and `.py` is omitted. A file path such as
-`quickstart.py:hello` resolves to the same handler.
+`lazycloud deploy` with no handler deploys `app`. The folders start at the
+directory you run the command in. A path with its extension works too, as tab
+completion writes it, and is needed only when two files share a name. A Go file
+stands for its whole package.
 
-The object is one decorated resource or an `App`. Deploying an `App` deploys
-everything it registers; `page_stats:analyze` deploys only that workload.
+The name is the one the app or workload was registered with, which can differ
+from the variable that holds it:
 
-`deploy` also accepts a bare module, `uv run lazycloud deploy quickstart`, when
-it contains exactly one app, and deploys everything registered with it. With
-several apps, `module:app_name` selects one.
+<CodeGroup>
+
+```python Python
+app = App("page_stats")
+
+
+@app.function(name="count-words")  # app:count-words
+def count_words(text: str) -> int:
+    return len(text.split())
+```
+
+```go Go
+var app = lazycloud.NewApp("page_stats")
+
+// app:count-words
+var countWords = app.Function("count-words", func(ctx context.Context, in TextInput) (int, error) {
+	return len(strings.Fields(in.Text)), nil
+}, lazycloud.FunctionOptions{})
+```
+
+</CodeGroup>
+
+When several apps or kinds in a file share a name, the full form
+`app.kind.name` picks one.
+
+The CLI loads your program to read its apps. It runs Python in the project's own
+environment and compiles Go with the `go` command on your path.
 
 ## Command groups
 
 | Commands | Reference |
 | --- | --- |
-| `deploy`, `run`, `serve`, `shell`, `ssh`, `ssh-config`, `devbox`, `dev` | [Deploy and run](/cli/deploy-and-run) |
-| `task`, `logs` | [Tasks and logs](/cli/tasks-and-logs) |
+| `deploy`, `run`, `prepare`, `serve`, `shell`, `ssh`, `ssh-config`, `devbox`, `dev` | [Deploy and run](/cli/deploy-and-run) |
+| `task`, `requests`, `logs` | [Tasks and logs](/cli/tasks-and-logs) |
 | `app`, `deployment`, `container` | [Apps and deployments](/cli/deployments-and-containers) |
 | `volume`, `disk`, `image`, `ls`, `cp`, `rm`, `mv`, `artifact` | [Storage](/cli/storage) |
 | `database` | [Databases](/cli/databases) |

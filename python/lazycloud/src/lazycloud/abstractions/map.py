@@ -16,7 +16,7 @@ _MISSING = object()
 
 @dataclass(slots=True)
 class Map(StorageControlBinding, MutableMapping[str, Any]):
-    """A dictionary of Python values with per-key expiry, created on the first write."""
+    """A dictionary of JSON values with per-key expiry, created on the first write."""
 
     name: str
     workspace: str | None = None

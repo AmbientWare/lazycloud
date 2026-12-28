@@ -182,6 +182,7 @@ func startPrimary(t *testing.T) (*harness, *linkConn, fakeEngine) {
 }
 
 func TestDatabaseEngineStartsOnlyAsTheServerDirects(t *testing.T) {
+	t.Parallel()
 	engine := fakeEngine{dir: t.TempDir()}
 	h := startSupervisor(t)
 	c := h.accept()
@@ -203,6 +204,7 @@ func TestDatabaseEngineStartsOnlyAsTheServerDirects(t *testing.T) {
 }
 
 func TestDatabaseEngineFollowsAChangedDirective(t *testing.T) {
+	t.Parallel()
 	h, c, engine := startPrimary(t)
 	engine.answers(t)
 	up := h.nodeCall(t, "an engine that answers", func(r *hostproto.DatabaseNodeReport) bool { return r.GetEngineUp() })
@@ -224,6 +226,7 @@ func TestDatabaseEngineFollowsAChangedDirective(t *testing.T) {
 }
 
 func TestDatabaseNodeReportsAChangedEngineWhileItsCallIsHeld(t *testing.T) {
+	t.Parallel()
 	h, _, engine := startPrimary(t)
 	down := h.nodeCall(t, "the directive it started with", holding(1))
 	if down.report.GetEngineUp() || down.report.GetRole() != hostproto.DatabaseRole_DATABASE_ROLE_UNSPECIFIED {
@@ -250,6 +253,7 @@ func TestDatabaseNodeReportsAChangedEngineWhileItsCallIsHeld(t *testing.T) {
 }
 
 func TestDatabaseNodeClaimsASynchronousStandbyOnlyAsSeenUnderTheDirectiveItHolds(t *testing.T) {
+	t.Parallel()
 	h, _, engine := startPrimary(t)
 	engine.answers(t, "peer_connected=1", "peer_sync=1")
 	engine.answersUnder(t, 2, "peer_connected=1", "peer_sync=0")
@@ -261,6 +265,7 @@ func TestDatabaseNodeClaimsASynchronousStandbyOnlyAsSeenUnderTheDirectiveItHolds
 }
 
 func TestDatabaseNodeReportsTheCredentialsItTookRetriesTheRefusedAndNeverEchoesTheirSecrets(t *testing.T) {
+	t.Parallel()
 	h, _, engine := startPrimary(t)
 	engine.answers(t)
 	engine.write(t, "refuse", []string{"credential_failed=etl"})
@@ -299,6 +304,7 @@ func TestDatabaseNodeReportsTheCredentialsItTookRetriesTheRefusedAndNeverEchoesT
 }
 
 func TestDatabaseEngineKeepsRunningWhileTheServerIsUnreachable(t *testing.T) {
+	t.Parallel()
 	h, c, engine := startPrimary(t)
 	engine.answers(t)
 	pid := engine.pid(t)
@@ -321,6 +327,7 @@ func TestDatabaseEngineKeepsRunningWhileTheServerIsUnreachable(t *testing.T) {
 }
 
 func TestDatabaseEngineRebuildsOnlyAfterTheServerAnswersItsRequestThatItMay(t *testing.T) {
+	t.Parallel()
 	asks := func(r *hostproto.DatabaseNodeReport) bool { return r.GetRebuild() }
 	follows := func(rebuild bool) *hostproto.DatabaseNodeDirective {
 		return &hostproto.DatabaseNodeDirective{Epoch: 3, Role: standby, PrimaryHost: "10.0.0.5", PrimaryPort: 5432, Rebuild: rebuild}
@@ -337,6 +344,7 @@ func TestDatabaseEngineRebuildsOnlyAfterTheServerAnswersItsRequestThatItMay(t *t
 			starts: "engine primary epoch=4 sync=0 primary=:0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			engine := fakeEngine{dir: t.TempDir()}
 			engine.cannotFollow(t)
 			h := startSupervisor(t)

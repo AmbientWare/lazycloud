@@ -42,10 +42,7 @@ func TestWebhookEventsReachTheWebhooksThatTakeThem(t *testing.T) {
 	create(ws, "/disabled", nil, false, apitypes.WebhookTaskFailed)
 	create(other, "/other", nil, true, apitypes.WebhookTaskFailed)
 
-	var written int
-	if err := pool.QueryRow(ctx, "select lc_webhook_event($1, 'billing', 'task.failed', '{\"task_id\": \"t1\"}')", ws).Scan(&written); err != nil {
-		t.Fatal(err)
-	}
+	written := dbtest.One[int](t, pool, "select lc_webhook_event($1, 'billing', 'task.failed', '{\"task_id\": \"t1\"}')", ws)
 	if written != 2 {
 		t.Fatalf("the event reached %d webhooks, want the workspace-wide and the billing one", written)
 	}

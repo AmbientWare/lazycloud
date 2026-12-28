@@ -5,11 +5,13 @@ from collections.abc import Sequence
 from rich import box
 from rich.console import RenderableType
 from rich.table import Table
+from rich.text import Text
 
 from lazycloud._terminal import formatting, theme
 from lazycloud._terminal.cards import empty_state
 
 _WHOLE_COLUMNS = frozenset({"id", "name"})
+_WHOLE_CELL_WIDTH = 10
 
 
 def resource_table(
@@ -31,21 +33,24 @@ def resource_table(
         collapse_padding=True,
         pad_edge=False,
     )
-    normalized_columns = [str(column) for column in columns]
-    for column in normalized_columns:
+    cells = [
+        [formatting.cell(item, key=column) for column, item in zip(columns, row, strict=True)]
+        for row in rows
+    ]
+    for index, column in enumerate(columns):
         output.add_column(
             formatting.label(column),
             overflow="fold",
-            no_wrap=column.strip().lower() in _WHOLE_COLUMNS,
+            no_wrap=column.strip().lower() in _WHOLE_COLUMNS
+            or all(_fits_whole(row[index]) for row in cells),
         )
-    for row in rows:
-        output.add_row(
-            *(
-                formatting.cell(item, key=normalized_columns[index])
-                for index, item in enumerate(row)
-            )
-        )
+    for row in cells:
+        output.add_row(*row)
     return output
+
+
+def _fits_whole(cell: RenderableType) -> bool:
+    return isinstance(cell, Text) and cell.cell_len <= _WHOLE_CELL_WIDTH
 
 
 __all__ = ["resource_table"]

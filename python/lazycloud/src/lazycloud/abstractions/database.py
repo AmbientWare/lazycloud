@@ -428,12 +428,25 @@ class ManagedDatabase:
     ) -> Iterator[api.ContainerLogEntry]:
         """What the engine wrote, oldest first.
 
-        `tail` keeps only the last lines, and `follow` keeps the stream open.
+        `tail` keeps only the last lines, and `follow` keeps the stream open
+        and resumes one that drops.
         """
         with _operation(f"read logs of database {self.name}"):
             client = _client(workspace)
-            yield from client.stream_database_logs(
-                self._found(client).id, after=after, tail=tail, follow=follow
+            database = self._found(client).id
+            if not follow:
+                yield from client.stream_database_logs(database, after=after, tail=tail)
+                return
+            from lazycloud.session.task import follow_log_stream
+
+            yield from follow_log_stream(
+                lambda cursor: client.stream_database_logs(
+                    database,
+                    after=cursor,
+                    tail=tail if cursor == after else None,
+                    follow=True,
+                ),
+                after=after,
             )
 
     def credentials(self, *, workspace: str | None = None) -> builtins.list[api.DatabaseCredential]:
@@ -477,8 +490,12 @@ class ManagedDatabase:
             client = _client(workspace)
             client.delete_credential(self._found(client).id, name)
 
+    def declaration(self) -> DatabaseDeclaration:
+        """What a workload that lists this database declares."""
+        return DatabaseDeclaration(self._request())
+
     def _secret_stem(self) -> str:
-        return "LAZYCLOUD_DB_" + self.name.replace("-", "_").upper()
+        return _secret_stem(self.name)
 
     def _disk_gib(self) -> int | None:
         raise NotImplementedError
@@ -505,11 +522,7 @@ class ManagedDatabase:
         return self._checked(found)
 
     def _checked(self, found: api.Database) -> api.Database:
-        if found.engine.value != self.engine:
-            raise DatabaseOperationError(
-                f"database {self.name} runs {found.engine.value}, not {self.engine}"
-            )
-        return found
+        return _runs(found, self.engine)
 
 
 @dataclass(frozen=True, slots=True)
@@ -557,11 +570,21 @@ class DatabaseCredential:
             return self.url_secret, self.read_url_secret
         return (self.url_secret,)
 
+    def declaration(self) -> DatabaseDeclaration:
+        """What a workload that lists this credential declares."""
+        return DatabaseDeclaration(
+            self.database._request(), (credential_request(self.name, self.access),)
+        )
+
     def _secret_stem(self) -> str:
         return f"{self.database._secret_stem()}__{self.name.upper()}"
 
     def _listing(self) -> str:
         return f"{self.database.name}'s credential {self.name}"
+
+
+def _secret_stem(database: str) -> str:
+    return "LAZYCLOUD_DB_" + database.replace("-", "_").upper()
 
 
 def _listed(secret: str, listing: str) -> str:
@@ -572,6 +595,14 @@ def _listed(secret: str, listing: str) -> str:
 
 
 DatabaseUse: TypeAlias = ManagedDatabase | DatabaseCredential
+
+
+@dataclass(frozen=True, slots=True)
+class DatabaseDeclaration:
+    """A database a workload needs before it deploys, with the credentials it lists."""
+
+    request: api.CreateDatabaseRequest
+    credentials: tuple[api.CreateDatabaseCredentialRequest, ...] = ()
 
 
 def credential_request(name: str, access: str) -> api.CreateDatabaseCredentialRequest:
@@ -613,45 +644,55 @@ class Valkey(ManagedDatabase):
 
 
 def ensure_databases(
-    uses: Iterable[DatabaseUse], *, client: DatabasesClient, terminal: Terminal
+    declared: Iterable[DatabaseDeclaration], *, client: DatabasesClient, terminal: Terminal
 ) -> None:
-    declared: dict[ManagedDatabase, list[DatabaseCredential]] = {}
-    for use in uses:
-        if isinstance(use, DatabaseCredential):
-            declared.setdefault(use.database, []).append(use)
-        else:
-            declared.setdefault(use, [])
-    for database, credentials in declared.items():
-        found = _ensure_database(database, client=client, terminal=terminal)
+    databases: dict[
+        str, tuple[api.CreateDatabaseRequest, list[api.CreateDatabaseCredentialRequest]]
+    ] = {}
+    for item in declared:
+        _, credentials = databases.setdefault(item.request.model_dump_json(), (item.request, []))
+        credentials += [each for each in item.credentials if each not in credentials]
+    for request, credentials in databases.values():
+        found = _ensure_database(request, client=client, terminal=terminal)
         if credentials:
-            _ensure_credentials(found, dict.fromkeys(credentials), client=client)
+            _ensure_credentials(found, credentials, client=client)
+
+
+def _runs(found: api.Database, engine: str) -> api.Database:
+    if found.engine.value != engine:
+        raise DatabaseOperationError(
+            f"database {found.name} runs {found.engine.value}, not {engine}"
+        )
+    return found
 
 
 def _ensure_database(
-    database: ManagedDatabase, *, client: DatabasesClient, terminal: Terminal
+    request: api.CreateDatabaseRequest, *, client: DatabasesClient, terminal: Terminal
 ) -> api.Database:
-    with _operation(f"look up database {database.name}"):
-        found = client.find_database(database.name)
+    name = request.name
+    with _operation(f"look up database {name}"):
+        found = client.find_database(name)
     if found is not None:
-        database._checked(found)
-        if database.high_availability and not found.high_availability:
+        if request.engine is not None:
+            _runs(found, request.engine.value)
+        if request.high_availability and not found.high_availability:
             raise DatabaseOperationError(
-                f"database {database.name} has no high availability, so the secret "
-                f"{database.read_url_secret} does not exist; `lazycloud database update "
-                f"{database.name} --high-availability` turns it on"
+                f"database {name} has no high availability, so the secret "
+                f"{_secret_stem(name)}_RO_URL does not exist; `lazycloud database update "
+                f"{name} --high-availability` turns it on"
             )
         return found
-    with (
-        terminal.step("Database", database.name) as step,
-        _operation(f"create database {database.name}"),
-    ):
-        created = create_database(client, database._request())
+    with terminal.step("Database", name) as step, _operation(f"create database {name}"):
+        created = create_database(client, request)
         step.done(f"{created.name} · {created.engine.value} {created.size}")
     return created
 
 
 def _ensure_credentials(
-    database: api.Database, credentials: Iterable[DatabaseCredential], *, client: DatabasesClient
+    database: api.Database,
+    credentials: Iterable[api.CreateDatabaseCredentialRequest],
+    *,
+    client: DatabasesClient,
 ) -> None:
     with _operation(f"list credentials of database {database.name}"):
         existing = {
@@ -661,13 +702,11 @@ def _ensure_credentials(
         found = existing.get(credential.name)
         if found is None:
             with _operation(f"create credential {credential.name} of database {database.name}"):
-                existing[credential.name] = client.create_credential(
-                    database.id, credential_request(credential.name, credential.access)
-                )
-        elif found.access.value != credential.access:
+                client.create_credential(database.id, credential)
+        elif found.access is not credential.access:
             raise DatabaseOperationError(
                 f"credential {credential.name} of database {database.name} has "
-                f"{found.access.value} access, not {credential.access}; delete it to create "
+                f"{found.access.value} access, not {credential.access.value}; delete it to create "
                 "it again with other access"
             )
 
@@ -689,7 +728,9 @@ def wait_ready(
 ) -> api.Database:
     """Poll until the database serves; a failed or stopped one raises with its status."""
     from lazycloud.contracts.api import DatabasePhase
+    from lazycloud.session.task import TRANSIENT_BUDGET_SECONDS, retry_transient
 
+    database_id = database.id
     deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
     with terminal.step("Database", database.name) as step:
         while database.status.phase is not DatabasePhase.ready:
@@ -702,7 +743,12 @@ def wait_ready(
                 raise DatabaseNotReadyError(database, f"is still {phase.value}")
             step.update(f"{database.name} · {status_text(database)}")
             time.sleep(READY_POLL_SECONDS)
-            database = client.get_database(database.id)
+            database = retry_transient(
+                lambda: client.get_database(database_id),
+                seconds=TRANSIENT_BUDGET_SECONDS
+                if deadline is None
+                else min(TRANSIENT_BUDGET_SECONDS, deadline - time.monotonic()),
+            )
         step.done(f"{database.name} · ready")
     return database
 
@@ -733,6 +779,7 @@ __all__ = [
     "DEFAULT_DATABASE_SIZE",
     "CredentialAccess",
     "DatabaseCredential",
+    "DatabaseDeclaration",
     "DatabaseNotFoundError",
     "DatabaseNotReadyError",
     "DatabaseOperationError",

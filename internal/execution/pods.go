@@ -130,7 +130,7 @@ func (e *Execution) planPod(ctx context.Context, tx pgx.Tx, row PodReleasesRow, 
 }
 
 func podDesired(row PodReleasesRow, active int) int {
-	if row.Stopping || row.Failed {
+	if row.Stopping || row.GaveUp {
 		return 0
 	}
 	oneHolder := row.HasDisks || row.Database
@@ -199,13 +199,16 @@ func billingModels(models []string) []billing.GPUType {
 	return out
 }
 
-func (e *Execution) lockPod(ctx context.Context, q *Queries, workspace identity.WorkspaceID, workload uuid.UUID) (LockPodWorkloadRow, error) {
-	row, err := q.LockPodWorkload(ctx, LockPodWorkloadParams{ID: workload, WorkspaceID: uuid.UUID(workspace)})
+func (e *Execution) lockPod(ctx context.Context, q *Queries, workspace identity.WorkspaceID, workload uuid.UUID) (PodWorkloadRow, error) {
+	if err := q.LockWorkload(ctx, workload); err != nil {
+		return PodWorkloadRow{}, fmt.Errorf("lock pod: %w", err)
+	}
+	row, err := q.PodWorkload(ctx, PodWorkloadParams{ID: workload, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, ErrNotFound
 	}
 	if err != nil {
-		return row, fmt.Errorf("lock pod: %w", err)
+		return row, fmt.Errorf("read pod: %w", err)
 	}
 	return row, nil
 }

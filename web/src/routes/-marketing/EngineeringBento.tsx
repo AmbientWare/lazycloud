@@ -10,7 +10,11 @@ import { RequestVisual } from "./RequestVisual";
 
 const stages = [
   { place: "Build on your laptop", command: "your editor and debugger", result: "Done" },
-  { place: "Run it locally or in the cloud", command: ".local() or lazycloud run", result: "Done" },
+  {
+    place: "Run it locally or in the cloud",
+    command: "a local call or lazycloud run",
+    result: "Done",
+  },
   { place: "Deploy to production", command: "lazycloud deploy", result: "Live" },
 ] as const;
 

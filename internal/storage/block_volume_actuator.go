@@ -214,7 +214,7 @@ func (s *Storage) ActuateBlockVolumes(ctx context.Context, session *pgxpool.Pool
 	}()
 	var out BlockVolumePass
 	volumesErr := s.actuateVolumes(ctx, conn, logger, &out)
-	snapshotsErr := s.actuateSnapshots(ctx, New(conn), logger, &out)
+	snapshotsErr := s.actuateSnapshots(ctx, conn, logger, &out)
 	return out, errors.Join(volumesErr, snapshotsErr)
 }
 

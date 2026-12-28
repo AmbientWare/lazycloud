@@ -72,7 +72,9 @@ func TestFailedAttemptsRetryByPolicy(t *testing.T) {
 		var status string
 		var kind *string
 		var waits bool
-		if err := pool.QueryRow(t.Context(), "select status, failure->>'kind', available_at > now() + interval '25 seconds' from tasks where id = $1", uuid.UUID(f.task)).
+		if err := pool.QueryRow(t.Context(), `
+select t.status, t.failure->>'kind', t.available_at >= a.finished_at + interval '30 seconds'
+from tasks t join attempts a on a.task_id = t.id where t.id = $1`, uuid.UUID(f.task)).
 			Scan(&status, &kind, &waits); err != nil {
 			t.Fatal(err)
 		}

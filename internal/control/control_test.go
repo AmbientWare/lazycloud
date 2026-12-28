@@ -19,14 +19,10 @@ var testSource = strings.Repeat("ab", 32)
 func fixture(t *testing.T) (*pgxpool.Pool, identity.WorkspaceID) {
 	t.Helper()
 	pool := dbtest.New(t)
-	var ws uuid.UUID
-	err := pool.QueryRow(t.Context(), `
+	ws := dbtest.One[uuid.UUID](t, pool, `
 with ws as (insert into workspaces (name) values ('ws') returning id),
      src as (insert into source_objects (workspace_id, sha256, size_bytes) select id, decode($1, 'hex'), 10 from ws)
-select id from ws`, testSource).Scan(&ws)
-	if err != nil {
-		t.Fatal(err)
-	}
+select id from ws`, testSource)
 	dbtest.OwnWorkspaces(t, pool)
 	return pool, identity.WorkspaceID(ws)
 }
@@ -159,10 +155,7 @@ func TestDeployRequiresRegisteredSourceAndChangesNothing(t *testing.T) {
 	if apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("got %v, want a missing source refusal", err)
 	}
-	var apps int
-	if err := pool.QueryRow(t.Context(), "select count(*) from apps").Scan(&apps); err != nil {
-		t.Fatal(err)
-	}
+	apps := dbtest.One[int](t, pool, "select count(*) from apps")
 	if apps != 0 {
 		t.Fatalf("a failed deploy left %d apps", apps)
 	}

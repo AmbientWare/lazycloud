@@ -65,7 +65,7 @@ func NewHost(t testing.TB, pool *pgxpool.Pool, cpuMillis, memoryBytes int64) uui
 	var id uuid.UUID
 	if err := pool.QueryRow(t.Context(), `
 insert into hosts (name, token_hash, state, cpu_millis, memory_bytes, last_seen_at)
-values ('h', sha256(gen_random_uuid()::text::bytea), 'online', $1, $2, now()) returning id`, cpuMillis, memoryBytes).Scan(&id); err != nil {
+values ('h', sha256(gen_random_uuid()::text::bytea), 'online', $1, $2, now() + interval '1 hour') returning id`, cpuMillis, memoryBytes).Scan(&id); err != nil {
 		t.Fatalf("insert host: %v", err)
 	}
 	return id

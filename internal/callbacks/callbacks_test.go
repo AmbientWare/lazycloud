@@ -188,10 +188,7 @@ func TestCallbacksNeverReachPrivateAddresses(t *testing.T) {
 	callback(t, pool, "acme", server.URL)
 	c := newCallbacks(t, pool, secretstest.New(t, pool), false)
 	deliverUntil(t, c, settled(t, pool))
-	var lastError string
-	if err := pool.QueryRow(t.Context(), "select last_error from task_callbacks").Scan(&lastError); err != nil {
-		t.Fatal(err)
-	}
+	lastError := dbtest.One[string](t, pool, "select last_error from task_callbacks")
 	if s, n := state(t, pool); s != "failed" || n != 1 || len(srv.requests()) != 0 {
 		t.Fatalf("a loopback target: %s after %d, %d requests (%s)", s, n, len(srv.requests()), lastError)
 	}
@@ -205,9 +202,7 @@ func TestALargeResultIsLeftOutOfTheCallback(t *testing.T) {
 	defer server.Close()
 	_, task := callback(t, pool, "acme", server.URL)
 	big := `"` + strings.Repeat("x", maxCallbackResultBytes) + `"`
-	if _, err := pool.Exec(t.Context(), "update task_results set data = $1 where task_id = $2", []byte(big), task); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update task_results set data = $1 where task_id = $2", []byte(big), task)
 	deliverUntil(t, newCallbacks(t, pool, secretstest.New(t, pool), true), settled(t, pool))
 	got := srv.requests()
 	var body map[string]any
@@ -242,13 +237,11 @@ func TestAFloodFromOneWorkspaceDoesNotDelayAnother(t *testing.T) {
 	defer server.Close()
 	_, flooded := callback(t, pool, "flooded", server.URL)
 	const flood = 2 * deliveryConcurrency
-	if _, err := pool.Exec(t.Context(), `
+	dbtest.Exec(t, pool, `
 insert into task_callbacks (task_id, workspace_id, url, event, attempt, max_attempts, next_attempt_at)
 select c.task_id, c.workspace_id, c.url, 'retry', n, 400, now() - interval '1 hour'
 from task_callbacks c, generate_series(2, $1::int + 1) n;
-`, flood); err != nil {
-		t.Fatal(err)
-	}
+`, flood)
 	_, other := callback(t, pool, "other", server.URL)
 	c := newCallbacks(t, pool, vault, true)
 

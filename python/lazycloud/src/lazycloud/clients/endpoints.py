@@ -15,8 +15,8 @@ from lazycloud.contracts.api import (
     HttpRequest,
     HttpRequestList,
     Preview,
+    PreviewChanges,
     PreviewRequest,
-    PreviewSync,
 )
 
 PREVIEW_WAIT_SECONDS = 60
@@ -47,21 +47,16 @@ def stop_preview(client: ApiClient, workspace: str, preview: UUID) -> Preview:
 
 
 def sync_preview_files(
-    client: ApiClient, workspace: str, preview: UUID, archive: bytes
-) -> PreviewSync:
-    path = workspace_path(workspace, "previews", str(preview), "files")
-    try:
-        response = client._client().post(
-            path,
-            content=archive,
-            headers={"Content-Type": "application/octet-stream"},
-            timeout=httpx.Timeout(client.timeout_seconds, write=_SYNC_TIMEOUT_SECONDS),
-        )
-    except httpx.HTTPError as exc:
-        raise ApiConnectionError("POST", path, str(exc) or type(exc).__name__) from exc
-    if response.status_code >= 300:
-        raise _api_error(response)
-    return PreviewSync.model_validate_json(response.content)
+    client: ApiClient, workspace: str, preview: UUID, source: str, *, wait_seconds: int = 0
+) -> Preview:
+    return client._send(
+        Preview,
+        "POST",
+        workspace_path(workspace, "previews", str(preview), "files"),
+        params={"wait_seconds": wait_seconds} if wait_seconds else None,
+        body=PreviewChanges(source=source),
+        read_timeout=wait_seconds + _SYNC_TIMEOUT_SECONDS,
+    )
 
 
 def stream_preview_output(

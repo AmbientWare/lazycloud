@@ -34,8 +34,8 @@ func forwardingAgent(t *testing.T, serving *hostproto.HttpServing, logs io.Write
 	c := a.newContainer(uuid.NewString(), "", 1, serving, phase)
 	c.started = true
 	a.containers[c.id] = c
-	data := &dataLink{a: a, client: hostproto.NewHostDataClient(conn)}
-	a.goOwned(data.run)
+	a.data = &dataLink{a: a, client: hostproto.NewHostDataClient(conn), quiet: make(chan struct{}, 1)}
+	a.goOwned(a.data.run)
 	l, err := c.listenLink(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,12 @@ func tunnelTo(t *testing.T, w http.ResponseWriter, r *http.Request, address stri
 func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, nil, os.Stderr)
+	var dropped atomic.Int32
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") == "drop" {
+			dropped.Add(1)
+			panic(http.ErrAbortHandler)
+		}
 		if r.Header.Get("Upgrade") == "echo" {
 			conn, buffered, _ := http.NewResponseController(w).Hijack()
 			_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
@@ -133,6 +138,11 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	if got.status != http.StatusOK || got.body != "port saw GET /index.html?q=1 for pod.example" {
 		t.Fatalf("port request: %+v", got)
 	}
+	got = data.forward(t, portHead(c.id, port, "/ws",
+		&hostproto.Header{Name: "Connection", Value: "Upgrade"}, &hostproto.Header{Name: "Upgrade", Value: "drop"}), "")
+	if n := dropped.Load(); n != 1 || got.err.GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED {
+		t.Fatalf("an upgrade the port dropped unanswered reached it %d times and ended %+v; want once, failed", n, got)
+	}
 
 	call := data.tunnel(t, portHead(c.id, port, "/ws",
 		&hostproto.Header{Name: "Connection", Value: "Upgrade"}, &hostproto.Header{Name: "Upgrade", Value: "echo"}))
@@ -165,6 +175,36 @@ func TestControlAndPortRequestsReachTheSupervisorSocket(t *testing.T) {
 	unstarted := data.forward(t, portHead(c.id, port, "/"), "")
 	if unstarted.err.GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
 		t.Fatalf("unstarted container: %+v", unstarted)
+	}
+}
+
+func TestARestartWaitsUntilTheServerHasEachAnswer(t *testing.T) {
+	t.Parallel()
+	data, c := forwardingAgent(t, nil, os.Stderr)
+	serveSocket(t, c, controlSocketName, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "answered")
+	}))
+	unread := data.assign(t, controlHead(c.id, http.MethodGet, "/"))
+	unread.sendBody(t, 0)
+	if got := unread.answer(t); got.body != "answered" {
+		t.Fatalf("the request was answered %+v", got)
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		c.a.data.closeWhenIdle(t.Context())
+	}()
+	if got := data.forward(t, controlHead(c.id, http.MethodGet, "/"), ""); got.body != "answered" {
+		t.Fatalf("a request beside one the server has not ended was answered %+v; want it served", got)
+	}
+	close(unread.done)
+	select {
+	case <-closed:
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the agent still waits after the server ended every request")
+	}
+	if got := data.forward(t, controlHead(c.id, http.MethodGet, "/"), ""); got.err.GetKind() != hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING {
+		t.Fatalf("a request to a restarting agent was answered %+v; want it refused", got)
 	}
 }
 
@@ -353,50 +393,35 @@ func TestAHeldRequestToAFullContainerIsRefusedBeforeItsBodyIsSent(t *testing.T) 
 	}
 }
 
-func TestARequestThatIsNotHeldIsAnsweredWithItsResponseFirst(t *testing.T) {
-	t.Parallel()
-	data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
-	supervisorFront(t, c, false)
-	supervisorReady(t, c, true)
-	const size = postedBytes
-	call := data.assign(t, postHead(c.id, false))
-	defer close(call.done)
-	call.sendBody(t, size)
-	first := call.next(t)
-	if first.GetHead().GetStatus() != http.StatusOK {
-		t.Fatalf("a request that was not held was first answered %v; want its response head", first)
-	}
-	if got := call.answer(t); got.body != fmt.Sprintf("read %d", size) {
-		t.Fatalf("the request was answered %q; want all %d bytes of its body read", got.body, size)
-	}
-}
-
-func TestAHeldRequestIsAskedOnlyOfASupervisorThatSaysItAdmits(t *testing.T) {
+func TestOnlyAHeldRequestIsAdmittedAndOnlyASupervisorThatSaysItAdmitsIsAsked(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		admits bool
+		name         string
+		held, admits bool
 	}{
-		{"a supervisor that says it admits", true},
-		{"a supervisor from before admission, in a container adopted or restored", false},
+		{"held, by a supervisor that says it admits", true, true},
+		{"held, by a supervisor from before admission, in a container adopted or restored", true, false},
+		{"not held", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			data, c := forwardingAgent(t, &hostproto.HttpServing{}, os.Stderr)
 			_, asked := supervisorFront(t, c, !row.admits)
 			supervisorReady(t, c, row.admits)
-			const size = postedBytes
-			call := data.assign(t, postHead(c.id, true))
+			call := data.assign(t, postHead(c.id, row.held))
 			defer close(call.done)
-			if first := call.next(t); first.GetAdmitted() == nil {
-				t.Fatalf("a held request was answered %v with none of its body sent; want admitted", first)
+			if row.held {
+				if first := call.next(t); first.GetAdmitted() == nil {
+					t.Fatalf("a held request was answered %v with none of its body sent; want admitted", first)
+				}
 			}
-			call.sendBody(t, size)
-			if got := call.answer(t); got.status != http.StatusOK || got.body != fmt.Sprintf("read %d", size) {
-				t.Fatalf("the request was answered %+v; want 200 with all %d bytes of its body read", got, size)
+			call.sendBody(t, postedBytes)
+			head := call.next(t).GetHead()
+			if got := call.answer(t); head.GetStatus() != http.StatusOK || got.body != fmt.Sprintf("read %d", postedBytes) {
+				t.Fatalf("the request was answered %v then %+v; want 200 first, then all %d bytes of its body read", head, got, postedBytes)
 			}
-			if got := asked.Load() == 1; got != row.admits {
-				t.Fatalf("the supervisor was asked to say when a worker has the request: %v; want %v", got, row.admits)
+			if got, want := asked.Load() == 1, row.held && row.admits; got != want {
+				t.Fatalf("the supervisor was asked to say when a worker has the request: %v; want %v", got, want)
 			}
 		})
 	}

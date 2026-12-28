@@ -104,7 +104,7 @@ select a.workspace_id,
            select 1 from containers ac
            where ac.release_id = w.active_release_id and ac.state = 'ready' and ac.purpose = 'serve'
        )::bool as active_ready,
-       (r.load_error is not null or r.start_failures >= $1::int)::bool as failed,
+       gave_up(r, $1)::bool as gave_up,
        c.pending::int as pending,
        c.starting::int as starting,
        c.ready::int as ready,
@@ -151,7 +151,7 @@ type ServingReleasesRow struct {
 	Peak              int32
 	PreviewLive       bool
 	ActiveReady       bool
-	Failed            bool
+	GaveUp            bool
 	Pending           int32
 	Starting          int32
 	Ready             int32
@@ -192,7 +192,7 @@ func (q *Queries) ServingReleases(ctx context.Context, arg ServingReleasesParams
 			&i.Peak,
 			&i.PreviewLive,
 			&i.ActiveReady,
-			&i.Failed,
+			&i.GaveUp,
 			&i.Pending,
 			&i.Starting,
 			&i.Ready,

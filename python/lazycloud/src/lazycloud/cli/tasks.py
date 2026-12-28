@@ -12,7 +12,6 @@ from lazycloud._terminal.cards import empty_state, notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
 from lazycloud.cli.apps import app_name
-from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.options import WorkspaceOption
 from lazycloud.cli.components.output import (
@@ -22,10 +21,11 @@ from lazycloud.cli.components.output import (
     table,
     write_stream,
 )
-from lazycloud.cli.components.results import emit_python_result
+from lazycloud.cli.components.results import emit_result
 from lazycloud.cli.control import api_session
 from lazycloud.clients.api import pages
-from lazycloud.session.task import TERMINAL_STATUSES, Task
+from lazycloud.contracts.api import TaskStatus
+from lazycloud.session.task import TERMINAL_STATUSES, Task, finished_value
 
 task_app = typer.Typer(help="Inspect and manage tasks.")
 
@@ -134,15 +134,9 @@ def task_result(
             result = task.result(wait=True, timeout_seconds=timeout_seconds)
     else:
         result = task.result(wait=wait, timeout_seconds=timeout_seconds)
-    if result.ok and result.value is not None:
-        emit_python_result(ctx, result.value.value, output=output)
-        return
     if result.status in TERMINAL_STATUSES:
-        raise ClientError(
-            result.error or f"task {task_id} finished with status {result.status.value}",
-            type="task_failed",
-            title="Task failed",
-        )
+        emit_result(ctx, finished_value(result), output=output)
+        return
     emit(
         ctx,
         payload=result.task.model_dump(mode="json"),
@@ -165,7 +159,7 @@ def task_logs(
         print_payload(ctx, [entry.model_dump(mode="json") for entry in entries])
         return
     if not entries:
-        console.print(empty_state("No log entries found."))
+        console.print(empty_state("The task printed nothing."))
         return
     for entry in entries:
         write_stream(entry.data if entry.data.endswith("\n") else f"{entry.data}\n")
@@ -197,11 +191,12 @@ def task_cancel(
     workspace: WorkspaceOption = None,
 ) -> None:
     view = Task.from_id(task_id, workspace=workspace).cancel()
-    emit(
-        ctx,
-        payload=view.model_dump(mode="json"),
-        view=notice_card(f"Cancelled task {task_id}.", tone="success"),
+    notice = (
+        notice_card(f"Cancelled task {task_id}.", tone="success")
+        if view.status is TaskStatus.cancelled
+        else notice_card(f"Task {task_id} had already {view.status.value}.", tone="warning")
     )
+    emit(ctx, payload=view.model_dump(mode="json"), view=notice)
 
 
 __all__ = ["task_app"]

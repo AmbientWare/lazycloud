@@ -4,6 +4,7 @@ from typing import Annotated, Any
 
 import typer
 
+from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
 from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.options import WorkspaceOption
@@ -27,19 +28,17 @@ def requests_list(
     rows: list[list[Any]] = [
         [
             str(item.id),
-            item.name,
-            item.method,
-            item.path,
+            f"{item.name} {item.method} {item.path}",
             item.status,
             f"{item.duration_ms} ms",
-            item.started_at.isoformat(timespec="seconds"),
+            timestamp(item.started_at),
         ]
         for item in requests
     ]
     emit(
         ctx,
         payload=[item.model_dump(mode="json") for item in requests],
-        view=table("Requests", ["id", "name", "method", "path", "status", "took", "at"], rows),
+        view=table("Requests", ["id", "request", "status", "took", "at"], rows),
     )
 
 

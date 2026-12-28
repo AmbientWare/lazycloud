@@ -11,9 +11,9 @@ covers setup and host requirements.
 ## lazycloud compute
 
 ```bash
-uv run lazycloud compute status       # capacity, connection, and workload count
-uv run lazycloud compute instances    # instances in your connected AWS account
-uv run lazycloud compute workloads    # each workload and the machine it is pinned to
+lazycloud compute status       # capacity, connection, and workload count
+lazycloud compute instances    # instances in your connected AWS account
+lazycloud compute workloads    # each workload and the machine it is pinned to
 ```
 
 ## lazycloud cloud
@@ -23,15 +23,15 @@ account. Workspaces created with `workspace create --cloud aws` run in it, and
 existing workspaces stay where they are.
 
 ```bash
-uv run lazycloud cloud connect aws --account-id <id> [--role-arn <arn>]
-uv run lazycloud cloud authorize           # reopen the pending stack in the AWS Console
-uv run lazycloud cloud status [--watch] [--until <phase>] [--interval <s>] [--timeout <s>]
-uv run lazycloud cloud validate            # recheck the current authorization
-uv run lazycloud cloud reconnect           # start a replacement authorization
-uv run lazycloud cloud cancel-reconnect
-uv run lazycloud cloud retry               # retry the connection's pending action
-uv run lazycloud cloud disconnect [--wait]
-uv run lazycloud cloud forget [--yes]      # drop a connection whose disconnect cannot finish
+lazycloud cloud connect aws --account-id <id> [--role-arn <arn>]
+lazycloud cloud authorize           # reopen the pending stack in the AWS Console
+lazycloud cloud status [--watch] [--until <phase>] [--interval <s>] [--timeout <s>]
+lazycloud cloud validate            # recheck the current authorization
+lazycloud cloud reconnect           # start a replacement authorization
+lazycloud cloud cancel-reconnect
+lazycloud cloud retry               # retry the connection's pending action
+lazycloud cloud disconnect [--wait] [-y]
+lazycloud cloud forget [-y]         # drop a connection whose disconnect cannot finish
 ```
 
 `cloud connect aws` prints an AWS Console link and opens it in your browser.
@@ -40,6 +40,9 @@ that account, tick the IAM acknowledgement and choose Create stack. No AWS CLI
 or access keys are involved. LazyCloud checks the connection once the stack finishes, and
 `cloud status --watch --until ready` waits for that. `cloud reconnect` and
 `cloud authorize` print and open the same kind of link.
+
+`cloud disconnect` and `cloud forget`
+[ask first](/cli/overview#commands-that-ask-first), and `-y` skips the question.
 
 `cloud disconnect --wait` ends in one of two ways. Either the account is
 removed, or the connection is in `action_required` and exits with status 1.
@@ -51,15 +54,15 @@ could not delete, with a Console link to delete it yourself.
 ## lazycloud machine
 
 ```bash
-uv run lazycloud machine list
-uv run lazycloud machine join --name <name> --workspaces <a,b> [options]   # run on the machine you are joining
-uv run lazycloud machine update <name-or-id> --workspaces <a,b>
-uv run lazycloud machine remove MACHINE_ID
+lazycloud machine list
+lazycloud machine join --name <name> --workspaces <a,b> [options]   # run on the machine you are joining
+lazycloud machine update <name-or-id> --workspaces <a,b>
+lazycloud machine remove MACHINE_ID [-y]
 ```
 
 A joined machine has an account-unique name and a list of workspaces whose
-workloads may run on it. A workload with `machine="<name>"` in its decorator
-runs there or fails.
+workloads may run on it. A workload whose `machine` option names it runs there
+or fails. `machine remove` ends the work running on the machine, so it asks first.
 
 `machine join` options:
 
@@ -81,10 +84,10 @@ machine needs.
 Custom domains need a Team or Business plan.
 
 ```bash
-uv run lazycloud domain add HOSTNAME       # prints the DNS records to create
-uv run lazycloud domain status HOSTNAME
-uv run lazycloud domain list
-uv run lazycloud domain remove HOSTNAME
+lazycloud domain add HOSTNAME       # prints the DNS records to create
+lazycloud domain status HOSTNAME
+lazycloud domain list
+lazycloud domain remove HOSTNAME
 ```
 
 See [Custom domains](/platform/domains).

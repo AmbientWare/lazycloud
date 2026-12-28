@@ -14,6 +14,26 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 )
 
+// runOf makes the release of a run pinned to gpu-1, which has no version.
+func runOf(t *testing.T, o owners, deployed uuid.UUID) uuid.UUID {
+	t.Helper()
+	return dbtest.One[uuid.UUID](t, o.pool, `
+insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+select workload_id, null, spec || '{"placement": {"machine": "gpu-1"}}', sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
+}
+
+func submit(t *testing.T, o owners, workspace uuid.UUID, app string, release *uuid.UUID) (execution.TaskID, error) {
+	t.Helper()
+	tasks, err := o.execution.Submit(t.Context(), execution.SubmitRequest{
+		Workspace: identity.WorkspaceID(workspace), App: app, Function: "f", Release: release,
+		Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
+	})
+	if err != nil {
+		return execution.TaskID{}, err
+	}
+	return tasks[0].ID, nil
+}
+
 func TestRunsPinnedToAnUnavailableMachineFailAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -23,19 +43,14 @@ func TestRunsPinnedToAnUnavailableMachineFailAtOnce(t *testing.T) {
 	publish(t, o.compute)
 	spec := `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`
 	deployed := deploy(t, o.pool, dev, "train", spec)
-	runRelease := dbtest.One[uuid.UUID](t, o.pool, `
-insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
+	runRelease := runOf(t, o, deployed)
 
-	submit := func(release *uuid.UUID) error {
-		_, err := o.execution.Submit(ctx, execution.SubmitRequest{
-			Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: release,
-			Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
-		})
+	submits := func(release *uuid.UUID) error {
+		_, err := submit(t, o, dev, "train", release)
 		return err
 	}
 	pinned := apitypes.WorkloadSpec{Placement: &apitypes.Placement{Machine: new("gpu-1")}}
-	if err := submit(&runRelease); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+	if err := submits(&runRelease); apitypes.CodeOf(err) != apitypes.InvalidRequest {
 		t.Fatalf("run pinned to a machine that never joined: %v, want Invalid", err)
 	}
 	if err := o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), pinned); apitypes.CodeOf(err) != apitypes.InvalidRequest {
@@ -47,7 +62,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		return err
 	}
 	host, _ := joinMachine(t, o, alice, dev)
-	if err := submit(&runRelease); err != nil {
+	if err := submits(&runRelease); err != nil {
 		t.Fatalf("run pinned to a ready machine: %v", err)
 	}
 	if err := instance(); err != nil {
@@ -55,16 +70,16 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	}
 
 	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - interval '1 minute' where id = $1", uuid.UUID(host))
-	if err := submit(&runRelease); apitypes.CodeOf(err) != apitypes.Conflict {
+	if err := submits(&runRelease); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("run pinned to an offline machine: %v, want Conflict", err)
 	}
 	if err := instance(); apitypes.CodeOf(err) != apitypes.Conflict {
 		t.Fatalf("instance pinned to an offline machine: %v, want Conflict", err)
 	}
-	if err := submit(nil); err != nil {
+	if err := submits(nil); err != nil {
 		t.Fatalf("deployed call pinned to an offline machine: %v, want it admitted to wait", err)
 	}
-	if err := submit(&deployed); err != nil {
+	if err := submits(&deployed); err != nil {
 		t.Fatalf("call that names the deployed release, as one over its URL or a rerun does, while its machine is offline: %v, want it admitted to wait", err)
 	}
 	if err := o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), pinned); err != nil {
@@ -81,9 +96,7 @@ func TestADockerWorkloadIsRefusedOnlyOnAMachineThatSaidItCannotRunOne(t *testing
 	publish(t, o.compute)
 	spec := `{"max_pending_tasks": 10, "docker_enabled": true, "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`
 	deployed := deploy(t, o.pool, dev, "dockerd", spec)
-	runRelease := dbtest.One[uuid.UUID](t, o.pool, `
-insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
+	runRelease := runOf(t, o, deployed)
 	cmd, err := o.compute.CreateMachineJoin(ctx, compute.MachineJoin{Account: alice, Name: "gpu-1", Workspaces: []uuid.UUID{dev}})
 	if err != nil {
 		t.Fatal(err)
@@ -94,10 +107,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		return o.compute.CheckPlacement(ctx, identity.WorkspaceID(dev), spec)
 	}
 	runs := func() error {
-		_, err := o.execution.Submit(ctx, execution.SubmitRequest{
-			Workspace: identity.WorkspaceID(dev), App: "dockerd", Function: "f", Release: &runRelease,
-			Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
-		})
+		_, err := submit(t, o, dev, "dockerd", &runRelease)
 		return err
 	}
 
@@ -114,9 +124,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	}
 	says := func(abilities *compute.Abilities) {
 		t.Helper()
-		if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity, Abilities: abilities}); err != nil {
-			t.Fatal(err)
-		}
+		openSession(t, o, host, compute.SessionOpen{BootID: "boot", Capacity: machineCapacity, Abilities: abilities})
 	}
 	says(&compute.Abilities{Docker: false})
 	if err := deploys(docker); apitypes.CodeOf(err) != apitypes.InvalidRequest {
@@ -171,9 +179,7 @@ func TestADiskWorkloadIsRefusedOnAMachineThatSaidItHasNoRoomForItsDisks(t *testi
 	for slots, refused := range map[int]bool{0: true, 1: true, 2: false} {
 		capacity := machineCapacity
 		capacity.DiskSlots = slots
-		if _, err := o.compute.OpenSession(ctx, host, compute.SessionOpen{BootID: "boot", Capacity: capacity}); err != nil {
-			t.Fatal(err)
-		}
+		openSession(t, o, host, compute.SessionOpen{BootID: "boot", Capacity: capacity})
 		err := deploys()
 		if got := apitypes.CodeOf(err) == apitypes.InvalidRequest; got != refused {
 			t.Fatalf("two disks pinned to a machine with room for %d: %v, want refused %t", slots, err, refused)
@@ -190,20 +196,8 @@ func TestARunAdmittedJustBeforeItsMachineIsLostFailsWithTheMachine(t *testing.T)
 	publish(t, o.compute)
 	spec := `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`
 	deployed := deploy(t, o.pool, dev, "train", spec)
-	runRelease := dbtest.One[uuid.UUID](t, o.pool, `
-insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deployed)
+	runRelease := runOf(t, o, deployed)
 	host, _ := joinMachine(t, o, alice, dev)
-	submit := func(release *uuid.UUID) (execution.TaskID, error) {
-		tasks, err := o.execution.Submit(ctx, execution.SubmitRequest{
-			Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: release,
-			Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
-		})
-		if err != nil {
-			return execution.TaskID{}, err
-		}
-		return tasks[0].ID, nil
-	}
 	task := func(id execution.TaskID) (status, failure string) {
 		t.Helper()
 		if err := o.pool.QueryRow(ctx, "select status, coalesce(failure ->> 'message', '') from tasks where id = $1", uuid.UUID(id)).Scan(&status, &failure); err != nil {
@@ -212,16 +206,15 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 		return status, failure
 	}
 
-	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() - make_interval(secs => $2) where id = $1", uuid.UUID(host), (compute.LivenessTimeout / 2).Seconds())
-	run, err := submit(&runRelease)
+	run, err := submit(t, o, dev, "train", &runRelease)
 	if err != nil {
 		t.Fatalf("run sent while the machine still counts as online: %v", err)
 	}
-	call, err := submit(nil)
+	call, err := submit(t, o, dev, "train", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	named, err := submit(&deployed)
+	named, err := submit(t, o, dev, "train", &deployed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +230,7 @@ select workload_id, null, spec, sha256('run'), sha256('src') from releases where
 	if err := o.execution.ReleaseLostHosts(ctx, discard()); err != nil {
 		t.Fatal(err)
 	}
-	_, refused := submit(&runRelease)
+	_, refused := submit(t, o, dev, "train", &runRelease)
 	if apitypes.CodeOf(refused) != apitypes.Conflict {
 		t.Fatalf("run pinned to the lost machine: %v, want Conflict", refused)
 	}
@@ -278,31 +271,22 @@ func TestAQueuedRunFailsWhenItsMachineIsRemovedOrStopsServingItsWorkspace(t *tes
 			alice := newUser(t, o.pool, "alice@example.com")
 			dev, other := newWorkspace(t, o.pool, "dev", alice), newWorkspace(t, o.pool, "other", alice)
 			publish(t, o.compute)
-			deployed := deploy(t, o.pool, dev, "train", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}}`)
-			runRelease := dbtest.One[uuid.UUID](t, o.pool, `
-insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-select workload_id, null, spec || '{"placement": {"machine": "gpu-1"}}', sha256('run'), sha256('src') from releases where id = $1
-returning id`, deployed)
+			runRelease := runOf(t, o, deploy(t, o.pool, dev, "train",
+				`{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}}`))
 			joinMachine(t, o, alice, dev, other)
-			run := func() ([]execution.Task, error) {
-				return o.execution.Submit(ctx, execution.SubmitRequest{
-					Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: &runRelease,
-					Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
-				})
-			}
-			queued, err := run()
+			queued, err := submit(t, o, dev, "train", &runRelease)
 			if err != nil {
 				t.Fatalf("run pinned to a ready machine: %v", err)
 			}
 
 			stopServing(t, o, alice, other)
-			_, refused := run()
+			_, refused := submit(t, o, dev, "train", &runRelease)
 			if apitypes.CodeOf(refused) != apitypes.InvalidRequest {
 				t.Fatalf("run pinned to a machine that no longer serves the workspace: %v, want Invalid", refused)
 			}
 			var status, failure string
 			if err := o.pool.QueryRow(ctx, "select status, coalesce(failure ->> 'message', '') from tasks where id = $1",
-				uuid.UUID(queued[0].ID)).Scan(&status, &failure); err != nil {
+				uuid.UUID(queued)).Scan(&status, &failure); err != nil {
 				t.Fatal(err)
 			}
 			if status != string(execution.TaskFailed) || failure == "" || !strings.Contains(refused.Error(), failure) {
@@ -371,14 +355,8 @@ select id from image`, architecture, dev))
 	}
 
 	spec := `{"max_pending_tasks": 10, "image": {"image_id": "` + *images["amd64"] + `"}, "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`
-	run := dbtest.One[uuid.UUID](t, o.pool, `
-insert into releases (workload_id, version, spec, spec_digest, source_sha256)
-select workload_id, null, spec, sha256('run'), sha256('src') from releases where id = $1 returning id`, deploy(t, o.pool, dev, "train", spec))
-	_, err = o.execution.Submit(ctx, execution.SubmitRequest{
-		Workspace: identity.WorkspaceID(dev), App: "train", Function: "f", Release: &run,
-		Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
-	})
-	if !namesBoth(err) {
+	run := runOf(t, o, deploy(t, o.pool, dev, "train", spec))
+	if _, err := submit(t, o, dev, "train", &run); !namesBoth(err) {
 		t.Fatalf("run of an amd64 image pinned to an arm64 machine: %v, want Invalid naming both architectures", err)
 	}
 

@@ -20,11 +20,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Schemas } from "@/lib/api/client";
-import { invokeFunction, invokeHttp, type InvokeResult } from "@/lib/api/invoke";
+import { endpointRequest, invokeFunction, invokeHttp, type InvokeResult } from "@/lib/api/invoke";
+import { exampleBody } from "@/lib/client-contract";
 import type { JsonValue } from "@/lib/json";
 import { failureText, taskQueryOptions } from "@/lib/queries/tasks";
 
-import { buildBody, exampleBody, playgroundFields, type PlaygroundField } from "./playground-form";
+import { buildBody, playgroundFields, type PlaygroundField } from "./playground-form";
 
 const OMITTED = "omitted";
 
@@ -47,8 +48,7 @@ export function Playground({
     mutationFn: (body: JsonValue) => {
       if (http) {
         const { route = "", methods = [] } = release.spec.http ?? {};
-        const method = methods.length === 0 || methods.includes("POST") ? "POST" : methods[0];
-        return invokeHttp(http.invoke_path + route, method, body);
+        return invokeHttp(endpointRequest(http.invoke_path + route, methods, body));
       }
       return invokeFunction(workspace, workload.app, workload.name, body);
     },

@@ -148,9 +148,7 @@ select (select id from pair where n = 1), (select id from pair where n = 2)`,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "update tasks set max_attempts = 1 where id = any($1)", f.tasks); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update tasks set max_attempts = 1 where id = any($1)", f.tasks)
 	hold, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

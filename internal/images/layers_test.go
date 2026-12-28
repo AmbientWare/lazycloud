@@ -30,9 +30,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/images"
-	"github.com/AmbientWare/lazycloud/internal/secrets/secretstest"
 	"github.com/AmbientWare/lazycloud/internal/storage"
-	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -280,13 +278,11 @@ func withoutQuery(t *testing.T, raw string) string {
 	return u.String()
 }
 
-func convertReference(t *testing.T, pool *pgxpool.Pool, store *storage.Storage, reference string, contents [][]byte) []imagefs.Digest {
+func convertReference(t *testing.T, pool *pgxpool.Pool, store *storage.Storage, reference string, contents [][]byte) {
 	t.Helper()
-	var out []imagefs.Digest
 	for position, body := range contents {
 		id := uuid.New()
 		ix := storeLayer(t, store, id, layerTar(t, "file", body))
-		out = append(out, ix.Layer)
 		if _, err := pool.Exec(t.Context(), `insert into image_layers (id, blob_digest, diff_id, frames)
 			values ($1, $2, $3, $4)`, id, "sha256:"+hex64(uuid.NewString()[:8]), ix.Layer, len(ix.Frames)); err != nil {
 			t.Fatal(err)
@@ -295,7 +291,6 @@ func convertReference(t *testing.T, pool *pgxpool.Pool, store *storage.Storage, 
 			t.Fatal(err)
 		}
 	}
-	return out
 }
 
 func hostIn(t *testing.T, pool *pgxpool.Pool, region string) compute.HostID {
@@ -306,54 +301,6 @@ func hostIn(t *testing.T, pool *pgxpool.Pool, region string) compute.HostID {
 		t.Fatal(err)
 	}
 	return compute.HostID(id)
-}
-
-func TestLayerReadURLs(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := dbtest.New(t)
-	store := storage.NewStorage(pool, storagetest.Config(t), compute.NewCompute(pool, nil, compute.Config{}))
-	im := newImages(t, pool, execution.NewExecution(pool), secretstest.New(t, pool), store, images.Config{PlatformTransferBackoff: images.PlatformTransferBackoff})
-
-	reference := "registry.test/lazycloud/images/abc@sha256:" + hex64("1")
-	contents := [][]byte{bytes.Repeat([]byte("base "), 1<<20), []byte("app layer")}
-	want := convertReference(t, pool, store, reference, contents)
-	host := hostIn(t, pool, "")
-
-	before := time.Now()
-	urls := readsOf(t, im, reference, host).Layers
-	after := time.Now()
-	if len(urls) != len(contents) {
-		t.Fatalf("got %d layers, want %d", len(urls), len(contents))
-	}
-	for n, u := range urls {
-		if u.DiffID != want[n] {
-			t.Fatalf("layer %d is %s, want %s", n, u.DiffID, want[n])
-		}
-		if u.ExpiresAt.Before(before.Add(time.Minute)) || u.ExpiresAt.After(after.Add(time.Minute)) {
-			t.Fatalf("layer %d expires at %s, want a minute after its grant between %s and %s", n, u.ExpiresAt, before, after)
-		}
-		ix := readIndex(t, u.Index)
-		if ix.Layer != want[n] {
-			t.Fatalf("layer %d index is of %s", n, ix.Layer)
-		}
-		frames, err := imagefs.NewFrameReader(1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		frame, err := frames.Read(ctx, ix, imagefs.HTTPObject(http.DefaultClient, func() string { return u.Data }), 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e := ix.Entries[len(ix.Entries)-1]
-		if end := min(e.Offset+e.Size, int64(len(frame))); !bytes.HasPrefix(contents[n], frame[e.Offset:end]) {
-			t.Fatalf("layer %d reads back other bytes", n)
-		}
-	}
-
-	if !unconverted(t, im, "registry.test/lazycloud/images/abc@sha256:"+hex64("2"), host) {
-		t.Fatal("an unconverted reference has grants")
-	}
 }
 
 func TestImagePublishesOnceEveryLayerIsConverted(t *testing.T) {

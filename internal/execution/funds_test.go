@@ -74,7 +74,7 @@ func TestPlanningStartsWhatTheAccountMayRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	planPods(t, e)
-	view, err := e.PodView(t.Context(), pod.workspace, pod.workload, func(apitypes.WorkloadSpec) (bool, error) { return false, nil })
+	view, err := e.PodView(t.Context(), pod.workspace, pod.workload, notSaving)
 	if states := containerStates(t, pool, pod.release); err != nil || len(states) != 0 || view.Phase != apitypes.DevboxPhaseFailed {
 		t.Fatalf("a woken pod of a past-due account has containers %v in phase %s, %v; want none and failed", states, view.Phase, err)
 	}
@@ -152,9 +152,8 @@ func TestUnfundedAccountsStopTheirContainers(t *testing.T) {
 	if states := containerStates(t, pool, f.release); states[ContainerReady] != 0 || states[ContainerDraining] != unfundedBatch+2 {
 		t.Fatalf("states %v", states)
 	}
-	var attemptState string
-	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&attemptState); err != nil || attemptState != string(AttemptLost) {
-		t.Fatalf("attempt %s: %v", attemptState, err)
+	if attemptState := dbtest.One[string](t, pool, "select state from attempts where id = $1", attempt); attemptState != string(AttemptLost) {
+		t.Fatalf("attempt %s, want lost", attemptState)
 	}
 	var status string
 	var failure Failure

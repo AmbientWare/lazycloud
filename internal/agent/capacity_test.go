@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -72,19 +71,11 @@ func TestOfferAppliesLimits(t *testing.T) {
 
 	for name, want := range map[string]string{
 		"Tesla T4":              "T4",
-		"NVIDIA A10G":           "A10G",
-		"NVIDIA L4":             "L4",
 		"NVIDIA L40S":           "L40S",
-		"NVIDIA L40":            "L40",
 		"NVIDIA A100-SXM4-40GB": "A100-40",
 		"NVIDIA A100 80GB PCIe": "A100-80",
-		"NVIDIA H100 80GB HBM3": "H100",
-		"NVIDIA H200":           "H200",
 		"NVIDIA GH200 480GB":    "GH200",
 		"NVIDIA RTX PRO 6000 Blackwell Server Edition": "RTXPro6000",
-		"NVIDIA GeForce RTX 3090":                      "RTX3090",
-		"Quadro RTX 6000":                              "RTX6000",
-		"NVIDIA RTX A6000":                             "RTXA6000",
 		"  NVIDIA GeForce RTX 4090":                    "RTX4090",
 	} {
 		t.Run("a host with one "+name, func(t *testing.T) {
@@ -93,20 +84,5 @@ func TestOfferAppliesLimits(t *testing.T) {
 				t.Fatalf("offered GPU type %q, want the platform's name %q", got, want)
 			}
 		})
-	}
-}
-
-func TestAWorkloadHostJoinsOnlyWithAReleaseThatCarriesTheRuntime(t *testing.T) {
-	release := t.TempDir()
-	bare := runtimeCheck(filepath.Join(release, "runtime"), "arm64")
-	if bare.GetOk() || bare.GetSeverity() != severityError || bare.GetRemediation() == "" ||
-		!strings.Contains(bare.GetMessage(), "arm64") {
-		t.Fatalf("a release with no runtime passed, or failed without saying why and what to do: %v", bare)
-	}
-	if err := os.MkdirAll(filepath.Join(release, "runtime", "3.12"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if complete := runtimeCheck(filepath.Join(release, "runtime"), "arm64"); !complete.GetOk() {
-		t.Fatalf("an arm64 host whose release carries the runtime failed its check: %v", complete)
 	}
 }

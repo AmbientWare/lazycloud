@@ -64,18 +64,11 @@ def dedupe_names(values: Iterable[str]) -> list[str]:
 
 
 def resolve_registry_credentials(
-    credentials: ImageCredentialInput,
-    *,
-    env: Mapping[str, str] | None = None,
+    names: Iterable[str], *, env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     source = os.environ if env is None else env
-    if credentials is None:
-        return {}
-    if isinstance(credentials, Mapping):
-        return {str(key): value for key, value in credentials.items() if value}
-
     resolved: dict[str, str] = {}
-    for key in credential_key_names(credentials):
+    for key in names:
         value = source.get(key)
         if not value:
             msg = f"missing registry credential environment variable: {key}"

@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -54,12 +55,22 @@ func (o *outbox) pop() {
 	}
 }
 
+// dropSlotStates forgets what was to be said of the slots, before a
+// SlotsReady that says it as of now.
+func (o *outbox) dropSlotStates() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.items = slices.DeleteFunc(o.items, func(m *hostproto.SupervisorMessage) bool {
+		return m.GetReady() != nil || m.GetStarting() != nil
+	})
+}
+
 func (o *outbox) unreportedAttempts() []string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	var attempts []string
 	for _, m := range o.items {
-		if finished := m.GetFinished(); finished != nil {
+		if finished := m.GetFinished(); finished.GetOutcome() != nil {
 			attempts = append(attempts, finished.GetAttemptId())
 		}
 	}

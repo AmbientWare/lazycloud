@@ -53,8 +53,12 @@ async def sized(scope, receive, send):
 
 
 async def crashing(scope, receive, send):
-    if scope["type"] == "http":
+    if scope["type"] != "http":
+        return
+    if b"word=crash" in scope["query_string"]:
         os._exit(3)
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b""})
 `
 
 type httpHarness struct {
@@ -63,7 +67,9 @@ type httpHarness struct {
 	client *http.Client
 }
 
-func startHTTP(t *testing.T, handler string, kind hostproto.HttpKind, workers, concurrency int32) *httpHarness {
+// startHTTP's tests run one at a time: a worker's socket is named for its
+// process and slot, and this process runs every test's supervisor.
+func startHTTP(t *testing.T, handler string, kind hostproto.HttpKind, workers int32) *httpHarness {
 	t.Helper()
 	python, err := filepath.Abs("../../.venv/bin/python")
 	if err != nil {
@@ -77,7 +83,6 @@ func startHTTP(t *testing.T, handler string, kind hostproto.HttpKind, workers, c
 		t.Skipf("the HTTP runner needs the repository virtual environment (uv sync --group dev): %v", err)
 	}
 	h := startSupervisor(t)
-	t.Setenv("PYTHONPATH", "")
 	workspace := t.TempDir()
 	if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(httpApp), 0o600); err != nil {
 		t.Fatal(err)
@@ -86,7 +91,7 @@ func startHTTP(t *testing.T, handler string, kind hostproto.HttpKind, workers, c
 	c := h.accept()
 	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: &hostproto.Configure{
 		Handler: handler, Slots: workers, RunnerCommand: []string{python, "-m", "runner"}, WorkingDirectory: workspace,
-		Http: &hostproto.HttpServing{Kind: kind, Concurrency: concurrency}, HttpSocket: socket,
+		Http: &hostproto.HttpServing{Kind: kind, Concurrency: 1}, HttpSocket: socket,
 	}}})
 	c.until(t, isReady)
 	client := &http.Client{Transport: &http.Transport{
@@ -148,7 +153,7 @@ func (h *httpHarness) hold(t *testing.T, word, gate string, n int) <-chan error 
 }
 
 func TestSupervisorAdmitsWorkersTimesConcurrencyAndAnswersBusy(t *testing.T) {
-	h := startHTTP(t, "app:held", hostproto.HttpKind_HTTP_KIND_ENDPOINT, 2, 1)
+	h := startHTTP(t, "app:held", hostproto.HttpKind_HTTP_KIND_ENDPOINT, 2)
 	if status, _, body := h.get(t, "hello"); status != http.StatusOK || body != `{"word": "hello"}` {
 		t.Fatalf("request: %d %q", status, body)
 	}
@@ -197,6 +202,22 @@ func TestSupervisorAdmitsWorkersTimesConcurrencyAndAnswersBusy(t *testing.T) {
 	}
 }
 
+func TestAWorkerReadsTheQueryItsCallerSent(t *testing.T) {
+	h := startHTTP(t, "app:held", hostproto.HttpKind_HTTP_KIND_ENDPOINT, 1)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://container/?word=100%;half", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := h.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if body, err := io.ReadAll(resp.Body); err != nil || string(body) != `{"word": "100%;half"}` {
+		t.Errorf("%d %s, %v", resp.StatusCode, body, err)
+	}
+}
+
 type asking struct {
 	body   *io.PipeWriter
 	told   chan struct{}
@@ -237,7 +258,7 @@ func (h *httpHarness) ask(t *testing.T) *asking {
 }
 
 func TestARequestThatAsksIsToldAWorkerHasItBeforeItsBodyIsSent(t *testing.T) {
-	h := startHTTP(t, "app:sized", hostproto.HttpKind_HTTP_KIND_WEB, 1, 1)
+	h := startHTTP(t, "app:sized", hostproto.HttpKind_HTTP_KIND_WEB, 1)
 	const size = 256 << 10
 	first := h.ask(t)
 	select {
@@ -270,16 +291,21 @@ func TestARequestThatAsksIsToldAWorkerHasItBeforeItsBodyIsSent(t *testing.T) {
 	}
 }
 
-func TestAWorkerThatFailsARequestIsAnsweredTheContractsError(t *testing.T) {
+func TestAWorkerThatEndsARequestWithoutAnAnswerIsNotSentItAgain(t *testing.T) {
 	document, err := openapi3.NewLoader().LoadFromFile("../../contracts/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_WEB, 1, 1)
+	h := startHTTP(t, "app:crashing", hostproto.HttpKind_HTTP_KIND_WEB, 1)
+	// A connection that answered before is the one a client would retry on.
+	if status, _, body := h.get(t, "answer"); status != http.StatusOK {
+		t.Fatalf("a request the worker answers: %d %q", status, body)
+	}
+	// Busy would tell the edge that nothing reached the workload, and it would send the request elsewhere.
 	status, header, body := h.get(t, "crash")
 	var answer any
-	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusServiceUnavailable || header.Get(BusyHeader) != "" {
-		t.Fatalf("answered %d busy=%q %q; want 503 and not busy", status, header.Get(BusyHeader), body)
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || status != http.StatusBadGateway || header.Get(BusyHeader) != "" {
+		t.Fatalf("answered %d busy=%q %q; want 502 and not busy", status, header.Get(BusyHeader), body)
 	}
 	if err := document.Components.Schemas["Error"].Value.VisitJSON(answer); err != nil {
 		t.Fatalf("answered %s, which is not the contract's Error: %v", body, err)

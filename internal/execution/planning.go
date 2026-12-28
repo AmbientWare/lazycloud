@@ -160,7 +160,7 @@ func decideInSavepoint(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rele
 func (e *Execution) Plan(ctx context.Context, logger *slog.Logger) (PlanResult, error) {
 	return planReleases(ctx, e, logger,
 		func(ctx context.Context, q *Queries, after uuid.UUID) ([]PlanningReleasesRow, error) {
-			return q.PlanningReleases(ctx, PlanningReleasesParams{AfterID: after, BatchSize: planningBatch})
+			return q.PlanningReleases(ctx, PlanningReleasesParams{AfterID: after, BatchSize: planningBatch, StartFailureLimit: StartFailureLimit})
 		},
 		func(r PlanningReleasesRow) ReleaseShape { return r.ReleaseShape }, e.planRelease)
 }
@@ -215,7 +215,7 @@ func (e *Execution) planRelease(ctx context.Context, tx pgx.Tx, release Planning
 }
 
 func (r PlanningReleasesRow) keepsWarmMinimum() bool {
-	return r.Active && !r.LoadFailed && r.ReleaseShape.StartFailures < StartFailureLimit
+	return r.Active && !r.GaveUp
 }
 
 func (e *Execution) trim(ctx context.Context, tx pgx.Tx, plan *releasePlan, excess int, pending int32, drain func(count int) error) error {

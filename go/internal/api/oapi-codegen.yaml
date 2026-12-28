@@ -1,0 +1,13 @@
+package: api
+output: ../../go/internal/api/openapi.gen.go
+generate:
+  models: true
+output-options:
+  name-normalizer: ToCamelCaseWithInitialisms
+  additional-initialisms: [GPU, PID]
+  nullable-type: true
+  skip-prune: true
+  type-mapping:
+    string:
+      formats:
+        uuid: { type: uuid.UUID, import: uuid }

@@ -23,9 +23,12 @@ info:
        `concurrency` up to that many attempts run at once on threads, and the
        runner sends each attempt's output as `output` frames; stdout and
        stderr then carry only output outside an attempt.
-    3. Closing the socket asks the runner to exit. The supervisor kills the
-       process group to cancel an attempt; with a larger `concurrency` that
-       ends every attempt the process runs.
+    3. Closing the socket asks the runner to exit. The supervisor closes it
+       once the running work ended; the runner runs the on_stop hooks and
+       exits. One that has not exited 2 seconds later is killed. The
+       supervisor kills the process group to cancel an attempt; with a larger
+       `concurrency` that ends every attempt the process runs. A killed
+       runner runs no on_stop hook.
 
     The runner exits 0 after the socket closes, 1 after `load_failed` and 2 on
     a protocol error such as a malformed frame or an unsupported
@@ -36,7 +39,8 @@ info:
     It loads the handler, serves HTTP/1.1 on that socket, including WebSocket
     upgrades, and replies `loaded` once it accepts connections. It receives no
     `invoke`; the supervisor admits at most `concurrency` requests at once and
-    closing the frame socket asks the runner to stop serving and exit.
+    closing the frame socket asks the runner to stop serving, run the on_stop
+    hooks and exit.
 paths: {}
 components:
   schemas:
@@ -91,9 +95,12 @@ components:
         on_start runs once after the handler loads; a failure is a load
         failure. on_running runs before the handler. A success runs
         on_success then on_finish. A failure runs on_error, then on_retry
-        when another attempt follows or on_failure when none does, then
-        on_finish. Failures of these hooks are written to the attempt's
-        stderr and do not change the outcome.
+        when the invoke said `retry_on_error` or on_failure when it did not,
+        then on_finish; each is told which. A failure after the deadline runs
+        none of them. Failures of these hooks are written to the attempt's
+        stderr and do not change the outcome. on_stop runs once when the
+        supervisor closes the socket, with the context on_start takes; its
+        failures are written to stderr.
       type: object
       properties:
         on_start: { $ref: "#/components/schemas/HookReferences" }
@@ -103,6 +110,7 @@ components:
         on_retry: { $ref: "#/components/schemas/HookReferences" }
         on_failure: { $ref: "#/components/schemas/HookReferences" }
         on_finish: { $ref: "#/components/schemas/HookReferences" }
+        on_stop: { $ref: "#/components/schemas/HookReferences" }
 
     HookReferences:
       type: array
@@ -157,10 +165,18 @@ components:
           type: string
         attempt_number: { type: integer, minimum: 1, default: 1 }
         max_attempts:
-          description: A failure of an attempt below this number is retried.
+          description: The attempts the task may have.
           type: integer
           minimum: 1
           default: 1
+        deadline:
+          description: When the attempt times out. A failure after it is not answered.
+          type: string
+          format: date-time
+        retry_on_error:
+          description: Another attempt follows when the handler fails.
+          type: boolean
+          default: false
 
     Succeeded:
       description: >-

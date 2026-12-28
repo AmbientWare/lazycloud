@@ -187,6 +187,7 @@ func TestProcessesRunDirectlyWithEnvironmentAndExitCode(t *testing.T) {
 }
 
 func TestFilesUploadDownloadStatAndList(t *testing.T) {
+	t.Parallel()
 	h := startControl(t, nil)
 	content := []byte("hello\nworld\n")
 	if status, _ := h.do(http.MethodPut, "/files/content?path=nested/dir/a.txt&mode=384", content, nil); status != http.StatusNoContent {

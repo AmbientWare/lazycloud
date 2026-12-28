@@ -176,7 +176,7 @@ func diffIDs(grants []*imagefsproto.LayerGrant) []string {
 	return out
 }
 
-func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
+func TestAStartCarriesItsImagesLayersAndOpensNoOther(t *testing.T) {
 	t.Parallel()
 	h := start(t)
 	host, ctx := h.enroll()
@@ -210,8 +210,24 @@ func TestStartCarriesOnlyItsImageLayers(t *testing.T) {
 	if want := []string{string(base.diffID), string(appA.diffID)}; got == nil || !slices.Equal(diffIDs(got.GetLayers()), want) {
 		t.Fatalf("start of image a carries %v, want %v", diffIDs(got.GetLayers()), want)
 	}
-	if !strings.Contains(got.GetLayers()[1].GetIndexUrl(), appA.id.String()) || strings.Contains(got.GetLayers()[1].GetIndexUrl(), appB.id.String()) {
-		t.Fatalf("app layer URL %s", got.GetLayers()[1].GetIndexUrl())
+	granted := got.GetLayers()[1]
+	if status, body, _ := testkit.Get(t, granted.GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, appA.index) {
+		t.Fatalf("granted index: %d", status)
+	}
+	if status, _, _ := testkit.Get(t, granted.GetDataUrl(), http.Header{"Range": {"bytes=0-3"}}); status != http.StatusPartialContent {
+		t.Fatalf("range read of granted data: %d", status)
+	}
+	for name, target := range map[string]string{
+		"another layer's index": strings.Replace(granted.GetIndexUrl(), appA.id.String(), appB.id.String(), 1),
+		"another layer's data":  strings.Replace(granted.GetDataUrl(), appA.id.String(), appB.id.String(), 1),
+		"the pair's data":       strings.Replace(granted.GetIndexUrl(), "/index?", "/data?", 1),
+	} {
+		if target == granted.GetIndexUrl() || target == granted.GetDataUrl() {
+			t.Fatalf("%s: the URL did not change", name)
+		}
+		if status, _, _ := testkit.Get(t, target, nil); status != http.StatusForbidden {
+			t.Fatalf("%s with a granted signature: %d", name, status)
+		}
 	}
 	if m := starts[managed.String()]; m == nil || m.GetImage() != managedReference("3.12") || len(m.GetLayers()) != 1 {
 		t.Fatalf("managed image start %v", m)
@@ -266,47 +282,17 @@ func TestAPodFromAPublishedFilesystemRunsInTheWorkspaceItHolds(t *testing.T) {
 	}
 }
 
-// refreshedLifetime is a layer lifetime for tests that wait for a refresh: a
-// session signs a grant again a third of the way through it.
-const refreshedLifetime = 9 * time.Second
-
-func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
+func TestLayerGrantsRefreshWhileTheirImageRuns(t *testing.T) {
 	t.Parallel()
-	h := start(t, grantsLasting(refreshedLifetime))
+	h := start(t, refreshing)
 	host, ctx := h.enroll()
-	layer, other := h.storeLayer("granted"), h.storeLayer("not granted")
+	layer := h.storeLayer("granted")
 	ref := reference("a")
 	h.publish(ref, layer)
-	h.publish(reference("b"), other)
 	container := h.startingImage(host, ref)
 
 	in := commands(t, open(t, ctx, h.client))
 	first := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStart() != nil }).GetStart().GetLayers()[0]
-
-	status, body, _ := testkit.Get(t, first.GetIndexUrl(), nil)
-	if status != http.StatusOK || !bytes.Equal(body, layer.index) {
-		t.Fatalf("granted index: %d", status)
-	}
-	if status, _, _ := testkit.Get(t, first.GetDataUrl(), http.Header{"Range": {"bytes=0-3"}}); status != http.StatusPartialContent {
-		t.Fatalf("range read of granted data: %d", status)
-	}
-	swapped := map[string]string{
-		"another layer's index": strings.Replace(first.GetIndexUrl(), layer.id.String(), other.id.String(), 1),
-		"another layer's data":  strings.Replace(first.GetDataUrl(), layer.id.String(), other.id.String(), 1),
-		"the pair's data":       strings.Replace(first.GetIndexUrl(), "/index?", "/data?", 1),
-	}
-	for name, target := range swapped {
-		if target == first.GetIndexUrl() || target == first.GetDataUrl() {
-			t.Fatalf("%s: the URL did not change", name)
-		}
-		if status, _, _ := testkit.Get(t, target, nil); status != http.StatusForbidden {
-			t.Fatalf("%s with a granted signature: %d", name, status)
-		}
-	}
-	if u, _ := url.Parse(first.GetIndexUrl()); u.Query().Get("X-Amz-Signature") == "" {
-		t.Fatalf("index URL is not presigned: %s", first.GetIndexUrl())
-	}
-
 	refresh := next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetLayerGrants() != nil }).GetLayerGrants().GetLayers()
 	if !slices.Equal(diffIDs(refresh), []string{string(layer.diffID)}) {
 		t.Fatalf("refresh names %v", diffIDs(refresh))
@@ -314,13 +300,8 @@ func TestLayerGrantsOpenOnlyTheirObjectAndRefreshWhileUsed(t *testing.T) {
 	if !refresh[0].GetExpiresAt().AsTime().After(first.GetExpiresAt().AsTime()) {
 		t.Fatalf("refresh expires %s, first %s", refresh[0].GetExpiresAt().AsTime(), first.GetExpiresAt().AsTime())
 	}
-	if status, body, _ := testkit.Get(t, refresh[0].GetIndexUrl(), nil); status != http.StatusOK || !bytes.Equal(body, layer.index) {
-		t.Fatalf("refreshed index: %d", status)
-	}
 
-	if _, err := h.pool.Exec(t.Context(), `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, container); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, h.pool, `update containers set state = 'stopped', stop_reason = 'stopped', stopped_at = now() where id = $1`, container)
 	next(t, in, func(m *hostproto.ServerMessage) bool { return m.GetStop().GetContainerId() == container.String() })
 	// The refresh of an image started after the stop comes later than the
 	// stopped image's next refresh would have.

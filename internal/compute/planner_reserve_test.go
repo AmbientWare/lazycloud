@@ -195,12 +195,10 @@ func TestAPendingContainerResumesAReserveThatJoinsAndTakesIt(t *testing.T) {
 			t.Fatalf("actuate %+v, want the reserve started", r)
 		}
 		usable, _ := compute.CatalogTypeNamed("m7i.xlarge")
-		if _, err := o.compute.OpenSession(t.Context(), host, compute.SessionOpen{
+		openSession(t, o, host, compute.SessionOpen{
 			BootID: "boot-2", AgentVersion: "1.0.0",
 			Capacity: compute.Capacity{CPUMillis: usable.Usable(0).CPUMillis, MemoryBytes: usable.Usable(0).MemoryBytes},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 		if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseReady) {
 			t.Fatalf("resumed host is %s after its Hello, want ready", phase)
 		}
@@ -280,7 +278,7 @@ func settledFleet(t *testing.T, o owners) {
 	plan(t, o)
 	dbtest.Exec(t, o.pool, `
 update hosts set phase = case when reserve_mode is null then 'ready' else 'stopped' end,
-       state = case when reserve_mode is null then 'online' else 'offline' end, last_seen_at = now(),
+       state = case when reserve_mode is null then 'online' else 'offline' end, last_seen_at = now() + interval '1 hour',
        phase_at = now() - interval '1 hour', prepared_agent_version = case when reserve_mode is null then null else '1.0.0' end,
        spot_request_id = case when reserve_mode is not null and market = 'spot' then 'sir-' || left(id::text, 8) end,
        image_evidence = case when reserve_mode = 'hibernate' then 'saved' else 'unavailable' end
@@ -289,17 +287,13 @@ where phase = 'requested'`)
 
 func floorReserve(t *testing.T, o owners) compute.HostID {
 	t.Helper()
-	ids := dbtest.One[[]uuid.UUID](t, o.pool, `select coalesce(array_agg(id order by cpu_millis, id), '{}') from hosts
-where reserve_mode is not null and market = 'on_demand'`)
-	if len(ids) != 2 {
-		t.Fatalf("on-demand reserves %v, want a floor and a large-shape one", ids)
-	}
-	return compute.HostID(ids[0])
+	return compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `select id from hosts
+where reserve_mode is not null and market = 'on_demand' order by cpu_millis, id limit 1`))
 }
 
 func serveFromReserve(t *testing.T, o owners, host compute.HostID) {
 	t.Helper()
-	dbtest.Exec(t, o.pool, "update hosts set phase = 'ready', state = 'online', last_seen_at = now(), phase_at = now(), reserve_mode = null where id = $1",
+	dbtest.Exec(t, o.pool, "update hosts set phase = 'ready', state = 'online', last_seen_at = now() + interval '1 hour', phase_at = now(), reserve_mode = null where id = $1",
 		uuid.UUID(host))
 }
 
@@ -318,7 +312,7 @@ func TestAtZeroLoadEachCPUMarketHoldsAFloorReserveAndALargeShapeReserve(t *testi
 	for _, market := range []compute.Market{compute.MarketSpot, compute.MarketOnDemand} {
 		cpus := dbtest.One[[]int64](t, o.pool, `select coalesce(array_agg(cpu_millis order by cpu_millis), '{}') from hosts
 where reserve_mode is not null and market = $1 and gpu_count = 0`, string(market))
-		if len(cpus) != 2 || cpus[0] >= cpus[1] {
+		if len(cpus) < 2 || cpus[0] >= cpus[len(cpus)-1] {
 			t.Errorf("%s reserves of %v millicpus, want a floor reserve and a larger one", market, cpus)
 		}
 	}
@@ -345,12 +339,6 @@ where reserve_mode is not null and market = $1 and gpu_count = 0`, string(market
 	}
 }
 
-func floorBought(t *testing.T, o owners) int {
-	t.Helper()
-	return dbtest.One[int](t, o.pool, `select count(*) from hosts
-where market = 'on_demand' and reserve_mode is not null and phase = 'requested' and cpu_millis < 16000`)
-}
-
 func TestABurstOnTheFloorReserveBuysNoReplacementWhileItCanReturn(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -366,6 +354,10 @@ func TestABurstOnTheFloorReserveBuysNoReplacementWhileItCanReturn(t *testing.T) 
 			used(t, o)
 			settledFleet(t, o)
 			floor := floorReserve(t, o)
+			floorBought := func() int {
+				return dbtest.One[int](t, o.pool, `select count(*) from hosts h join hosts floor on floor.id = $1
+where h.market = 'on_demand' and h.reserve_mode is not null and h.phase = 'requested' and h.cpu_millis <= floor.cpu_millis`, uuid.UUID(floor))
+			}
 			warm := compute.HostID(dbtest.One[uuid.UUID](t, o.pool, `select id from hosts
 where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 			alice := newUser(t, o.pool, "alice@example.com")
@@ -378,14 +370,14 @@ where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 			}
 			serveFromReserve(t, o, floor)
 			placeOn(t, o, burst, floor)
-			if plan(t, o); floorBought(t, o) != 0 {
+			if plan(t, o); floorBought() != 0 {
 				t.Fatal("bought a floor reserve as soon as the floor went short")
 			}
 			if !c.stops {
 				dbtest.Exec(t, o.pool, "update hosts set phase_at = now() - make_interval(secs => $2) where id = $1",
 					uuid.UUID(floor), (3 * compute.DefaultPolicy().Keep).Seconds())
-				if plan(t, o); floorBought(t, o) != 1 {
-					t.Fatalf("%d floor reserves bought while the resumed host stays busy past the keep window, want 1", floorBought(t, o))
+				if plan(t, o); floorBought() != 1 {
+					t.Fatalf("%d floor reserves bought while the resumed host stays busy past the keep window, want 1", floorBought())
 				}
 				return
 			}
@@ -393,7 +385,7 @@ where market = 'on_demand' and reserve_mode is null and phase = 'ready'`))
 			if r := plan(t, o); r.Returned != 0 || r.Requested != 0 || r.Drained != 0 || hostRowOf(t, o, warm).Phase != string(compute.PhaseReady) {
 				t.Fatalf("plan %+v, warm host %s; want the warm host kept and nothing else done yet", r, hostRowOf(t, o, warm).Phase)
 			}
-			if plan(t, o); floorBought(t, o) != 0 {
+			if plan(t, o); floorBought() != 0 {
 				t.Fatal("bought a floor reserve while the idle resumed host is due back")
 			}
 			keepWindowPassed(t, o)

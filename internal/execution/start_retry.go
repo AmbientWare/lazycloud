@@ -24,9 +24,16 @@ import (
 func RetryStarts(ctx context.Context, tx pgx.Tx, releases []uuid.UUID) (map[uuid.UUID]*Failure, error) {
 	held := map[uuid.UUID]*Failure{}
 	q := New(tx)
-	rows, err := q.LockStoppedReleases(ctx, LockStoppedReleasesParams{Ids: releases, StartFailureLimit: StartFailureLimit})
+	locked, err := q.LockGivenUpReleases(ctx, LockGivenUpReleasesParams{Ids: releases, StartFailureLimit: StartFailureLimit})
 	if err != nil {
-		return nil, fmt.Errorf("lock stopped releases: %w", err)
+		return nil, fmt.Errorf("lock releases that gave up: %w", err)
+	}
+	if len(locked) == 0 {
+		return held, nil
+	}
+	rows, err := q.GivenUpReleases(ctx, GivenUpReleasesParams{Ids: locked, StartFailureLimit: StartFailureLimit})
+	if err != nil {
+		return nil, fmt.Errorf("read releases that gave up: %w", err)
 	}
 	var retried []uuid.UUID
 	for _, row := range rows {
@@ -35,10 +42,7 @@ func RetryStarts(ctx context.Context, tx pgx.Tx, releases []uuid.UUID) (map[uuid
 			retried = append(retried, row.ID)
 			continue
 		}
-		held[row.ID] = &Failure{Kind: FailureStartFailed, Message: row.Reason}
-		if row.LoadError != nil {
-			held[row.ID] = &Failure{Kind: FailureLoadError, Message: *row.LoadError}
-		}
+		held[row.ID] = row.failure()
 	}
 	if len(retried) == 0 {
 		return held, nil
@@ -50,6 +54,24 @@ func RetryStarts(ctx context.Context, tx pgx.Tx, releases []uuid.UUID) (map[uuid
 		return nil, err
 	}
 	return held, nil
+}
+
+func (r GivenUpReleasesRow) failure() *Failure {
+	if r.LoadError != nil {
+		return &Failure{Kind: FailureLoadError, Message: *r.LoadError}
+	}
+	return &Failure{Kind: FailureStartFailed, Message: r.Reason}
+}
+
+func (e *Execution) GaveUp(ctx context.Context, release uuid.UUID) (*Failure, error) {
+	rows, err := e.queries.GivenUpReleases(ctx, GivenUpReleasesParams{Ids: []uuid.UUID{release}, StartFailureLimit: StartFailureLimit})
+	if err != nil {
+		return nil, fmt.Errorf("read whether the release gave up: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rows[0].failure(), nil
 }
 
 // RetryStart applies a user action to one release in its own transaction:

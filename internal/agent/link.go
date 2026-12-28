@@ -43,9 +43,13 @@ type link struct {
 	listener net.Listener
 	server   *grpc.Server
 	apiCalls chan struct{}
+	// turn is held by the stream whose messages are being handled, so what a
+	// replaced stream said never lands after what its successor said.
+	turn chan struct{}
 
 	mu       sync.Mutex
 	queue    []*hostproto.SupervisorCommand
+	newest   *linkStream
 	stream   *linkStream
 	nodeCall *databaseNodeCall
 	served   bool
@@ -65,7 +69,7 @@ func listenLink(ctx context.Context, dir string, inputs linkInputs) (*link, erro
 	} else if err := os.Chmod(dir, anyUserLinkDirMode); err != nil {
 		return nil, fmt.Errorf("chmod link directory: %w", err)
 	}
-	l := &link{linkInputs: inputs, path: filepath.Join(dir, linkSocketName), apiCalls: make(chan struct{}, maxContainerAPICalls)}
+	l := &link{linkInputs: inputs, path: filepath.Join(dir, linkSocketName), apiCalls: make(chan struct{}, maxContainerAPICalls), turn: make(chan struct{}, 1)}
 	listener, err := l.listen(ctx)
 	if err != nil {
 		return nil, err
@@ -175,6 +179,10 @@ func (l *link) resume(ctx context.Context) error {
 type linkStream struct {
 	cancel context.CancelFunc
 	wake   chan struct{}
+	// sent are the attempts written before the supervisor answered with
+	// SlotsReady.
+	sent     []string
+	answered bool
 }
 
 func (l *link) serve() {
@@ -234,10 +242,15 @@ func (l *link) enqueue(command *hostproto.SupervisorCommand) {
 	l.mu.Unlock()
 }
 
-func (l *link) queuedAttempts() []string {
+// unreadAttempts names the attempts the supervisor may not have read when it
+// said what its slots hold, as it does once on each stream.
+func (l *link) unreadAttempts() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var attempts []string
+	if s := l.stream; s != nil {
+		attempts, s.sent, s.answered = s.sent, nil, true
+	}
 	for _, command := range l.queue {
 		if run := command.GetRun(); run != nil {
 			attempts = append(attempts, run.GetAttemptId())
@@ -246,10 +259,16 @@ func (l *link) queuedAttempts() []string {
 	return attempts
 }
 
+func (l *link) setStream(s *linkStream) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stream = s
+}
+
 func (l *link) next(s *linkStream) (*hostproto.SupervisorCommand, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.stream != s {
+	if l.newest != s {
 		return nil, false
 	}
 	if len(l.queue) == 0 {
@@ -261,8 +280,11 @@ func (l *link) next(s *linkStream) (*hostproto.SupervisorCommand, bool) {
 func (l *link) dequeueIfCurrent(s *linkStream) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.stream != s {
+	if l.newest != s {
 		return false
+	}
+	if run := l.queue[0].GetRun(); run != nil && !s.answered {
+		s.sent = append(s.sent, run.GetAttemptId())
 	}
 	l.queue[0] = nil
 	l.queue = l.queue[1:]
@@ -274,23 +296,20 @@ func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 	defer cancel()
 	s := &linkStream{cancel: cancel, wake: make(chan struct{}, 1)}
 	l.mu.Lock()
-	if l.stream != nil {
-		l.stream.cancel()
+	if l.newest != nil {
+		l.newest.cancel()
 	}
-	l.stream = s
+	l.newest = s
 	l.mu.Unlock()
-	defer func() {
-		l.mu.Lock()
-		if l.stream == s {
-			l.stream = nil
-		}
-		l.mu.Unlock()
-	}()
-
-	if err := stream.Send(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: l.configure()}}); err != nil {
-		return fmt.Errorf("send configure: %w", err)
+	select {
+	case l.turn <- struct{}{}:
+	case <-ctx.Done():
+		return nil
 	}
+	l.setStream(s)
+	defer l.setStream(nil)
 	l.goroutines.Go(func() {
+		defer func() { <-l.turn }()
 		defer cancel()
 		for {
 			message, err := stream.Recv()
@@ -300,6 +319,9 @@ func (l *link) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 			l.onMessage(ctx, message)
 		}
 	})
+	if err := stream.Send(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: l.configure()}}); err != nil {
+		return fmt.Errorf("send configure: %w", err)
+	}
 	for {
 		command, current := l.next(s)
 		if !current {

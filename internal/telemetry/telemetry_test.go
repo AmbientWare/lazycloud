@@ -5,13 +5,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -86,17 +85,10 @@ func serveCollector(t *testing.T, buffer int) (string, *requests) {
 func TestRequestsExportSpansAndMetrics(t *testing.T) {
 	t.Parallel()
 	addr, recv := serveCollector(t, 16)
-	metricsAddr := testkit.FreeAddr(t)
-	tel, err := telemetry.New(t.Context(), telemetry.Config{
-		Service: "server", OTLPEndpoint: addr, OTLPInsecure: true, SampleRatio: 1, MetricsAddr: metricsAddr,
-	})
+	tel, err := telemetry.New(t.Context(), telemetry.Config{Service: "server", OTLPEndpoint: addr, OTLPInsecure: true, SampleRatio: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := context.WithCancel(t.Context())
-	served := make(chan error, 1)
-	go func() { served <- tel.ServeMetrics(ctx, slog.New(slog.DiscardHandler)) }()
-
 	handler := tel.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		telemetry.SetRoute(r.Context(), "tasks")
 		w.WriteHeader(http.StatusTeapot)
@@ -130,45 +122,23 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 		t.Fatalf("exported spans %v", spans)
 	}
 
-	body := testkit.Await(t, "the metrics endpoint answers", func() (string, bool) {
-		resp, err := http.Get("http://" + metricsAddr + "/metrics") //nolint:noctx // A local test listener.
-		if err != nil {
-			return err.Error(), false
-		}
-		raw, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		return string(raw), true
-	})
+	families, err := tel.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
 	counted := false
-	for line := range strings.Lines(body) {
-		if strings.Contains(line, `_count{`) && strings.Contains(line, `operation="tasks"`) && strings.Contains(line, `status="418"`) {
-			counted = strings.HasSuffix(strings.TrimSpace(line), " 3")
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range metric.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			counted = counted || labels["operation"] == "tasks" && labels["status"] == "418" && metric.GetHistogram().GetSampleCount() == 3
 		}
 	}
 	if !counted {
-		t.Fatalf("metrics lack the three requests by operation and status:\n%s", body)
+		t.Fatalf("metrics lack the three requests by operation and status:\n%v", families)
 	}
-	stop()
-	if err := <-served; err != nil {
-		t.Fatal(err)
-	}
-}
-
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }
 
 func TestARequestItsCallerLeftUnansweredIsLoggedByOperationAndRayWithoutItsPath(t *testing.T) {
@@ -177,67 +147,35 @@ func TestARequestItsCallerLeftUnansweredIsLoggedByOperationAndRayWithoutItsPath(
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out lockedBuffer
-	logger := telemetry.NewLogger(&out, telemetry.LogJSON, "server")
-	waiting := make(chan struct{}, 1)
-	handler := tel.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		operation, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-		telemetry.SetRoute(r.Context(), operation)
-		if operation == "waits" {
-			telemetry.SetWaits(r.Context())
-		}
-		if operation != "answers" {
-			waiting <- struct{}{}
-			<-r.Context().Done()
-		}
-		w.WriteHeader(http.StatusTeapot)
-	}), logger)
-	served := make(chan struct{}, 3)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r)
-		served <- struct{}{}
-	}))
-	defer server.Close()
-	call := func(operation string) {
+	var out bytes.Buffer
+	// Under the bubble's clock no request takes long enough to be logged as slow.
+	synctest.Test(t, func(t *testing.T) {
 		ctx, leave := context.WithCancel(t.Context())
-		defer leave()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/"+operation+"/secret-id?token=secret", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Cf-Ray", "ray-"+operation)
-		req.Header.Set("Authorization", "Bearer secret")
-		if operation == "answers" {
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
+		handler := tel.HTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			operation, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+			telemetry.SetRoute(r.Context(), operation)
+			if operation == "waits" {
+				telemetry.SetWaits(r.Context())
 			}
-			_ = resp.Body.Close()
-			return
-		}
-		left := make(chan struct{})
-		go func() {
-			defer close(left)
-			resp, err := http.DefaultClient.Do(req)
-			if err == nil {
-				_ = resp.Body.Close()
+			if operation != "answers" {
+				leave()
 			}
-		}()
-		<-waiting
-		leave()
-		<-left
-	}
-	for _, operation := range []string{"answers", "waits", "abandoned"} {
-		call(operation)
-		<-served
-	}
+			w.WriteHeader(http.StatusTeapot)
+		}), telemetry.NewLogger(&out, telemetry.LogJSON, "server"))
+		for _, operation := range []string{"answers", "waits", "abandoned"} {
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/"+operation+"/secret-id?token=secret", nil)
+			req.Header.Set("Cf-Ray", "ray-"+operation)
+			req.Header.Set("Authorization", "Bearer secret")
+			handler.ServeHTTP(httptest.NewRecorder(), req)
+		}
+	})
 	logged := out.String()
 	var record map[string]any
 	if err := json.Unmarshal([]byte(strings.TrimSpace(logged)), &record); err != nil {
 		t.Fatalf("want exactly one record, got %s: %v", logged, err)
 	}
 	if record["level"] != "WARN" || record["operation"] != "abandoned" || record["caller_left"] != true ||
-		record["method"] != http.MethodGet || record["request_id"] == nil {
+		record["method"] != http.MethodGet || record["cf_ray"] != "ray-abandoned" || record["request_id"] == nil {
 		t.Fatalf("the abandoned request is logged as %s", logged)
 	}
 	if strings.Contains(logged, "secret") {

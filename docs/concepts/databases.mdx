@@ -13,9 +13,11 @@ point-in-time recovery, see
 
 ## Postgres
 
-Save this as `shop.py`:
+Save this as `app.py` or `app.go`:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image, Postgres
 
 app = App("shop")
@@ -35,30 +37,85 @@ def add_note(body: str) -> int:
         return connection.execute("select count(*) from notes").fetchone()[0]
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app = lazycloud.NewApp("shop")
+	db  = lazycloud.Postgres{Name: "shop"}
+)
+
+type Note struct {
+	Body string `json:"body"`
+}
+
+var addNote = app.Function("add_note", func(ctx context.Context, in Note) (int, error) {
+	url, err := db.URL()
+	if err != nil {
+		return 0, err
+	}
+	connection, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return 0, err
+	}
+	defer connection.Close(ctx)
+	if _, err := connection.Exec(ctx, "create table if not exists notes (body text)"); err != nil {
+		return 0, err
+	}
+	if _, err := connection.Exec(ctx, "insert into notes values ($1)", in.Body); err != nil {
+		return 0, err
+	}
+	var count int
+	err = connection.QueryRow(ctx, "select count(*) from notes").Scan(&count)
+	return count, err
+}, lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{db}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 Create the database and call the function. `--wait` returns once the database
 is ready:
 
 ```bash
-uv run lazycloud database create shop --engine postgres --wait
-uv run lazycloud run shop:add_note "first note"
+lazycloud database create shop --engine postgres --wait
 ```
 
-The call prints the number of notes. `Postgres("shop")` only names the
-database. A deploy or a run creates a declared database the workspace doesn't
-have yet, so `database create` is optional. The workload connects once the
-database is ready, and `db.wait()` blocks until then. An existing database
-keeps the size and disk it has.
+```bash
+lazycloud run app:add_note "first note"
+```
 
-`Postgres("shop", size="medium", disk="50Gi")` picks a [size](#sizes) and a
-disk. Left out, the size is `small` and the disk is the platform's default.
+The call prints the number of notes. The `Postgres` in your code only names the
+database. A deploy or a run creates a declared database the workspace doesn't have
+yet, so `database create` is optional. The workload connects once the database is
+ready.
+
+`size` and `disk` pick a [size](#sizes), such as `"medium"`, and a disk, such as
+`"50Gi"`. Left out, the size is `small` and the disk is the platform's default. An
+existing database keeps the size and disk it has.
+
+Your code can also operate a database, with the operations this page names for the
+CLI. In Python they are methods of the database, such as `db.wait()`. In Go they are
+methods of `db.Manage()`, such as `db.Manage().Wait(ctx)`.
 
 ## Valkey
 
-`Valkey` takes the same arguments. With `cache=True` it has no disk and starts
-empty after a restart, which fits data you can rebuild. Save this as
-`hits.py`:
+`Valkey` takes the same options. As a cache it has no disk and starts empty after a
+restart, which fits data you can rebuild. Save this in a folder of its own, as
+`hits/app.py` or `hits/app.go`:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image, Valkey
 
 app = App("hits")
@@ -73,31 +130,77 @@ def count_hit(page: str) -> int:
     return client.incr(f"hits:{page}")
 ```
 
-```bash
-uv run lazycloud database create hits --engine valkey --cache --wait
-uv run lazycloud run hits:count_hit home
+```go Go
+package main
+
+import (
+	"context"
+
+	"github.com/valkey-io/valkey-go"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app   = lazycloud.NewApp("hits")
+	cache = lazycloud.Valkey{Name: "hits", Cache: true}
+)
+
+type Hit struct {
+	Page string `json:"page"`
+}
+
+var countHit = app.Function("count_hit", func(ctx context.Context, in Hit) (int64, error) {
+	url, err := cache.URL()
+	if err != nil {
+		return 0, err
+	}
+	options, err := valkey.ParseURL(url)
+	if err != nil {
+		return 0, err
+	}
+	client, err := valkey.NewClient(options)
+	if err != nil {
+		return 0, err
+	}
+	defer client.Close()
+	return client.Do(ctx, client.B().Incr().Key("hits:"+in.Page).Build()).AsInt64()
+}, lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{cache}})
+
+func main() { lazycloud.Main(nil, app) }
 ```
 
-Without `cache=True`, Valkey keeps its data on a disk like Postgres does. A
+</CodeGroup>
+
+```bash
+lazycloud database create hits --engine valkey --cache --wait
+```
+
+```bash
+lazycloud run hits.app:count_hit home
+```
+
+Without the `cache` option, Valkey keeps its data on a disk like Postgres does. A
 [map](/concepts/queues-maps#map) covers simple shared keys and values without
 a database at all.
 
 ## Connect from a workload
 
-`databases=[db]` on a function, endpoint, pod, devbox, or sandbox gives that
-workload two [secrets](/concepts/secrets) as environment variables. For a
-database named `shop` they are `LAZYCLOUD_DB_SHOP_URL`, the connection URL
-with the password in it, and `LAZYCLOUD_DB_SHOP_PASSWORD`. A hyphen in the
-name becomes an underscore. Inside the workload `db.url` and `db.password`
-read them, and `db.url_secret` and `db.password_secret` return the two names.
+Listing a database in the `databases` of a function, endpoint, pod, devbox, or
+sandbox gives that workload two [secrets](/concepts/secrets) as environment
+variables. For a database named `shop` they are `LAZYCLOUD_DB_SHOP_URL`, the
+connection URL with the password in it, and `LAZYCLOUD_DB_SHOP_PASSWORD`. A hyphen
+in the name becomes an underscore. Inside the workload, `url` and `password` on the
+database read them, and `url_secret` and `password_secret` return the two names.
+Reading them in a workload that doesn't list the database is an error.
 
 That URL reaches the database inside the platform and works only from the
 workspace's containers. Without a [public address](#public-address), your own
 machine reaches the database through a workload, such as a
 [devbox](/concepts/dev-machines) that lists it.
 
-A workload with `block_network=True` or an `allow_list` can't reach a
-database by name in this version.
+A workload with `block_network` or an `allow_list` can't reach a database by name in
+this version.
 
 Each container opens its own connections. With an
 [autoscaler](/concepts/scaling#more-containers), a small pool in each
@@ -105,34 +208,39 @@ container keeps the total under the database's limit.
 
 ## High availability
 
-`high_availability=True` adds a standby, a second machine with its own disk
+High availability adds a standby, a second machine with its own disk
 in another availability zone of the same region, that copies the primary as
 it writes. When the primary's machine or zone fails, LazyCloud promotes the
 standby and the URL reaches it. The URL and the secrets stay the same, so a
 workload reconnects and carries on. A database is a single machine unless you
 turn it on.
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Postgres
 
 db = Postgres("shop", high_availability=True)
 ```
 
-`Valkey` takes the same argument.
-
-An existing database keeps the setting it has, and `database update`
-changes it:
-
-```bash
-uv run lazycloud database update shop --high-availability
-uv run lazycloud database get shop
+```go Go
+var db = lazycloud.Postgres{Name: "shop", HighAvailability: true}
 ```
 
-`--no-high-availability` removes the standby and its disk. `get` lists each
-node with its role, state, and zone, and how far the standby is behind. In
-Python, `db.update(high_availability=True)` does the same. A deploy that
-declares `high_availability=True` for a database without a standby stops and
-names the command that turns it on.
+</CodeGroup>
+
+`Valkey` takes the same option. An existing database keeps the setting it has, and
+an update changes it:
+
+```bash
+lazycloud database update shop --high-availability
+lazycloud database get shop
+```
+
+`--no-high-availability` removes the standby and its disk. `get` lists each node
+with its role, state, and zone, and how far the standby is behind. A deploy that
+declares high availability for a database without a standby stops and names the
+command that turns it on.
 
 What a failover can lose depends on the engine:
 
@@ -156,12 +264,13 @@ machine that isn't once the other node has caught up.
 
 ### Read from the standby
 
-The standby serves reads. A workload that lists a
-database declared with `high_availability=True` gets a third secret,
-`LAZYCLOUD_DB_SHOP_RO_URL`, which `db.read_url` reads. Save
-this as `reads.py`:
+The standby serves reads. A workload that lists a database declared with high
+availability gets a third secret, `LAZYCLOUD_DB_SHOP_RO_URL`, which `read_url`
+reads. Save this as `reads/app.py` or `reads/app.go`:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image, Postgres
 
 app = App("reads")
@@ -179,8 +288,44 @@ def count_notes() -> int:
         return connection.execute("select count(*) from notes").fetchone()[0]
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app = lazycloud.NewApp("reads")
+	db  = lazycloud.Postgres{Name: "shop", HighAvailability: true}
+)
+
+var countNotes = app.Function("count_notes", func(ctx context.Context, _ lazycloud.None) (int, error) {
+	url, err := db.ReadURL()
+	if err != nil {
+		return 0, err
+	}
+	connection, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return 0, err
+	}
+	defer connection.Close(ctx)
+	var count int
+	err = connection.QueryRow(ctx, "select count(*) from notes").Scan(&count)
+	return count, err
+}, lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{db}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 ```bash
-uv run lazycloud run reads:count_notes
+lazycloud run reads.app:count_notes
 ```
 
 Reads from the standby can lag the primary, so a row written a moment ago
@@ -197,7 +342,9 @@ Every database has a `default` credential, the database's first user
 password is the one in `LAZYCLOUD_DB_SHOP_URL`. More credentials give a client a user and
 password of its own, such as a read-only user for a reporting job:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Image, Postgres
 
 app = App("reports")
@@ -216,7 +363,44 @@ def count_notes() -> int:
         return connection.execute("select count(*) from notes").fetchone()[0]
 ```
 
-`databases=[reports]` gives the workload `LAZYCLOUD_DB_SHOP__REPORTS_URL`, and
+```go Go
+package main
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app     = lazycloud.NewApp("reports")
+	db      = lazycloud.Postgres{Name: "shop"}
+	reports = db.Credential("reports", lazycloud.ReadOnly)
+)
+
+var countNotes = app.Function("count_notes", func(ctx context.Context, _ lazycloud.None) (int, error) {
+	url, err := reports.URL()
+	if err != nil {
+		return 0, err
+	}
+	connection, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return 0, err
+	}
+	defer connection.Close(ctx)
+	var count int
+	err = connection.QueryRow(ctx, "select count(*) from notes").Scan(&count)
+	return count, err
+}, lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{reports}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
+Listing `reports` gives the workload `LAZYCLOUD_DB_SHOP__REPORTS_URL`, and
 `LAZYCLOUD_DB_SHOP__REPORTS_RO_URL` when the database declares high availability,
 instead of the default credential's secrets. A deploy creates a declared
 credential the database lacks and never changes one that exists. Access is
@@ -237,9 +421,9 @@ starts with a letter, and doesn't end in `_ro` or `_public`. `default`,
 `postgres`, and names starting with `lazycloud` or `pg_` are taken.
 
 ```bash
-uv run lazycloud database credential create shop reports --access read_only
-uv run lazycloud database credential rotate shop reports
-uv run lazycloud database credential delete shop reports
+lazycloud database credential create shop reports --access read_only
+lazycloud database credential rotate shop reports
+lazycloud database credential delete shop reports
 ```
 
 Rotating gives the credential a new password at once. Open sessions keep
@@ -247,27 +431,34 @@ running, and LazyCloud replaces the containers of each workload that receives
 the credential's secrets so they start with the new one; `rotate` lists them.
 Leaving the name out rotates `default`. Deleting a credential ends its
 sessions, and LazyCloud refuses it while a deployed workload receives its
-secrets. `default` can be rotated but not deleted. In Python,
-`db.create_credential`, `db.rotate_credential`, `db.delete_credential`, and
-`db.credentials` do the same.
+secrets. `default` can be rotated but not deleted. In code, `create_credential()`,
+`rotate_credential()`, `delete_credential()`, and `credentials()` do the same.
 
 ## Public address
 
 A database made from code or the CLI has no address outside its workspace
 unless you ask for one. The dashboard's create dialog asks for one unless you
-clear **Public address**. `public=True` puts a database on the internet,
-behind TLS and its password:
+clear **Public address**. The `public` option puts a database on the internet, behind
+TLS and its password:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Postgres
 
 db = Postgres("shop", public=True)
 ```
 
+```go Go
+var db = lazycloud.Postgres{Name: "shop", Public: true}
+```
+
+</CodeGroup>
+
 ```bash
-uv run lazycloud database update shop --public
-uv run lazycloud database url shop
-uv run lazycloud database url shop --credential reports --read
+lazycloud database update shop --public
+lazycloud database url shop
+lazycloud database url shop --credential reports --read
 ```
 
 `update --public` opens the address of an existing database, and
@@ -278,8 +469,8 @@ primary through a failover. Closing the address and opening it again gives
 the database a new public host.
 
 A public address fits a client outside LazyCloud, such as a migration tool on
-your machine. Workloads that list the database in `databases=` keep reaching
-it inside the platform. Code in LazyCloud that uses a public URL directly
+your machine. Workloads that list the database in `databases` keep reaching it
+inside the platform. Code in LazyCloud that uses a public URL directly
 still works, but its traffic goes through the edge and bills as egress.
 Before turning it on, it helps to know what it exposes:
 
@@ -309,23 +500,53 @@ These are the sizes today. One CPU is one vCPU on the machines databases run
 on. A database can use more CPU than its size while the machine has some
 idle, and memory is a hard limit without swap. Disk IO scales with the size,
 up to what the disk itself allows.
-`uv run lazycloud database options` prints the current sizes with what each
+`lazycloud database options` prints the current sizes with what each
 costs a month, the engine versions and ports, and the smallest, largest, and
 default disk. It also says whether your workspace can have a database, and
 why not when it can't.
 
-`db.resize("medium")` or `lazycloud database resize` moves a database to
-another size, which restarts its engine. With high availability the standby
-moves first and then takes over, so connections drop once. `db.grow("50Gi")` or
-`lazycloud database grow` enlarges the disk while the database runs. A disk
-never shrinks.
+Resizing moves a database to another size, which restarts its engine. With high
+availability the standby moves first and then takes over, so connections drop once.
+Growing enlarges the disk while the database runs. A disk never shrinks. With auto
+growth a disk enlarges itself as it fills, up to a limit, which suits a database
+whose data keeps growing:
 
-With auto growth a disk enlarges itself as it fills, which suits a database
-whose data keeps growing. `db.update(disk_limit="200Gi")` or
-`lazycloud database update shop --disk-limit 200Gi` turns it on with the size
-the disk never grows past, and `db.update(auto_grow=False)` or
-`--no-auto-grow` turns it off. In the dashboard, Configure on a database's
-Disk row has the disk size, an Auto growth toggle, and the limit.
+```bash
+lazycloud database resize shop medium
+lazycloud database grow shop 50Gi
+lazycloud database update shop --disk-limit 200Gi   # turn auto growth on
+lazycloud database update shop --no-auto-grow
+```
+
+The same from code:
+
+<CodeGroup>
+
+```python Python
+db.resize("medium")
+db.grow("50Gi")
+db.update(disk_limit="200Gi")   # turn auto growth on
+db.update(auto_grow=False)
+```
+
+```go Go
+changes := []lazycloud.DatabaseChange{
+	{Size: new("medium")},
+	{DiskGiB: new(int32(50))},
+	{AutoGrowGiB: new(int32(200))}, // turn auto growth on
+	{AutoGrowGiB: new(int32(0))},   // and off
+}
+for _, change := range changes {
+	if _, err := db.Manage().Update(ctx, change); err != nil {
+		return err
+	}
+}
+```
+
+</CodeGroup>
+
+In the dashboard, Configure on a database's Disk row has the disk size, an Auto
+growth toggle, and the limit.
 
 A disk that is about 80% full grows by a tenth of its size, at least 10 GiB,
 and never past the limit. There is one growth every six hours at most, so
@@ -375,19 +596,19 @@ storage up to twice the disk's size is included. Past that, each kept backup
 bills at the storage rate for the data it holds:
 
 ```bash
-uv run lazycloud database backup create shop
-uv run lazycloud database backup list shop
+lazycloud database backup create shop
+lazycloud database backup list shop
 ```
 
 A restore always makes a new database, so the original keeps running while
 you check the copy:
 
 ```bash
-uv run lazycloud database backup restore BACKUP_ID shop-restored
+lazycloud database backup restore BACKUP_ID shop-restored
 ```
 
 The new database has its own name and its own secrets, and a workload moves
-to it by listing it in `databases=`.
+to it by listing it in `databases`.
 
 Deleting a database takes a final backup first and, once it is ready, removes
 the database's earlier backups. `backup list` shows the final one after
@@ -395,9 +616,11 @@ the database is gone, and it stays, and bills for the data it holds, until you d
 `backup delete`. `--no-final-backup` skips it, so no backup is left. A cache
 has nothing to back up.
 
-The same operations exist in Python:
+The same from code:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import Postgres
 
 db = Postgres("shop")
@@ -406,10 +629,26 @@ restored = Postgres("shop-restored").restore(latest.id)
 print(restored.status.phase)
 ```
 
-This runs on your machine against the selected workspace, and it needs a
-backup whose state is `ready`. `db.backup()` takes one. `get`, `wait`,
-`start`, `stop`, `resize`, `grow`, `update`, `delete`, and `logs` work the
-same way, and the [CLI reference](/cli/databases) lists the matching commands.
+```go Go
+db := lazycloud.Postgres{Name: "shop"}
+for backup, err := range db.Manage().Backups(ctx) { // newest first
+	if err != nil {
+		return err
+	}
+	restored, err := lazycloud.Postgres{Name: "shop-restored"}.Manage().Restore(ctx, backup.ID.String())
+	if err != nil {
+		return err
+	}
+	fmt.Println(restored.Status.Phase)
+	break
+}
+```
+
+</CodeGroup>
+
+This runs on your machine against the selected workspace, and it needs a backup
+whose state is `ready`. `backup()` takes one, and the
+[CLI reference](/cli/databases) lists the other operations.
 
 ## Pricing
 
@@ -425,14 +664,14 @@ the compute costs one and a half times as much. In a
 the disks and backups, and the management fee halves for the standby the
 same way.
 
-`uv run lazycloud database options` and the dashboard's size picker show what
+`lazycloud database options` and the dashboard's size picker show what
 each size costs over a 730-hour month, with and without high availability.
 
 A database's disk counts toward the plan's cap on
 [disks](/concepts/disks#pricing), and so does its standby's. A database with a
 disk needs a paid plan. A cache has no disk and runs on any plan.
 
-## Use an outside service for data you can't lose
+## Use an outside service for data you can't lose {#use-an-outside-service-for-data-you-cant-lose}
 
 A managed database here keeps daily backups and has no point-in-time
 recovery. High availability covers a failed machine, disk or zone. It doesn't cover a
@@ -442,7 +681,9 @@ A database service with point-in-time recovery fits that data. The
 connection URL it gives you goes in a secret, and each workload that lists
 the secret reads it from its environment:
 
-```python
+<CodeGroup>
+
+```python Python
 import os
 
 from lazycloud import App, Image, Secret
@@ -462,8 +703,41 @@ def count_orders() -> int:
         return connection.execute("select count(*) from orders").fetchone()[0]
 ```
 
+```go Go
+package main
+
+import (
+	"context"
+	"os"
+
+	"github.com/jackc/pgx/v5"
+
+	lazycloud "github.com/AmbientWare/lazycloud-go"
+)
+
+var (
+	app         = lazycloud.NewApp("shop")
+	databaseURL = lazycloud.Secret{Name: "DATABASE_URL"}
+)
+
+var countOrders = app.Function("count_orders", func(ctx context.Context, _ lazycloud.None) (int, error) {
+	connection, err := pgx.Connect(ctx, os.Getenv(databaseURL.Name))
+	if err != nil {
+		return 0, err
+	}
+	defer connection.Close(ctx)
+	var count int
+	err = connection.QueryRow(ctx, "select count(*) from orders").Scan(&count)
+	return count, err
+}, lazycloud.FunctionOptions{Secrets: []string{databaseURL.Name}})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
+
 ```bash
-uv run lazycloud secret create DATABASE_URL "$DATABASE_URL"
+lazycloud secret create DATABASE_URL "$DATABASE_URL"
 ```
 
 The [weekly reports example](/examples/weekly-reports) reads Postgres this way.
@@ -483,7 +757,9 @@ A few things hold from the LazyCloud side:
 A [pod](/concepts/pods) with a [disk](/concepts/disks) runs any database
 image, which fits an engine or an extension the managed databases don't have:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import App, Disk, Image, Secret
 
 app = App("shop")
@@ -502,6 +778,33 @@ db = app.pod(
     authorized=True,
 )
 ```
+
+```go Go
+package main
+
+import lazycloud "github.com/AmbientWare/lazycloud-go"
+
+var (
+	app      = lazycloud.NewApp("shop")
+	password = lazycloud.Secret{Name: "POSTGRES_PASSWORD"}
+)
+
+var db = app.Pod("db", lazycloud.PodOptions{
+	Image:       &lazycloud.Image{Base: "postgres:17"},
+	Ports:       map[string]int{"postgres": 5432},
+	Env:         map[string]string{"PGDATA": "/var/lib/postgresql/data/pgdata"},
+	Secrets:     []string{password.Name},
+	Disks:       []lazycloud.Disk{{Name: "shop-db", Size: "20Gi", MountPath: "/var/lib/postgresql/data"}},
+	Memory:      "1Gi",
+	KeepWarm:    new(lazycloud.KeepWarmAlways),
+	Preemptible: new(false),
+	Authorized:  new(true),
+})
+
+func main() { lazycloud.Main(nil, app) }
+```
+
+</CodeGroup>
 
 Other workloads reach it at `db.shop.internal:5432`, the name a deployed pod
 has [inside its workspace](/concepts/pods#reach-a-pod-from-your-other-workloads).

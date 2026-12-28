@@ -72,7 +72,7 @@ func TestChangeListenerSurvivesIdleAndRecoversFromALostConnection(t *testing.T) 
 	dbtest.Exec(t, f.pool, "select pg_terminate_backend($1)", pid)
 	select {
 	case <-sub.Reset():
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("a lost listener did not reset the stream")
 	}
 	if reason := sub.TakeReset(); reason != observability.ResetMissed {

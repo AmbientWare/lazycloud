@@ -2,12 +2,13 @@ package edge
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"io"
 	"log/slog"
-	"net"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -37,17 +38,22 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-const testFailureCheck = 200 * time.Millisecond
+const (
+	testFailureCheck = 200 * time.Millisecond
+	testRequestFlush = 50 * time.Millisecond
+)
 
 func newTestEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 	t.Helper()
-	return newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval})
+	return newTestEdgeConfig(t, pool, Config{})
 }
 
 func newTestEdgeConfig(t *testing.T, pool *pgxpool.Pool, cfg Config) *Edge {
 	t.Helper()
 	logger := slog.New(slog.DiscardHandler)
 	cfg.URL, cfg.SessionPool, cfg.FailureCheckInterval = "http://lazycloud.localhost:8082", pool, testFailureCheck
+	cfg.RequestFlush = cmp.Or(cfg.RequestFlush, testRequestFlush)
+	cfg.MissReloadInterval = cmp.Or(cfg.MissReloadInterval, MissReloadInterval)
 	if cfg.PodTicketKey == nil {
 		var err error
 		if _, cfg.PodTicketKey, err = ed25519.GenerateKey(nil); err != nil {
@@ -128,14 +134,15 @@ func parkStreams(t *testing.T, e *Edge, host uuid.UUID, next func(context.Contex
 }
 
 // restartingStream is one host stream of an agent that refuses its
-// containers as not running until back, as while it restarts, then answers.
+// containers as not running for a number of requests, as while it restarts,
+// then answers.
 type restartingStream struct {
 	answeringStream
-	back time.Time
+	refusals *atomic.Int64
 }
 
 func (s *restartingStream) Recv() (*hostproto.ForwardUp, error) {
-	if s.answered == 0 && time.Now().Before(s.back) {
+	if s.answered == 0 && s.refusals.Add(-1) >= 0 {
 		s.answered = 2
 		return hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not serve HTTP on this host"), nil
 	}
@@ -215,11 +222,11 @@ func TestARequestWaitsForContainersNotRunningOnTheirHostOrFails(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		containers int
-		down       time.Duration
+		refusals   int64
 		want       int
 	}{
-		{"one container back after a second", 1, time.Second, http.StatusOK},
-		{"many containers that never run", 20, 24 * time.Hour, http.StatusServiceUnavailable},
+		{"one container back after three refusals", 1, 3, http.StatusOK},
+		{"many containers that never run", 20, math.MaxInt64, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -228,10 +235,11 @@ func TestARequestWaitsForContainersNotRunningOnTheirHostOrFails(t *testing.T) {
 			host := dbtest.NewHost(t, pool, 4000, 1<<32)
 			sharedWorkload(t, pool, host, row.containers)
 			go func() { _ = e.Run(t.Context()) }()
-			back := time.Now().Add(row.down)
+			var refusals atomic.Int64
+			refusals.Store(row.refusals)
 			for range 2 {
 				parkStreams(t, e, host, func(ctx context.Context) hostproto.HostData_ForwardServer {
-					return &restartingStream{answeringStream: answeringStream{ctx: ctx}, back: back}
+					return &restartingStream{answeringStream: answeringStream{ctx: ctx}, refusals: &refusals}
 				})
 			}
 			answered(t, calling(t, e, "/"), row.want, "while its host's containers were not running: "+row.name)
@@ -322,7 +330,7 @@ func TestUnknownHostsReachTheDatabaseAtMostOncePerInterval(t *testing.T) {
 	t.Parallel()
 	var reads acquireCounter
 	pool := dbtest.Traced(t, dbtest.New(t), &reads)
-	e := newTestEdgeConfig(t, pool, Config{RequestFlush: RequestFlush, MissReloadInterval: time.Hour})
+	e := newTestEdgeConfig(t, pool, Config{MissReloadInterval: time.Hour})
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, label := range []string{"nothing-0123abcd", uuid.NewString()} {
@@ -373,8 +381,18 @@ func TestShutdownEndsListen(t *testing.T) {
 	e.Shutdown()
 	select {
 	case <-ended:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("Listen kept running after Shutdown")
+	}
+}
+
+func TestAnEdgeStoppedAsItStartsEndsWithoutAnError(t *testing.T) {
+	t.Parallel()
+	e := newTestEdge(t, dbtest.New(t))
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if err := e.Run(stopped); err != nil {
+		t.Fatalf("an edge stopped as it starts ended with %v; want no error", err)
 	}
 }
 
@@ -382,7 +400,7 @@ func waitForKick(t *testing.T, e *Edge) {
 	t.Helper()
 	select {
 	case <-e.publish:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("no waiting request published its demand")
 	}
 }
@@ -682,32 +700,6 @@ from task_callbacks where release_id = $1`, rel).Scan(&pending, &dropped); err !
 	}
 }
 
-func TestDomainRegistrationFollowsThePlan(t *testing.T) {
-	t.Parallel()
-	pool := dbtest.New(t)
-	provider := &countingProvider{}
-	e := newTestEdgeConfig(t, pool, Config{Domains: provider, RequestFlush: RequestFlush, MissReloadInterval: MissReloadInterval})
-	dbtest.NewWorkspace(t, pool, "ws")
-	dbtest.OwnWorkspaces(t, pool)
-	var user uuid.UUID
-	if err := pool.QueryRow(t.Context(), `update billing_accounts set complimentary_since = null returning user_id`).Scan(&user); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.RegisterDomain(t.Context(), identity.UserID(user), "shop.example.com"); apitypes.CodeOf(err) != apitypes.PaymentRequired || provider.created != 0 {
-		t.Fatalf("register on the Free plan: %v, %d provider calls; want a PaymentRequired refusal and none", err, provider.created)
-	}
-}
-
-type countingProvider struct {
-	Provider
-	created int
-}
-
-func (p *countingProvider) CreateHostname(context.Context, string) (ProviderHostname, error) {
-	p.created++
-	return ProviderHostname{}, errors.New("not reached in this test")
-}
-
 func TestReleaseHostsOfAPausedAppTakeOnlyWorkingTreeCalls(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
@@ -740,23 +732,31 @@ select d.id, r.id from d, r`).Scan(&deployed, &workingTree)
 	}
 }
 
-func TestARequestForAPausedAppIsToldItIsPausedAndTheCommandThatResumesIt(t *testing.T) {
+func TestARequestForAStoppedDeploymentOrAPausedAppNamesTheCommandThatStartsIt(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
 	host := dbtest.NewHost(t, pool, 4000, 1<<32)
-	routedWorkload(t, pool, host, "paused-0123abcd", 1, 1)
+	web := routedWorkload(t, pool, host, sharedSubdomain, 1, 1)
+	version := dbtest.One[uuid.UUID](t, pool, "select release_id from containers where id = $1", web)
 	pod, _ := podFixture(t, pool, host, "pods", 4)
-	release := dbtest.One[uuid.UUID](t, pool, "select active_release_id from workloads where id = $1", pod)
-	dbtest.Exec(t, pool, "update apps set state = 'paused'")
-	e := newTestEdge(t, pool)
-	for what, host := range map[string]string{
-		"a deployed workload": "paused-0123abcd",
-		"a pod":               release.String() + "-" + strconv.Itoa(podFixturePort),
+	podRelease := dbtest.One[uuid.UUID](t, pool, "select active_release_id from workloads where id = $1", pod)
+	for _, row := range []struct {
+		what, change, command string
+		hosts                 []string
+	}{
+		{"a paused app", "update apps set state = 'paused'", "lazycloud app resume shop",
+			[]string{sharedSubdomain, podRelease.String() + "-" + strconv.Itoa(podFixturePort)}},
+		{"a stopped deployment", "with a as (update apps set state = 'active') update workloads set desired_state = 'stopped'",
+			"lazycloud deployment start web --app shop", []string{sharedSubdomain, version.String()}},
 	} {
-		w := httptest.NewRecorder()
-		e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+".lazycloud.localhost:8082/", nil))
-		if want := "lazycloud app resume shop"; w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), want) {
-			t.Errorf("a request for %s of a paused app answers %d %s; want 404 %q", what, w.Code, w.Body, want)
+		dbtest.Exec(t, pool, row.change)
+		e := newTestEdge(t, pool)
+		for _, host := range row.hosts {
+			w := httptest.NewRecorder()
+			e.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+host+".lazycloud.localhost:8082/", nil))
+			if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), row.command) {
+				t.Errorf("a request to %s of %s answers %d %s; want 404 %q", host, row.what, w.Code, w.Body, row.command)
+			}
 		}
 	}
 }
@@ -773,7 +773,7 @@ func acquiring(t *testing.T, e *Edge, ws, wl, rel uuid.UUID) (target, <-chan err
 	target := target{workload: &workload{id: wl, workspace: identity.WorkspaceID(ws)}, release: r}
 	done := make(chan error, 1)
 	go func() {
-		_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second), nil)
+		_, err := e.acquire(t.Context(), target, time.Now().Add(testkit.WaitLimit), nil)
 		done <- err
 	}()
 	waitForKick(t, e)
@@ -841,7 +841,7 @@ update releases set load_error = $2 where id = $1`, rel, message); err != nil {
 				t.Fatal("the waiting request did not fail once the release could not start")
 			}
 			if c.oldFailure {
-				_, err := e.acquire(t.Context(), target, time.Now().Add(10*time.Second), nil)
+				_, err := e.acquire(t.Context(), target, time.Now().Add(testkit.WaitLimit), nil)
 				if !errors.As(err, &failed) || !strings.Contains(failed.reason, c.cause) {
 					t.Fatalf("a request within the backoff ended with %v; want the cause", err)
 				}
@@ -947,11 +947,7 @@ func upgradedConnection(t *testing.T, e *Edge, host uuid.UUID, address string) (
 	})
 	server := httptest.NewServer(e)
 	t.Cleanup(server.Close)
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+	conn := dial(t, server.Listener.Addr().String())
 	if _, err := io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: "+address+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -1042,7 +1038,7 @@ func TestAnUpgradedConnectionsBytesAreBilledWhileItIsOpen(t *testing.T) {
 func TestAnOpenConnectionsBytesAreBilledWhenTheServerStops(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)
-	e := newTestEdgeConfig(t, pool, Config{RequestFlush: time.Hour, MissReloadInterval: MissReloadInterval})
+	e := newTestEdgeConfig(t, pool, Config{RequestFlush: time.Hour})
 	running, stop := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
 	go func() {

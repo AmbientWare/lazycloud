@@ -52,6 +52,10 @@ func NewTestHost(t *testing.T, pool *pgxpool.Pool, h TestHost) HostID {
 	if h.InstanceID != "" {
 		instance = &h.InstanceID
 	}
+	silent := h.SeenAgo
+	if silent == 0 {
+		silent = -time.Hour
+	}
 	var id uuid.UUID
 	err := pool.QueryRow(t.Context(), `
 insert into hosts (name, token_hash, state, last_seen_at, kind, provider, phase, cpu_millis, memory_bytes, gpu_type, gpu_count,
@@ -61,7 +65,7 @@ values ('h', case when $13 then null else sha256(random()::text::bytea) end,
         case when $13 then null else now() - make_interval(secs => $14) end, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
         case when $12::text is null then null else now() end)
 returning id`, string(h.Kind), string(h.Provider), string(h.Phase), h.CPU, h.Memory, h.GPUType, h.GPUCount, market,
-		h.Region, h.Zone, h.ZoneID, instance, h.Unenrolled, h.SeenAgo.Seconds()).Scan(&id)
+		h.Region, h.Zone, h.ZoneID, instance, h.Unenrolled, silent.Seconds()).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert host: %v", err)
 	}

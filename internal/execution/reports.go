@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
 // ReportPhase is what a host observed of a container.
@@ -45,6 +46,7 @@ type ContainerReport struct {
 	// ObservedAt is when the host took the report. A ready report loses
 	// running attempts that started before it and are missing from Running.
 	ObservedAt time.Time
+	Changes    *storage.Digest
 }
 
 // ReportActions are commands the host must receive because of what it
@@ -98,6 +100,11 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 				return fmt.Errorf("record volume wait end: %w", err)
 			}
 		}
+		if report.Phase != ReportExited {
+			if err := recordChanges(ctx, tx, row, report); err != nil {
+				return err
+			}
+		}
 		switch report.Phase {
 		case ReportPreparing, ReportStarting, ReportWaitingForVolume:
 		case ReportReady:
@@ -128,6 +135,13 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 			exit := ContainerExit{Reason: StopCrashed}
 			if report.Exit != nil {
 				exit = *report.Exit
+			}
+			if !row.buildContainer() {
+				superseded, err := q.ChangesSuperseded(ctx, ChangesSupersededParams{ReleaseID: *row.ReleaseID, Changes: digestBytes(report.Changes)})
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return fmt.Errorf("read the preview's changes: %w", err)
+				}
+				exit.Superseded = superseded
 			}
 			return e.containerExited(ctx, tx, report.Container, exit)
 		case ReportUnhealthy:

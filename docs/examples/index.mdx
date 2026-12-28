@@ -5,8 +5,10 @@ description: "Nine working projects built on LazyCloud: websites, business tools
 
 Each guide shows one working project, which workloads it is made of, why each
 one runs where it does, and how to run it. What you read is what you
-download. The newer guides open with the request a person gave their coding
-agent, then walk through what the agent wrote.
+download. Several guides open with the request a person gave their coding
+agent, then walk through what the agent wrote. Each project comes in Python and
+in Go, except the image studio and the LoRA fine-tune: the model libraries they
+use exist for Python, and an app in any language can call what they deploy.
 
 <CardGroup cols={2}>
   <Card
@@ -76,23 +78,39 @@ agent, then walk through what the agent wrote.
 
 ## Set up the examples
 
-```bash
+<CodeGroup>
+
+```bash Python
 uv tool install lazycloud-client
 lazycloud example list
-lazycloud example download image-studio
-cd image-studio
+lazycloud example download company-site
+cd company-site
 uv sync
-uv run lazycloud stack init
-uv run lazycloud login
+lazycloud stack init
+lazycloud login
 ```
 
+```bash Go
+uv tool install lazycloud-client
+lazycloud example list --language go
+lazycloud example download company-site --language go
+cd company-site
+go mod tidy
+lazycloud stack init
+lazycloud login
+```
+
+</CodeGroup>
+
 The download pins the SDK to the CLI you installed, and each guide's commands
-run from the project directory. Commit the `uv.lock` that `uv sync` writes,
-since remote images install from it. GPU libraries install only in those
-images, so your machine needs no GPU. With several workspaces,
-`uv run lazycloud workspace use <name>` picks one. GPU examples need credit
-and GPU access, both under Settings, then Billing. Volumes and artifacts
-outlast a run, and each guide ends with the commands that remove them.
+run from the project directory. The setup writes a lockfile, `uv.lock` or
+`go.sum`, that belongs in version control. The Go projects need Go 1.27 or newer
+on your machine; uv fetches the version of Python the others need. GPU libraries
+install only in remote images, so your machine needs no GPU. With several
+workspaces, `lazycloud workspace use <name>` picks one. GPU examples need credit
+and GPU access, both under Settings, then Billing. Volumes and artifacts outlast
+a run, and each guide ends with the commands that remove them.
 
 The catalog also has `quickstart`, with its own README.
-`lazycloud example download all` writes every project.
+`lazycloud example download all` writes every Python project, and with
+`--language go` every Go one.

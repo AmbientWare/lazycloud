@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -25,21 +24,37 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-const busybox = "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
+const (
+	busybox     = "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
+	pythonImage = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
+)
 
 func dockerTest(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is not installed")
 	}
-	if _, err := testkit.Docker(t, "image", "inspect", busybox); err != nil {
-		testkit.MustDocker(t, "pull", busybox)
-	}
+	pullImage(t, busybox)
 	bin, err := supervisortest.Build(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return bin
+}
+
+func pullImage(t *testing.T, image string) {
+	t.Helper()
+	if _, err := testkit.Docker(t, "image", "inspect", image); err != nil {
+		testkit.MustDocker(t, "pull", image)
+	}
+}
+
+func frameLogger(t *testing.T) string {
+	t.Helper()
+	pullImage(t, pythonImage)
+	name := runContainer(t, pythonImage, "python3", "-uc", supervisortest.FrameLogger)
+	supervisortest.Arrived(t, name, "listening")
+	return name
 }
 
 func uniqueName(prefix string) string {
@@ -131,13 +146,8 @@ for _ in range(3):
 // mislabel their protocol, on a runtime that offers packet sockets.
 func rawFramesAreDropped(t *testing.T, bin string) {
 	t.Helper()
-	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	if _, err := testkit.Docker(t, "image", "inspect", python); err != nil {
-		testkit.MustDocker(t, "pull", python)
-	}
-	target := runContainer(t, python, "python3", "-uc",
-		"import socket\ns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\ns.bind(('0.0.0.0', 9999))\nwhile True: print(s.recv(100).decode(), flush=True)")
-	subject := runContainer(t, python, "sleep", "300")
+	target := frameLogger(t)
+	subject := runContainer(t, pythonImage, "sleep", "300")
 	send := func(payload string) {
 		out, err := testkit.Docker(t, "exec", subject, "python3", "-c", rawFrame,
 			supervisortest.NetworkField(t, target, "IPAddress"), supervisortest.NetworkField(t, target, "MacAddress"), supervisortest.NetworkField(t, subject, "IPAddress"), supervisortest.NetworkField(t, subject, "MacAddress"), payload)
@@ -169,12 +179,8 @@ func rawFramesAreDropped(t *testing.T, bin string) {
 
 func TestNetfilterDropsFramesFromAnotherSender(t *testing.T) {
 	bin := dockerTest(t)
-	const python = "docker.io/library/python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
-	if _, err := testkit.Docker(t, "image", "inspect", python); err != nil {
-		testkit.MustDocker(t, "pull", python)
-	}
-	target := runContainer(t, python, "python3", "-uc", supervisortest.FrameLogger)
-	subject := runContainer(t, "--cap-add", "NET_ADMIN", python, "sleep", "300")
+	target := frameLogger(t)
+	subject := runContainer(t, "--cap-add", "NET_ADMIN", pythonImage, "sleep", "300")
 	own := supervisortest.NetworkField(t, subject, "IPAddress")
 	send := func(kind, ip, hardware, payload string) {
 		if out, err := testkit.Docker(t, "exec", subject, "python3", "-c", supervisortest.CraftedFrame, kind, supervisortest.NetworkField(t, target, "IPAddress"), supervisortest.NetworkField(t, target, "MacAddress"), ip, hardware, payload); err != nil {
@@ -204,7 +210,7 @@ func TestNetfilterDropsFramesFromAnotherSender(t *testing.T) {
 		}
 	}
 
-	observer := runContainer(t, python, "python3", "-uc", supervisortest.FrameLogger)
+	observer := frameLogger(t)
 	take := `import fcntl, socket, struct, sys
 fcntl.ioctl(socket.socket(), 0x8924, struct.pack("16sH14s", b"eth0", 1, bytes.fromhex(sys.argv[1].replace(":", ""))))`
 	testkit.MustDocker(t, "exec", subject, "python3", "-c", take, supervisortest.NetworkField(t, target, "MacAddress"))
@@ -239,7 +245,6 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 	h.listen()
 	t.Cleanup(h.grpc.Stop)
 
-	started := time.Now()
 	name := runContainer(t, "--cap-add", "SYS_ADMIN", "--security-opt", "apparmor=unconfined",
 		"-v", bin+":/opt/lazycloud/bin/supervisor:ro", "-v", link+":/run/lazycloud", "-v", root+":/lazycloud/root",
 		"-e", SocketEnv+"=/run/lazycloud/agent.sock", "--entrypoint", "/opt/lazycloud/bin/supervisor", busybox)
@@ -251,7 +256,6 @@ func TestDevboxRootPersistsWritesAndKeepsProc(t *testing.T) {
 			"ln -s persisted.txt /soft.txt; head -1 /proc/self/status > /proc-status.txt; exec sleep 600"},
 	}, "/run/lazycloud/control.sock")
 	c.until(t, isReady)
-	t.Logf("container start to ready with a first-use seed: %s", time.Since(started))
 
 	testkit.Eventually(t, "the root holds the persisted file and its /proc", func() bool {
 		persisted, _ := os.ReadFile(filepath.Join(root, "persisted.txt"))

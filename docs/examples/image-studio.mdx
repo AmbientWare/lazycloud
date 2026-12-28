@@ -15,7 +15,7 @@ nightly cleanup.
 
 | Workload | Kind | What it does | Why it runs there |
 | --- | --- | --- | --- |
-| `studio` | ASGI app | Serves the Next.js page, the JSON API and the progress WebSocket | Page and API share one origin, so one key guards both; a quarter CPU covers it |
+| `studio` | web app | Serves the Next.js page, the JSON API and the progress WebSocket | Page and API share one origin, so one key guards both; a quarter CPU covers it |
 | `generate_images` | GPU function | Runs the FLUX.2 pipeline for one job | The model needs about 16 GB of GPU memory, so an L4 or A10G fits; one call per job gives each its own task and queue slot |
 | `download_weights` | CPU function | Fetches 16 GB of weights into a volume once | Downloading is network work, not GPU work |
 | `share_image` | CPU function | Saves one image as an artifact and returns a public link | An artifact belongs to the task that saves it |
@@ -36,8 +36,8 @@ plus the last seven days of images.
     lazycloud example download image-studio
     cd image-studio
     uv sync
-    uv run lazycloud stack init
-    uv run lazycloud login
+    lazycloud stack init
+    lazycloud login
     ```
 
     PyTorch and diffusers sit in the `gpu` dependency group, which only the
@@ -48,12 +48,12 @@ plus the last seven days of images.
     `download_weights`.
 
     ```bash
-    uv run python -m image_studio.configure
+    uv run python configure.py
     ```
   </Step>
   <Step title="Deploy">
     ```bash
-    uv run lazycloud deploy image_studio.app:app
+    lazycloud deploy
     ```
 
     One deploy covers all five workloads and prints the `studio` URL. The
@@ -72,8 +72,8 @@ plus the last seven days of images.
       -d '{"prompt": "a red fox in fresh snow, morning light", "style": "photo", "count": 2}'
     ```
 
-    `uv run lazycloud task list --app image_studio` lists the generation
-    tasks, and `uv run lazycloud task logs <job-id>` prints one's output.
+    `lazycloud task list --app image_studio` lists the generation
+    tasks, and `lazycloud task logs <job-id>` prints one's output.
   </Step>
 </Steps>
 
@@ -189,6 +189,66 @@ def delete_expired_images() -> int:
 Share links come from [artifacts](/concepts/artifacts) with a public URL,
 capped by your plan's retention.
 
+## Call it from your own app
+
+The project is in Python because diffusers is a Python library. An app in any
+language can call its functions. In that app's project, export a [typed
+package](/concepts/apps#call-deployed-workloads-from-other-projects):
+
+<CodeGroup>
+
+```bash Python
+lazycloud app export image_studio
+```
+
+```bash Go
+lazycloud app export image_studio --language go
+```
+
+</CodeGroup>
+
+The call waits for the images, which land in the same gallery as the page's own:
+
+<CodeGroup>
+
+```python Python
+from lazycloud_clients.image_studio import generate_images
+
+request = generate_images.GenerateRequest(
+    prompt="a red fox in fresh snow", style="photo", count=2
+)
+entry = generate_images.remote(request)
+print(entry.job_id, entry.image_count)
+```
+
+```go Go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"example.com/shop/lazycloudclients/imagestudio" // example.com/shop is your module path
+)
+
+func main() {
+	request := imagestudio.GenerateRequest{
+		Prompt: "a red fox in fresh snow",
+		Style:  new(imagestudio.StylePhoto),
+		Count:  new(2),
+	}
+	in := imagestudio.GenerateImagesInput{Request: request}
+	entry, err := imagestudio.GenerateImages.Remote(context.Background(), in)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(entry.JobID, entry.ImageCount)
+}
+```
+
+</CodeGroup>
+
 ## Adapt it
 
 - Another diffusers model needs its repository, revision and file patterns in
@@ -201,14 +261,16 @@ capped by your plan's retention.
 
 ## Clean up
 
+The `lazycloud` delete commands ask before they remove anything.
+
 ```bash
-uv run lazycloud app delete image_studio
-uv run lazycloud volume delete image-studio-models
-uv run lazycloud volume delete image-studio-gallery
-uv run lazycloud secret delete IMAGE_STUDIO_KEY
+lazycloud app delete image_studio
+lazycloud volume delete image-studio-models
+lazycloud volume delete image-studio-gallery
+lazycloud secret delete IMAGE_STUDIO_KEY
 uv run python -c "from image_studio.resources import job_progress; job_progress.delete()"
 ```
 
 Shared links stop working when their artifacts expire.
-`uv run lazycloud artifact list` and `uv run lazycloud artifact delete <artifact-id>`
+`lazycloud artifact list` and `lazycloud artifact delete <artifact-id>`
 remove them sooner.

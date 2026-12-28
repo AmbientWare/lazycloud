@@ -104,9 +104,12 @@ class _UvLockSource(BaseModel):
     editable: str | None = None
     directory: str | None = None
     virtual: str | None = None
+    path: str | None = None
+    registry: str = ""
 
     def local_path(self) -> str | None:
-        return self.editable or self.directory or self.virtual
+        folder = self.registry if "://" not in self.registry else None
+        return self.editable or self.directory or self.virtual or self.path or folder or None
 
 
 class _UvLockPackage(BaseModel):
@@ -231,7 +234,7 @@ def _local_dependencies(
         candidates = [
             package.source.url
             for package in lock.package
-            if package.source is not None and package.source.type == "directory"
+            if package.source is not None and package.source.type in {"directory", "file"}
         ]
         candidates.extend(metadata.tool.poetry.local_paths())
         return _resolve_local_dependencies(root, candidates)

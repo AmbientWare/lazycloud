@@ -3,7 +3,6 @@ package compute_test
 import (
 	"maps"
 	"slices"
-	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -156,8 +155,8 @@ func TestCapacityBuysAnOfferEachContainerAccepts(t *testing.T) {
 	}
 	want := []string{
 		"on_demand us-east-2 ",
-		"spot us-east-2 " + gpu,
 		"spot us-east-2 ",
+		"spot us-east-2 " + gpu,
 		"spot us-east-2b ",
 		"spot us-west-1 ",
 	}
@@ -165,7 +164,8 @@ func TestCapacityBuysAnOfferEachContainerAccepts(t *testing.T) {
 select array_agg(h.market || ' ' || case when r.spec->'placement'->>'availability_zone' is null then h.region else h.availability_zone end ||
        ' ' || coalesce(h.gpu_type, ''))
 from containers c join hosts h on h.id = c.capacity_host_id join releases r on r.id = c.release_id`)
-	if !equal(got, want) {
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
 		t.Fatalf("requested hosts\n%q\nwant\n%q", got, want)
 	}
 	for _, c := range containers[:5] {
@@ -178,17 +178,6 @@ from containers c join hosts h on h.id = c.capacity_host_id join releases r on r
 	}
 }
 
-func equal(a, b []string) bool {
-	sort.Strings(a)
-	sort.Strings(b)
-	for n := range a {
-		if a[n] != b[n] {
-			return false
-		}
-	}
-	return len(a) == len(b)
-}
-
 func TestCapacityPacksDemandOntoOneHostAndCountsHostsInFlight(t *testing.T) {
 	t.Parallel()
 	o := newOwners(t, fleetConfig(compute.Fleet{}))
@@ -198,7 +187,7 @@ func TestCapacityPacksDemandOntoOneHostAndCountsHostsInFlight(t *testing.T) {
 	pendingContainer(t, o.pool, dev, release, 250, 256<<20)
 	pendingContainer(t, o.pool, dev, release, 1000, gib)
 	pendingContainer(t, o.pool, dev, release, 250, 256<<20)
-	pendingContainer(t, o.pool, dev, release, 500, 256<<20)
+	packed := pendingContainer(t, o.pool, dev, release, 500, 256<<20)
 
 	if result := planCapacity(t, o); result.Requested != 1 {
 		t.Fatalf("result %+v, want one host for all four", result)
@@ -206,9 +195,10 @@ func TestCapacityPacksDemandOntoOneHostAndCountsHostsInFlight(t *testing.T) {
 	if result := planCapacity(t, o); result.Requested != 0 {
 		t.Fatalf("second pass requested %d more hosts for demand a host in flight covers", result.Requested)
 	}
-	late := pendingContainer(t, o.pool, dev, release, 1000, gib)
+	late := pendingContainer(t, o.pool, dev, release, dbtest.One[int64](t, o.pool, `
+select h.cpu_millis from hosts h join containers c on c.capacity_host_id = h.id where c.id = $1`, packed), gib)
 	if result := planCapacity(t, o); result.Requested != 1 {
-		t.Fatalf("result %+v, want one more host: the host in flight is full", result)
+		t.Fatalf("result %+v, want one more host: the one in flight has no room for work its own size", result)
 	}
 	if w := capacityWait(t, o, late); w != string(compute.WaitProvisioning) {
 		t.Fatalf("late container waits %q, want provisioning", w)
@@ -259,18 +249,6 @@ join hosts h on h.id = c.capacity_host_id and h.phase = 'requested'`); n != 3 {
 	}
 }
 
-func submitOne(t *testing.T, o owners, workspace uuid.UUID, app string) execution.TaskID {
-	t.Helper()
-	tasks, err := o.execution.Submit(t.Context(), execution.SubmitRequest{
-		Workspace: identity.WorkspaceID(workspace), App: app, Function: "f",
-		Inputs: []execution.TaskInput{{Arguments: []byte(`{"args": [], "kwargs": {}}`)}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tasks[0].ID
-}
-
 func TestFleetLimitAndPurchasesExplainPendingTasks(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -281,7 +259,14 @@ func TestFleetLimitAndPurchasesExplainPendingTasks(t *testing.T) {
 	dbtest.Exec(t, o.pool, "update hosts set reserve_mode = 'stop' where id = $1", uuid.UUID(preparing))
 	deploy(t, o.pool, dev, "train", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024, "gpu": ["`+soldGPU(t)+`"]}}`)
 	deploy(t, o.pool, dev, "report", `{"max_pending_tasks": 10, "resources": {"cpu_millis": 1000, "memory_mib": 1024}}`)
-	train, report := submitOne(t, o, dev, "train"), submitOne(t, o, dev, "report")
+	train, err := submit(t, o, dev, "train", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := submit(t, o, dev, "report", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if result, err := o.execution.Plan(ctx, discard()); err != nil || result.Created != 2 {
 		t.Fatalf("plan: %+v %v, want a container per function", result, err)
 	}

@@ -99,9 +99,12 @@ func (h *Webhooks) Create(ctx context.Context, workspace identity.WorkspaceID, i
 	var row Webhook
 	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		q := h.queries.WithTx(tx)
-		count, err := q.LockWorkspaceWebhooks(ctx, uuid.UUID(workspace))
-		if err != nil {
+		if err := q.LockWorkspace(ctx, uuid.UUID(workspace)); err != nil {
 			return fmt.Errorf("lock workspace: %w", err)
+		}
+		count, err := q.CountWebhooks(ctx, uuid.UUID(workspace))
+		if err != nil {
+			return fmt.Errorf("count webhooks: %w", err)
 		}
 		if count >= maxWebhooks {
 			return ErrLimit

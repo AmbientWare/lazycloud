@@ -1,0 +1,317 @@
+[
+  {"name": "positional arguments", "call": {"workload": "add", "input": {"args": [1, 5]}, "want": {"result": 6}}},
+  {"name": "keyword arguments", "call": {"workload": "add", "input": {"kwargs": {"b": 5, "a": 4}}, "want": {"result": 9}}},
+  {"name": "a mix of positional and keyword arguments", "call": {"workload": "add", "input": {"args": [1], "kwargs": {"b": 1}}, "want": {"result": 2}}},
+  {"name": "a required argument is missing", "call": {"workload": "speak", "input": {}, "want": {"failure": {"kind": "user_error", "mentions": "text"}}}},
+  {
+    "name": "an argument of another type fails the call and names the argument",
+    "together": [
+      {"workload": "speak", "input": {"args": [5]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument text"}}},
+      {"workload": "add", "input": {"args": ["one", 2]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument a"}}},
+      {"workload": "add", "input": {"args": [1.5, 2]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument a"}}},
+      {"workload": "add", "input": {"args": [null, 2]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument a"}}}
+    ]
+  },
+  {
+    "name": "a value inside an argument that does not fit is named by its path",
+    "together": [
+      {"workload": "receipt", "input": {"args": [{"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": {}}]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument order.lines:"}}},
+      {"workload": "receipt", "input": {"args": [{"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [{"sku": "a", "quantity": 1, "price": 1}, {"sku": "b", "price": 1}]}]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument order.lines.1.quantity"}}},
+      {"workload": "receipt", "input": {"args": [{"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [], "tags": {"k": 1}}]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument order.tags.k"}}},
+      {"workload": "receipt", "input": {"args": [{"id": "o-1", "placed_at": "yesterday", "lines": []}]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument order.placed_at"}}},
+      {"workload": "receipt", "input": {"args": [{"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [], "priority": "middle"}]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument order.priority"}}}
+    ]
+  },
+  {
+    "name": "an argument is read as its declared type from each form that type takes",
+    "together": [
+      {"workload": "read", "input": {"kwargs": {"whole": "7", "number": "-0.5", "flag": "1", "word": "7", "day": "2026-01-02", "at": "2026-01-02T03:04:05+02:00", "key": "0192f0a0-0000-7000-8000-000000000003", "tags": ["a", "b"]}}, "want": {"result": {"whole": 7, "number": -0.5, "flag": true, "word": "7", "day": "2026-01-02", "at": "2026-01-02T03:04:05+02:00", "key": "0192f0a0-0000-7000-8000-000000000003", "tags": ["a", "b"]}}},
+      {"workload": "read", "input": {"kwargs": {"whole": " 7 ", "number": 3, "flag": "t"}}, "want": {"result": {"whole": 7, "number": 3, "flag": true}}},
+      {"workload": "read", "input": {"kwargs": {"whole": 4.0, "flag": "TRUE"}}, "want": {"result": {"whole": 4.0, "flag": true}}},
+      {"workload": "read", "input": {"kwargs": {"whole": "1e3", "flag": 1}}, "want": {"result": {"whole": 1000, "flag": true}}},
+      {"workload": "read", "input": {"kwargs": {"flag": "true"}}, "want": {"result": {"flag": true}}},
+      {"workload": "read", "input": {"kwargs": {"flag": true}}, "want": {"result": {"flag": true}}},
+      {"workload": "read", "input": {"kwargs": {"flag": "0"}}, "want": {"result": {"flag": false}}},
+      {"workload": "read", "input": {"kwargs": {"flag": "f"}}, "want": {"result": {"flag": false}}},
+      {"workload": "read", "input": {"kwargs": {"flag": "FALSE"}}, "want": {"result": {"flag": false}}},
+      {"workload": "read", "input": {"kwargs": {"flag": 0}}, "want": {"result": {"flag": false}}}
+    ]
+  },
+  {
+    "name": "an argument in a form its type does not take fails the call and is named",
+    "together": [
+      {"workload": "read", "input": {"kwargs": {"whole": "+4"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument whole"}}},
+      {"workload": "read", "input": {"kwargs": {"whole": "007"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument whole"}}},
+      {"workload": "read", "input": {"kwargs": {"whole": "1_000"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument whole"}}},
+      {"workload": "read", "input": {"kwargs": {"whole": "4.5"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument whole"}}},
+      {"workload": "read", "input": {"kwargs": {"whole": true}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument whole"}}},
+      {"workload": "read", "input": {"kwargs": {"whole": ""}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument whole"}}},
+      {"workload": "read", "input": {"kwargs": {"number": ".5"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument number"}}},
+      {"workload": "read", "input": {"kwargs": {"number": "5."}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument number"}}},
+      {"workload": "read", "input": {"kwargs": {"number": "NaN"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument number"}}},
+      {"workload": "read", "input": {"kwargs": {"number": "inf"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument number"}}},
+      {"workload": "read", "input": {"kwargs": {"number": "1e400"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument number"}}},
+      {"workload": "read", "input": {"kwargs": {"number": "0x1"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument number"}}},
+      {"workload": "read", "input": {"kwargs": {"number": true}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument number"}}},
+      {"workload": "read", "input": {"kwargs": {"flag": "yes"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument flag"}}},
+      {"workload": "read", "input": {"kwargs": {"flag": "on"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument flag"}}},
+      {"workload": "read", "input": {"kwargs": {"flag": 2}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument flag"}}},
+      {"workload": "read", "input": {"kwargs": {"flag": ""}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument flag"}}},
+      {"workload": "read", "input": {"kwargs": {"day": "2026-01-02T00:00:00Z"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument day"}}},
+      {"workload": "read", "input": {"kwargs": {"at": "2026-01-02T03:04:05"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument at"}}},
+      {"workload": "read", "input": {"kwargs": {"at": "2026-01-02"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument at"}}},
+      {"workload": "read", "input": {"kwargs": {"day": ""}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument day"}}},
+      {"workload": "read", "input": {"kwargs": {"at": ""}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument at"}}},
+      {"workload": "read", "input": {"kwargs": {"at": 1767323045}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument at"}}},
+      {"workload": "read", "input": {"kwargs": {"key": "7"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument key"}}},
+      {"workload": "read", "input": {"kwargs": {"tags": "a"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument tags"}}},
+      {"workload": "read", "input": {"kwargs": {"tags": ["a", 1]}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument tags.1"}}}
+    ]
+  },
+  {
+    "name": "a file sent as base64 or as a data URL reaches the handler as its bytes",
+    "together": [
+      {"workload": "contents", "input": {"kwargs": {"file": "if8A/g=="}}, "want": {"result": "89ff00fe"}},
+      {"workload": "contents", "input": {"kwargs": {"file": "data:image/png;base64,if8A/g=="}}, "want": {"result": "89ff00fe"}},
+      {"workload": "contents", "input": {"kwargs": {"file": "no such file!"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument file"}}}
+    ]
+  },
+  {"name": "an integer is read from text and from a number without a fraction", "call": {"workload": "add", "input": {"kwargs": {"a": "1", "b": 2.0}}, "want": {"result": 3}}},
+  {"name": "an argument given twice fails the call", "call": {"workload": "speak", "input": {"args": ["one"], "kwargs": {"text": "two"}}, "want": {"failure": {"kind": "user_error", "mentions": "text"}}}},
+  {"name": "an argument the function does not take", "call": {"workload": "add", "input": {"args": [1], "kwargs": {"extra": 1}}, "want": {"failure": {"kind": "user_error", "mentions": "extra"}}}},
+  {"name": "an input that is not args and kwargs", "call": {"workload": "defaults", "input": {"arguments": [1]}, "want": {"failure": {"kind": "user_error", "mentions": "arguments"}}}},
+  {"name": "more arguments than the function takes", "call": {"workload": "add", "input": {"args": [1, 2, 3]}, "want": {"failure": {"kind": "user_error"}}}},
+  {"name": "omitted parameters take their defaults, and a zero that is given stays zero", "together": [
+    {"workload": "defaults", "input": {"args": [1]}, "want": {"result": [1, 3, null]}},
+    {"workload": "defaults", "input": {"args": [1, 0]}, "want": {"result": [1, 0, null]}}
+  ]},
+  {"name": "the platform stores a default only for a parameter that has one", "contract": {"workload": "defaults", "parameters": {"required": {"required": true}, "valued": {"required": false, "default": 3}, "nulled": {"required": false, "default": null}}}},
+  {
+    "name": "nested types, dates and absent optional fields",
+    "call": {
+      "workload": "receipt",
+      "input": {"args": [{"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [{"sku": "a", "quantity": 2, "price": 1.25}, {"sku": "b", "quantity": 1, "price": 4}]}]},
+      "want": {"result": {"order": "o-1", "total": 6.5, "placed_at": "2026-01-02T03:04:05+02:00", "note": null, "tags": {}, "priority": "low"}}
+    }
+  },
+  {
+    "name": "optional fields that are given, and one the type does not have",
+    "call": {
+      "workload": "receipt",
+      "input": {"kwargs": {"order": {"id": "o-2", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [], "note": "héllo ✓", "tags": {"k": "v"}, "priority": "high", "unknown": 1}}},
+      "want": {"result": {"order": "o-2", "total": 0, "placed_at": "2026-01-02T03:04:05+02:00", "note": "héllo ✓", "tags": {"k": "v"}, "priority": "high"}}
+    }
+  },
+  {"name": "an argument and a result that are one of several types, told apart by a field", "together": [
+    {"workload": "pay", "input": {"args": [{"type": "card", "expires": "2028-01-01"}]}, "want": {"result": {"type": "card", "expires": "2028-01-01"}}},
+    {"workload": "pay", "input": {"args": [{"type": "transfer"}]}, "want": {"result": {"type": "transfer"}}},
+    {"workload": "pay", "input": {"args": [{"type": "cash"}]}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument payment"}}}
+  ]},
+
+  {"name": "stdout and stderr are the task's own", "call": {"workload": "speak", "input": {"args": ["hi"]}, "want": {"result": null, "stdout": ["said hi"], "stderr": ["warned hi"]}}},
+  {"name": "an error fails the task with its message and traceback", "call": {"workload": "fail", "input": {"args": ["on purpose"]}, "want": {"failure": {"kind": "user_error", "message": "on purpose", "traceback": true}, "stdout": ["about to fail"]}}},
+  {"name": "an error whose text is not UTF-8 keeps the rest of it", "call": {"workload": "garbled", "input": {}, "want": {"failure": {"kind": "user_error", "message": "bad \ufffd output"}}}},
+  {"name": "a fault in the handler fails its task with a traceback and leaves the next call unharmed", "in_order": [
+    {"workload": "pick", "input": {"args": [7]}, "want": {"failure": {"kind": "user_error", "traceback": true}}},
+    {"workload": "pick", "input": {"args": [1]}, "want": {"result": 20}}
+  ]},
+  {"name": "a result that has no JSON form fails the call", "call": {"workload": "opaque", "input": {}, "want": {"failure": {"kind": "user_error", "mentions": "JSON"}}}},
+  {"name": "a runner that exits fails the attempt as crashed", "call": {"workload": "crash", "input": {"args": [3]}, "want": {"failure": {"kind": "user_error", "type": "WorkerCrashed"}}}},
+  {"name": "a handler knows its task and holds no credential", "call": {"workload": "identity", "input": {}, "want": {"result": {"task": true, "root": true, "credential": false}}}},
+  {"name": "a process a handler starts holds none of the runner's sockets", "call": {"workload": "child", "input": {}, "want": {"result": {"named": 0, "open": 0}}}},
+  {"name": "a process an endpoint starts holds none of the runner's sockets", "request": {"workload": "reply", "method": "POST", "json": {"kind": "child"}, "want": {"status": 200, "json": {"named": 0, "open": 0}}}},
+  {
+    "name": "attempts in one process run at once and keep their output apart",
+    "together": [
+      {"workload": "meet", "input": {"args": ["ada"]}, "want": {"result": "ada", "stdout": ["ada arrived", "ada left"], "stderr": ["ada waved"]}},
+      {"workload": "meet", "input": {"args": ["bob"]}, "want": {"result": "bob", "stdout": ["bob arrived", "bob left"], "stderr": ["bob waved"]}},
+      {"workload": "meet", "input": {"args": ["eve"]}, "want": {"result": "eve", "stdout": ["eve arrived", "eve left"], "stderr": ["eve waved"]}}
+    ]
+  },
+
+  {
+    "name": "hooks around a success",
+    "call": {"workload": "unsteady", "input": {"args": [0]}, "want": {"result": "attempt 1 succeeds", "stdout": [
+      "on_running 1/2 error=none retrying=false own=true known=true timed=false",
+      "on_success 1/2 error=none retrying=false own=true known=true timed=true",
+      "on_finish 1/2 error=none retrying=false own=true known=true timed=true"
+    ]}}
+  },
+  {
+    "name": "hooks around a failure and the retry that succeeds",
+    "call": {"workload": "unsteady", "input": {"args": [1]}, "want": {"result": "attempt 2 succeeds", "stdout": [
+      "on_running 1/2 error=none retrying=false own=true known=true timed=false",
+      "on_error 1/2 error=attempt 1 fails retrying=true own=true known=true timed=true",
+      "on_retry 1/2 error=attempt 1 fails retrying=true own=true known=true timed=true",
+      "on_finish 1/2 error=attempt 1 fails retrying=true own=true known=true timed=true",
+      "on_running 2/2 error=none retrying=false own=true known=true timed=false",
+      "on_success 2/2 error=none retrying=false own=true known=true timed=true",
+      "on_finish 2/2 error=none retrying=false own=true known=true timed=true"
+    ]}}
+  },
+  {
+    "name": "hooks around the last failure",
+    "call": {"workload": "unsteady", "input": {"args": [2]}, "want": {"failure": {"kind": "user_error", "message": "attempt 2 fails"}, "stdout": [
+      "on_running 1/2 error=none retrying=false own=true known=true timed=false",
+      "on_error 1/2 error=attempt 1 fails retrying=true own=true known=true timed=true",
+      "on_retry 1/2 error=attempt 1 fails retrying=true own=true known=true timed=true",
+      "on_finish 1/2 error=attempt 1 fails retrying=true own=true known=true timed=true",
+      "on_running 2/2 error=none retrying=false own=true known=true timed=false",
+      "on_error 2/2 error=attempt 2 fails retrying=false own=true known=true timed=true",
+      "on_failure 2/2 error=attempt 2 fails retrying=false own=true known=true timed=true",
+      "on_finish 2/2 error=attempt 2 fails retrying=false own=true known=true timed=true"
+    ]}}
+  },
+  {"name": "a function that sets only its retry delay keeps its three retries", "call": {"workload": "persistent", "input": {}, "want": {"failure": {"kind": "user_error", "message": "never works"}, "stdout": ["tried", "tried", "tried", "tried"]}}},
+  {"name": "a failure its retry policy does not list ends the task", "call": {"workload": "selective", "input": {}, "want": {"failure": {"kind": "user_error", "message": "not again"}, "stdout": [
+    "tried",
+    "on_error 1/2 error=not again retrying=false own=true known=true timed=true",
+    "on_failure 1/2 error=not again retrying=false own=true known=true timed=true"
+  ]}}},
+  {"name": "a handler sees when its call times out", "call": {"workload": "limited", "input": {}, "want": {"result": true}}},
+  {"name": "a call that outlives its timeout fails as one, after the retry its policy lists", "containers": true, "call": {"workload": "late", "input": {}, "want": {"failure": {"kind": "timeout"}, "stdout": ["tried", "tried"]}}},
+  {"name": "a broken hook leaves the outcome and the hook after it alone and says why", "call": {"workload": "hooked", "input": {}, "want": {"result": "unharmed", "stdout": ["on_success 1/4 error=none retrying=false own=true known=true timed=true"], "stderr_mentions": "the hook is broken"}}},
+  {"name": "a start hook runs before the first call with its container's context", "call": {"workload": "prepared", "input": {}, "want": {"result": {"workspace": true, "container": true, "hostname": true, "handler": true}}}},
+  {"name": "a start hook that fails fails the calls and says why", "call": {"workload": "unready", "input": {}, "want": {"failure": {"kind": "load_error", "mentions": "no model"}}}},
+
+  {"name": "an endpoint takes a JSON body", "request": {"workload": "greet", "method": "POST", "json": {"name": "ada", "times": 2}, "want": {"status": 200, "headers": {"Content-Type": "text/plain; charset=utf-8"}, "text": "hello ada hello ada", "stdout": ["greeting ada"]}}},
+  {"name": "an endpoint takes its arguments as args and kwargs beside its query", "request": {"workload": "greet", "method": "POST", "path": "?times=2", "json": {"args": ["bob"], "kwargs": {}}, "want": {"status": 200, "text": "hello bob hello bob"}}},
+  {"name": "an endpoint reads the query, digits as text or a number as its parameter is", "request": {"workload": "greet", "method": "GET", "path": "?name=7&times=2", "want": {"status": 200, "text": "hello 7 hello 7"}}},
+  {"name": "an endpoint without arguments uses its defaults", "request": {"workload": "greet", "method": "POST", "want": {"status": 200, "text": "hello you"}}},
+  {"name": "an endpoint answers an object as JSON", "request": {"workload": "price", "method": "POST", "json": {"order": {"id": "o-1", "placed_at": "2026-01-02T03:04:05+02:00", "lines": [{"sku": "a", "quantity": 2, "price": 1.25}]}}, "want": {"status": 200, "headers": {"Content-Type": "application/json"}, "json": {"total": 2.5}}}},
+  {"name": "a body that is not JSON is refused", "request": {"workload": "greet", "method": "POST", "body": "{", "want": {"status": 400}}},
+  {"name": "a body that is not an object is refused", "request": {"workload": "greet", "method": "POST", "json": [1], "want": {"status": 400}}},
+  {"name": "a body that gives a name twice is refused", "request": {"workload": "greet", "method": "POST", "body": "{\"name\": \"ada\", \"name\": \"bob\"}", "want": {"status": 400}}},
+  {"name": "an argument of another type is refused", "request": {"workload": "greet", "method": "POST", "json": {"times": "many"}, "want": {"status": 400}}},
+  {"name": "a request without a required argument is refused", "request": {"workload": "reply", "method": "POST", "want": {"status": 400, "mentions": "kind"}}},
+  {"name": "an argument the endpoint does not take is refused", "request": {"workload": "greet", "method": "POST", "json": {"extra": 1}, "want": {"status": 400}}},
+  {"name": "an error in an endpoint answers 500", "request": {"workload": "greet", "method": "POST", "json": {"times": 0}, "want": {"status": 500, "headers": {"Content-Type": "application/json"}, "stdout": ["greeting you"], "stderr_mentions": "times must be positive"}}},
+  {"name": "an endpoint's result that has no JSON form answers 500", "request": {"workload": "reply", "method": "POST", "json": {"kind": "opaque"}, "want": {"status": 500, "headers": {"Content-Type": "application/json"}}}},
+  {"name": "an endpoint's status that is informational answers 500", "request": {"workload": "reply", "method": "POST", "json": {"kind": "informational"}, "want": {"status": 500}}},
+  {"name": "an endpoint's status above 599 answers 500", "request": {"workload": "reply", "method": "POST", "json": {"kind": "beyond"}, "want": {"status": 500}}},
+  {"name": "an endpoint gets its secrets and runs its start hook once before it answers", "containers": true, "request": {"workload": "ready", "method": "GET", "want": {"status": 200, "json": {"started": 1, "secret": true}}}},
+
+  {"name": "an endpoint reads a query value as its parameter's type: digits as optional text, a word as a boolean, one value as a list", "request": {"workload": "search", "method": "GET", "path": "?zip=02134&tags=7&count=2&exact=true", "want": {"status": 200, "json": {"zip": "02134", "tags": ["7"], "count": 2, "exact": true, "untyped": null}}}},
+  {"name": "an endpoint's query is text: only & parts its pairs, and a % that starts no escape stays", "request": {"workload": "greet", "method": "GET", "path": "?name=100%;b&times=2", "want": {"status": 200, "text": "hello 100%;b hello 100%;b"}}},
+  {"name": "an endpoint reads a query name given twice as a list", "request": {"workload": "search", "method": "GET", "path": "?zip=a&tags=b&tags=c", "want": {"status": 200, "json": {"zip": "a", "tags": ["b", "c"], "count": 1, "exact": false, "untyped": null}}}},
+  {"name": "a query name given twice for one value is refused", "request": {"workload": "search", "method": "GET", "path": "?zip=a&zip=b&tags=c", "want": {"status": 400}}},
+  {"name": "an endpoint reads a query value without a type as a number, exactly, only when it is written as JSON writes one", "request": {"workload": "search", "method": "GET", "path": "?zip=a&tags=b&untyped=5&untyped=-0.5&untyped=007&untyped=nan&untyped=9007199254740993", "want": {"status": 200, "json": {"zip": "a", "tags": ["b"], "count": 1, "exact": false, "untyped": [5, -0.5, "007", "nan", 9007199254740993]}}}},
+  {"name": "an endpoint that returns nothing answers null", "request": {"workload": "reply", "method": "POST", "json": {"kind": "nothing"}, "want": {"status": 200, "headers": {"Content-Type": "application/json"}, "text": "null"}}},
+  {"name": "an endpoint answers bytes as they are", "request": {"workload": "reply", "method": "POST", "json": {"kind": "bytes"}, "want": {"status": 200, "headers": {"Content-Type": "application/octet-stream"}, "text": "raw"}}},
+  {"name": "an endpoint chooses its status and headers", "request": {"workload": "reply", "method": "POST", "json": {"kind": "custom"}, "want": {"status": 201, "headers": {"X-Kind": "custom", "Content-Type": "text/html"}, "text": "<p>"}}},
+  {"name": "an endpoint answers an object as JSON with the status it chooses", "request": {"workload": "reply", "method": "POST", "json": {"kind": "created"}, "want": {"status": 201, "headers": {"X-Made": "yes", "Content-Type": "application/json"}, "json": {"made": true}}}},
+
+  {"name": "a web app serves a page and logs the request's output", "containers": true, "request": {"workload": "site", "method": "GET", "path": "/about", "want": {"status": 200, "text": "about this site", "stdout": ["asked about"], "stderr": ["careful"]}}},
+  {"name": "a web app answers a path it does not have", "request": {"workload": "site", "method": "GET", "path": "/missing", "want": {"status": 404, "text": "no such page"}}},
+  {"name": "a web app whose handler fails before it answers gets one 500", "request": {"workload": "site", "method": "GET", "path": "/broken", "want": {"status": 500, "stdout": ["breaking"], "stderr_mentions": "broken"}}},
+  {"name": "a web app whose handler fails after half an answer cuts it off", "request": {"workload": "site", "method": "GET", "path": "/cut", "want": {"status": 200, "starts": "half", "cut": true}}},
+  {"name": "a web app sees the address of its caller", "request": {"workload": "site", "method": "GET", "path": "/caller", "headers": {"X-Forwarded-For": "203.0.113.7"}, "want": {"status": 200, "text": "203.0.113.7"}}},
+  {"name": "a web app sees its query as it was sent", "request": {"workload": "site", "method": "GET", "path": "/query?discount=100%&name=a;b&i=1", "want": {"status": 200, "text": "discount=100%&name=a;b&i=1"}}},
+  {"name": "a web app reads an upload larger than one read", "request": {"workload": "site", "method": "POST", "path": "/upload", "bytes": 3000000, "want": {"status": 201, "text": "3000000"}}},
+  {"name": "a web app's response reaches the client before it ends", "request": {"workload": "site", "method": "GET", "path": "/events", "want": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "starts": "data: 0\n\n"}}},
+  {"name": "a web app holds a WebSocket", "socket": {"workload": "site", "path": "/echo", "exchange": [{"send": "one", "receive": ["echo one"]}, {"send": "two", "receive": ["echo two"]}]}},
+  {"name": "a realtime handler answers each message with text, an object or several", "socket": {"workload": "chat", "exchange": [{"send": "hi", "receive": ["heard hi"]}, {"send": "object", "receive": ["{\"heard\": \"object\"}"]}, {"send": "count", "receive": ["0", "1", "2"]}]}},
+  {"name": "a realtime handler takes and answers binary messages, and a date inside an object", "socket": {"workload": "chat", "exchange": [{"binary": true, "send": "raw", "receive": ["raw too"]}, {"send": "time", "receive": ["{\"at\": \"2026-01-02T03:04:05+02:00\"}"]}]}},
+  {"name": "a realtime handler takes a connection from any origin and reads its headers and query", "containers": true, "socket": {"workload": "chat", "path": "?room=blue", "headers": {"X-Caller": "ada", "Origin": "https://elsewhere.test"}, "exchange": [{"send": "caller", "receive": ["ada in blue"]}]}},
+  {"name": "a realtime handler that fails closes its connection with 1011", "socket": {"workload": "chat", "exchange": [{"send": "break"}], "closes": 1011, "stderr_mentions": "broken"}},
+  {"name": "a realtime handler that fails between its answers sends those before it", "socket": {"workload": "chat", "exchange": [{"send": "falter", "receive": ["1"]}], "closes": 1011}},
+  {"name": "a realtime handler with an object parameter reads each message as JSON", "socket": {"workload": "receipts", "exchange": [{"send": "{\"id\": \"o-1\", \"placed_at\": \"2026-01-02T03:04:05+02:00\", \"lines\": [{\"sku\": \"a\", \"quantity\": 2, \"price\": 1.25}]}", "receive": ["{\"total\": 2.5}"]}]}},
+  {"name": "a realtime handler answers a plain request with 404", "request": {"workload": "chat", "method": "GET", "want": {"status": 404, "text": "not found"}}},
+  {"name": "a realtime handler answers one connection while another waits", "socket": {"workload": "chat", "connections": 2, "exchange": [{"send": "meet", "receive": ["met"]}]}},
+  {"name": "a realtime handler gets every message sent before a close", "socket": {"workload": "chat", "exchange": [{"send": "note one"}, {"send": "note two"}, {"send": "note three"}], "stdout": ["noted one", "noted two", "noted three"]}},
+
+  {"name": "a call that is spawned or submitted runs under its caller", "containers": true, "call": {"workload": "lineage", "input": {}, "want": {"result": {"root": true, "parent": true, "task": true, "submitted": true}}}},
+  {
+    "name": "remote, spawn, map, gather, dependencies, rerun and what a call reports",
+    "containers": true,
+    "call": {"workload": "calls", "input": {}, "want": {"result": {
+      "remote": 42, "local": 5, "spawned": 2, "chained": 9, "nested": 11, "mapped": [2, 4, 5], "spawn_mapped": [8, 7],
+      "rerun": [2, true], "from_id": "succeeded", "finished": true, "failed": ["failed", "deliberate", true],
+      "output": "about to fail", "logs": ["stdout: about to fail"]
+    }, "stdout": [], "stderr": []}}
+  },
+  {"name": "another app calls this one's workload", "containers": true, "call": {"reference": true, "workload": "call_out", "input": {"args": ["conformance", "add", 1, 2]}, "want": {"result": 3}}},
+  {"name": "a workload calls another app's, and each reads the map and queue values the other stores", "containers": true, "call": {"workload": "exchange", "input": {}, "want": {"result": {"seen": true, "value": {"from": "reference", "none": null}, "job": [1, 2.5, "✓"]}}}},
+  {"name": "map and gather with an input that fails", "containers": true, "call": {"workload": "failures", "input": {}, "want": {"result": {"mapped": [10, "failed", 30], "gather_failed": true}}}},
+  {"name": "attaching to a function's container prints its calls until it stopped, after its stop hook ran once", "containers": true, "call": {"workload": "leaving", "input": {}, "want": {"result": {"output": "working\n", "stopped": 1}}}},
+  {"name": "an endpoint's stop hook runs once before its container ends", "containers": true, "laptop": {"part": "stopped", "want": 1}},
+  {"name": "a cancelled call ends cancelled", "containers": true, "call": {"workload": "cancelling", "input": {}, "want": {"result": "cancelled"}}},
+  {"name": "a call to a function nobody deployed says so", "call": {"workload": "uncalled", "input": {}, "want": {"result": true}}},
+  {"name": "a cancelled call's result is not a success and says it was cancelled, and a call is no argument of a request", "laptop": {"part": "cancelled", "want": {"ok": false, "says_so": true, "requested_with": "refused"}}},
+  {"name": "a read whose answer is lost is made again", "laptop": {"part": "cancelled", "fault": {"lost": "getTask"}, "want": {"ok": false, "says_so": true, "requested_with": "refused"}}},
+  {"name": "a call whose answer is lost fails and is not made again", "laptop": {"part": "calls", "fault": {"lost": "runTask"}}},
+  {"name": "a map whose answer is lost fails and is not made again", "laptop": {"part": "crowd", "fault": {"lost": "submitTasks"}}},
+  {"name": "an interrupted call cancels its task", "laptop": {"part": "forever", "fault": {"interrupted": "runTask"}}},
+  {"name": "a map interrupted while it is submitted cancels its tasks", "laptop": {"part": "crowd", "fault": {"interrupted": "submitTasks"}}},
+  {"name": "a map interrupted while it waits cancels its tasks", "laptop": {"part": "crowd", "fault": {"interrupted": "waitTasks"}}},
+  {"name": "a waiting caller hears why a call is pending and when it no longer is", "containers": true, "call": {"workload": "watching", "input": {}, "want": {"result": {"told": true, "cleared": true}}}},
+  {"name": "a queue is first in, first out, holds any JSON, its integers exact, and tells a null it holds from none", "call": {"workload": "queues", "input": {}, "want": {"result": {"before": [null, null, true, 0], "held": [3, false, {"kind": "train", "shape": [1, 2]}], "taken": [{"kind": "train", "shape": [1, 2]}, ["deploy", 9007199254740993], null], "found": [true, false], "refused": true, "deleted": 0}}}},
+  {"name": "a map sets, reads, lists, expires and deletes", "call": {"workload": "maps", "input": {}, "want": {"result": {"read": [{"value": [1, 2]}, "text", null, false], "held": [["a/b", "kept", "plain"], 3], "items": {"kept": 1, "plain": "text"}, "expired": true, "deleted": 0}}}},
+  {
+    "name": "a volume's files are written, listed, moved, copied and removed",
+    "call": {"workload": "volumes", "input": {}, "want": {"result": {
+      "listed": [["notes/a.txt", 5, false], ["notes/b.bin", 2, false]], "root": ["moved", "notes", "tree", "large.bin"], "large": [68157440, true], "read": ["alpha", [0, 1]],
+      "size": 2, "missing": "not_found", "outside": ["refused", "refused", "refused", "refused"], "copied": "alpha", "removed": ["tree/one.txt", "tree/sub/two.txt"]
+    }}}
+  },
+  {"name": "presigned links and multipart uploads carry a volume's bytes", "call": {"workload": "presigned", "input": {}, "want": {"result": {"read": "sent", "parts": 2, "whole": true, "files": ["parts.bin", "put.txt"]}}}},
+  {"name": "a mounted volume shares its files with the API", "containers": true, "call": {"workload": "mounted", "input": {"args": ["inside"]}, "want": {"result": {"mount": "inside", "api": "inside"}}}},
+  {"name": "a mounted cloud bucket keeps what is written", "containers": true, "call": {"workload": "bucket", "input": {"args": ["bucketed"]}, "want": {"result": "bucketed"}}},
+  {"name": "artifacts are saved for the task, linked and deleted", "containers": true, "call": {"workload": "artifacts", "input": {}, "want": {"result": {"saved": ["report.txt", true], "size": 9, "public": "quarterly", "folder": "plots.zip", "exists": true, "deleted": true, "gone": true, "types": {
+    "notes.md": "text/markdown; charset=utf-8", "table.csv": "text/csv; charset=utf-8", "all.tar": "application/x-tar", "all.gz": "application/gzip", "data.parquet": "application/vnd.apache.parquet", "clip.mkv": "video/x-matroska", "PAGE.HTML": "text/html; charset=utf-8", "blob": "application/octet-stream"
+  }}}}},
+  {"name": "a secret reaches the environment and the API, and never the log", "containers": true, "call": {"workload": "secrets", "input": {}, "want": {"result": {"same": true}, "stdout": ["the secret is ********"]}}},
+  {"name": "pod instances run a command, are attached and are terminated", "containers": true, "call": {"workload": "pods", "input": {}, "want": {"result": {"terminated": true, "ran": ["ran\n", 3]}}}},
+  {
+    "name": "a sandbox runs processes, edits files and exposes a port",
+    "containers": true,
+    "call": {"workload": "sandboxes", "input": {}, "want": {"result": {
+      "ran": ["out\n", "err\n", 3], "killed": [true, 143], "entries": [["nested", true], ["notes.txt", false]], "size": 18, "found": [2],
+      "replaced": "alpha gamma\ngamma\n", "deleted": true, "missing": "not_found", "urls": true, "connected": "again\n"
+    }}}
+  },
+  {"name": "a sandbox starts from another's saved image, and one from its memory snapshot", "containers": true, "laptop": {"part": "snapshots", "want": {"image": "kept", "snapshot": "kept", "new": true}}},
+  {"name": "an image is verified, built, listed, reused and deleted", "containers": true, "call": {"workload": "images", "input": {}, "want": {"result": {"before": [true, false], "after": true, "listed": true, "reused": true, "deleted": true}}}},
+  {"name": "an image that does not build says why", "containers": true, "call": {"workload": "broken_image", "input": {}, "want": {"result": {"built": false, "why": true}}}},
+  {"name": "a workload without an image gets one with certificates", "containers": true, "call": {"workload": "default_image", "input": {}, "want": {"result": {"linux": true, "certificates": true}}}},
+
+  {"name": "calls from a laptop run the working tree and print what it prints", "containers": true, "laptop": {"part": "calls", "want": {"local": true, "remote": 42, "mapped": [2, 4]}, "stderr_mentions": "said home"}},
+  {"name": "a program prepares, plans and deploys itself, and unchanged code keeps its version", "laptop": {"part": "release", "want": {"prepared": true, "plan": [["add", "redeploy"]], "deployed": ["add"], "version": 1}}},
+  {"name": "a plan names what a deploy is refused for", "laptop": {"part": "lacking", "env": {"CONFORMANCE_LACKING": "NEVER_CREATED"}, "want": {"planned": ["missing_secrets"], "refused": true}}},
+  {"name": "a workload is deployed again, and its versions are found, called, started and stopped", "laptop": {"part": "versions", "env": {"CONFORMANCE_EDITION": "second"}, "want": {
+    "got": ["spare", "function", 1], "by_id": "spare", "deployed": [2, 1], "called": [1, true], "unknown": [true, true, true], "in_two_apps": true,
+    "one_version": ["refused", "refused", "refused"], "unchanged": ["active", 2], "stopped": "stopped", "started": ["active", 1], "left": [true, false]
+  }}},
+  {"name": "run calls the working tree and reads each argument as its parameter's type", "containers": true, "command": {"args": ["--json", "run", "app:read", "7", "null", "true", "90210"], "want": {"whole": 7, "flag": true, "word": "90210"}}},
+  {"name": "run refuses more arguments than the function takes", "command": {"args": ["run", "app:speak", "one", "two"], "fails": "speak takes 1"}},
+  {"name": "run refuses a name two of the program's apps have", "command": {"args": ["run", "app:add", "1"], "fails": "app:conformance_release.function.add"}},
+  {"name": "a definition the platform cannot run is refused", "refused": {
+    "twice": "nothing", "name": "two words", "app_name": "lowercase letters", "cron_input": "no default", "file_answer": "only a function has one",
+    "methods": "methods", "autoscaler": "cannot exceed", "memory": "lots", "any_gpu": "nothing after it is", "machine_region": "region",
+    "callback": "must use http or https", "timeout": "timeout", "retries": "cannot be negative", "database_name": "cannot end in -ro",
+    "cache_disk": "a cache has no disk", "bucket_keys": "secret", "devbox_disk": "at least 10gi", "devbox_agents": "agent"
+  }},
+  {"name": "a call that cannot tell whether its preview runs fails, and the next one runs in it", "laptop": {"part": "unsure", "previewed": "add", "fault": {"failed": "getPreview"}, "want": {"failed": "internal", "next": true}}},
+  {"name": "requests from a laptop reach endpoints, versions and web apps", "containers": true, "laptop": {"part": "requests", "env": {"CONFORMANCE_EDITION": "second"}, "want": {
+    "endpoint": [200, "hello ada hello ada"], "versions": ["second", "first"], "web": [200, "about this site"]
+  }}},
+  {"name": "exported packages call functions, endpoints and a web app's operations with their types", "containers": true, "exported": {
+    "receipt": ["o-1", 2.5, true, "high", null], "contents": "89ff00", "total": 6, "greet": "hello ada",
+    "shelve": {"shelf": "a/b", "tags": ["x", "y"], "item": {"name": "lamp", "size": "L"}}, "failed": 500,
+    "stamp": {
+      "path": ["2026-01-02T03:04:05+02:00", "true"], "query": ["2026-01-02T03:04:05+02:00", "false"], "header": ["2026-01-02T03:04:05+02:00", "true"]
+    }
+  }},
+  {"name": "secrets are created once, updated, replaced and deleted", "laptop": {"part": "secrets", "want": {"values": ["one", "two", "three"], "repeated": "conflict", "deleted": "not_found"}}},
+  {"name": "a pod is paused, resumed, scaled and deleted", "laptop": {"part": "scaling", "want": {"paused": "stopped", "resumed": "active", "scaled": 2, "deleted": true}}},
+  {"name": "a sandbox's network and listing", "containers": true, "laptop": {"part": "sandboxes", "want": {"blocked": [true, false, false], "listed": true, "counted": true}}},
+  {"name": "an artifact saved outside a task stays on its machine, a folder as a zip of its files and those it links to", "laptop": {"part": "artifacts", "want": {"name": "plots.zip", "members": {"sub/run.sh": ["echo", 448, true], "latest": ["echo", 448, true], "model": ["heavy", 448, true]}, "id": "", "public": false}}},
+  {"name": "an image takes files of the project, and one that cannot be built is refused with the reason", "laptop": {"part": "images", "want": {"with_files": true, "outside": "refused", "built": false, "why": true}}},
+  {"name": "a disk is listed until it is deleted, once", "laptop": {"part": "disks", "want": {"listed": ["laptop-disk"], "left": [], "again": "not_found"}}},
+  {"name": "every page of the volumes is listed, until they are deleted", "laptop": {"part": "volumes", "fault": {"paged": "listVolumes"}, "want": [["laptop-files-1", "laptop-files-2"], []]}},
+  {"name": "a database is created once, shared by credential, stopped, started, grown and deleted", "containers": true, "laptop": {"part": "databases", "want": {
+    "available": true, "unknown": true, "made": ["postgres", "creating", 20], "again": true, "engine": "refused", "listed": true,
+    "credentials": [[["default", "admin"], ["reader", "read_only"]], "reader", [["default", "admin"]]], "logged": 0,
+    "backups": ["conflict", 0, "not_found", "not_found"], "stopped": [true, true], "started": "creating", "grown": 30, "deleted": true
+  }}}
+]

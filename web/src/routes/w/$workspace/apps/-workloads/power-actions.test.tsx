@@ -1,5 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it } from "vitest";
 
 import type { Schemas } from "@/lib/api/client";
@@ -19,58 +18,42 @@ const workload = workloadFixture({
 
 const fetchMock = stubFetch();
 
-function devbox(state: Schemas["DevboxState"], phase: Schemas["DevboxPhase"]): Schemas["Devbox"] {
-  return {
-    deployment_id: workload.id,
-    name: "box",
-    app: "tools",
-    ssh_command: "lazycloud devbox box ssh",
-    ssh_host: "box.tools.dev",
-    state,
-    phase,
-    open_connections: 0,
-  };
-}
-
-function serve(status: Schemas["Devbox"] | Schemas["Workload"]): string[] {
+it.each([
+  {
+    name: "a devbox that is still starting",
+    Actions: DevboxActions,
+    status: {
+      deployment_id: workload.id,
+      name: "box",
+      app: "tools",
+      ssh_command: "lazycloud devbox box ssh",
+      ssh_host: "box.tools.dev",
+      state: "starting",
+      phase: "pulling_image",
+      open_connections: 0,
+    } satisfies Schemas["Devbox"],
+    button: "Cancel",
+    path: "devbox/stop",
+  },
+  {
+    name: "a pod deployment",
+    Actions: PodActions,
+    status: { ...workload, state: "stopped" } satisfies Schemas["Workload"],
+    button: "Stop",
+    path: "stop",
+  },
+])("stops $name from its header", async ({ Actions, status, button, path }) => {
   const posts: string[] = [];
   fetchMock.mockImplementation(async (input) => {
     const request = input as Request;
-    const path = new URL(request.url).pathname;
-    if (request.method === "POST") {
-      posts.push(path);
-      if (path.endsWith("/devbox/stop")) return Response.json(devbox("stopped", "stopped"));
-    }
+    if (request.method === "POST") posts.push(new URL(request.url).pathname);
     return Response.json(status);
   });
-  return posts;
-}
+  render(<Actions workspace="dev" workload={workload} />, { wrapper: queryClientWrapper() });
 
-function renderWith(node: ReactNode) {
-  render(node, { wrapper: queryClientWrapper() });
-}
+  fireEvent.click(await screen.findByRole("button", { name: button }));
 
-it.each([
-  ["waiting for a machine", "queued"],
-  ["pulling its image", "pulling_image"],
-  ["restoring its disk", "restoring_disk"],
-  ["starting", "starting"],
-] as const)("stops a devbox while it is %s", async (_, phase) => {
-  const posts = serve(devbox("starting", phase));
-  renderWith(<DevboxActions workspace="dev" workload={workload} />);
-
-  const cancel = await screen.findByRole("button", { name: "Cancel" });
-  expect(cancel).toBeEnabled();
-  await act(async () => fireEvent.click(cancel));
-
-  expect(posts).toEqual(["/v1/workspaces/dev/apps/tools/workloads/pod/box/devbox/stop"]);
-});
-
-it("stops a pod deployment from its header", async () => {
-  const posts = serve({ ...workload, state: "stopped" });
-  renderWith(<PodActions workspace="dev" workload={workload} />);
-
-  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Stop" })));
-
-  expect(posts).toEqual(["/v1/workspaces/dev/apps/tools/workloads/pod/box/stop"]);
+  await waitFor(() =>
+    expect(posts).toEqual([`/v1/workspaces/dev/apps/tools/workloads/pod/box/${path}`]),
+  );
 });

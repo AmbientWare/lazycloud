@@ -41,15 +41,10 @@ from generate_series(1, $4)`, f.workspace, f.workload, f.release, n, delay.Secon
 
 func readyContainer(t *testing.T, pool *pgxpool.Pool, f releaseFixture, host uuid.UUID, readyFor time.Duration) uuid.UUID {
 	t.Helper()
-	var id uuid.UUID
-	err := pool.QueryRow(t.Context(), `
+	return dbtest.One[uuid.UUID](t, pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes, assigned_at, ready_at)
 values ($1, $2, (select workload_id from releases where id = $2), 'ready', $3, 1, 1000, 1 << 29, now() - make_interval(secs => $4), now() - make_interval(secs => $4))
-returning id`, f.workspace, f.release, host, readyFor.Seconds()).Scan(&id)
-	if err != nil {
-		t.Fatalf("insert container: %v", err)
-	}
-	return id
+returning id`, f.workspace, f.release, host, readyFor.Seconds())
 }
 
 func attemptOn(t *testing.T, db interface {
@@ -58,14 +53,9 @@ func attemptOn(t *testing.T, db interface {
 ) uuid.UUID {
 	t.Helper()
 	status, state := "running", "running"
-	var finished *time.Duration
-	if finishedAgo > 0 {
-		status, state, finished = "succeeded", "succeeded", &finishedAgo
-	}
 	var finishedSecs *float64
-	if finished != nil {
-		s := finished.Seconds()
-		finishedSecs = &s
+	if finishedAgo > 0 {
+		status, state, finishedSecs = "succeeded", "succeeded", new(finishedAgo.Seconds())
 	}
 	var attempt, task uuid.UUID
 	err := db.QueryRow(t.Context(), `
@@ -90,41 +80,20 @@ returning id, task_id`,
 func runningOn(t *testing.T, pool *pgxpool.Pool, f releaseFixture, container ContainerID, maxAttempts int) (TaskID, AttemptID) {
 	t.Helper()
 	attempt := attemptOn(t, pool, f, uuid.UUID(container), 0)
-	var task uuid.UUID
-	if err := pool.QueryRow(t.Context(), "update tasks t set max_attempts = $2 from attempts a where a.id = $1 and t.id = a.task_id returning t.id",
-		attempt, maxAttempts).Scan(&task); err != nil {
-		t.Fatal(err)
-	}
+	task := dbtest.One[uuid.UUID](t, pool, "update tasks t set max_attempts = $2 from attempts a where a.id = $1 and t.id = a.task_id returning t.id",
+		attempt, maxAttempts)
 	return TaskID(task), AttemptID(attempt)
 }
 
 func containerStates(t *testing.T, pool *pgxpool.Pool, release uuid.UUID) map[ContainerState]int {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), "select state, count(*) from containers where release_id = $1 group by state", release)
-	if err != nil {
-		t.Fatal(err)
-	}
-	states := map[ContainerState]int{}
-	for rows.Next() {
-		var state string
-		var n int
-		if err := rows.Scan(&state, &n); err != nil {
-			t.Fatal(err)
-		}
-		states[ContainerState(state)] = n
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return states
+	return dbtest.One[map[ContainerState]int](t, pool,
+		"select coalesce(jsonb_object_agg(state, n), '{}') from (select state, count(*) n from containers where release_id = $1 group by state)", release)
 }
 
 func containerState(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) ContainerState {
 	t.Helper()
-	var state string
-	if err := pool.QueryRow(t.Context(), "select state from containers where id = $1", id).Scan(&state); err != nil {
-		t.Fatal(err)
-	}
+	state := dbtest.One[string](t, pool, "select state from containers where id = $1", id)
 	return ContainerState(state)
 }
 
@@ -165,10 +134,7 @@ func TestPlanScalesWithDemandWithinLimits(t *testing.T) {
 
 	dbtest.Exec(t, pool, "update tasks set status = 'cancelled', finished_at = now() where release_id = $1", f.release)
 	plan(t, e)
-	var stopped int
-	if err := pool.QueryRow(t.Context(), "select count(*) from containers where release_id = $1 and state = 'stopped' and stop_reason = 'stopped'", f.release).Scan(&stopped); err != nil {
-		t.Fatal(err)
-	}
+	stopped := dbtest.One[int](t, pool, "select count(*) from containers where release_id = $1 and state = 'stopped' and stop_reason = 'stopped'", f.release)
 	if stopped != 3 {
 		t.Fatalf("%d pending containers stopped after demand ended, want 3", stopped)
 	}
@@ -203,12 +169,9 @@ func TestContainersReserveMemoryForTheirMounters(t *testing.T) {
 	queueTasks(t, pool, f, 1, 0)
 	plan(t, e)
 	host := newHost(t, pool)
-	var memory int64
-	if err := pool.QueryRow(t.Context(), `
+	memory := dbtest.One[int64](t, pool, `
 update containers set state = 'starting', host_id = $2, assigned_at = now() where release_id = $1
-returning memory_bytes`, f.release, host).Scan(&memory); err != nil {
-		t.Fatal(err)
-	}
+returning memory_bytes`, f.release, host)
 	reserve := int64(3 * hostproto.MounterMemoryBytes)
 	if memory != 512<<20+reserve {
 		t.Fatalf("container memory %d MiB, want the spec's 512 MiB and three mounters'", memory>>20)
@@ -298,27 +261,25 @@ func TestDrainSkipsAContainerBeingClaimed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = claim.Rollback(context.WithoutCancel(t.Context())) }()
-	var locked uuid.UUID
-	if err := claim.QueryRow(t.Context(), "select id from containers where id = $1 and state = 'ready' for share", container).Scan(&locked); err != nil {
+	if _, err := claim.Exec(t.Context(), "select 1 from containers where id = $1 for share", container); err != nil {
 		t.Fatal(err)
 	}
 	attemptOn(t, claim, f, container, 0)
 
-	planned := make(chan PlanResult, 1)
+	planned := make(chan error, 1)
 	go func() {
-		result, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler))
-		if err != nil {
-			t.Error(err)
-		}
-		planned <- result
+		_, err := e.Plan(t.Context(), slog.New(slog.DiscardHandler))
+		planned <- err
 	}()
-	select {
-	case <-planned:
-		if state := containerState(t, pool, container); state != ContainerReady {
-			t.Fatalf("planner drained a container a claim holds: %s", state)
-		}
-	case <-time.After(5 * time.Second):
+	dbtest.WaitForLockWaitsOr(t, pool, 1, func() bool { return len(planned) > 0 })
+	if len(planned) == 0 {
 		t.Fatal("planner blocked on a claimed container")
+	}
+	if err := <-planned; err != nil {
+		t.Fatal(err)
+	}
+	if state := containerState(t, pool, container); state != ContainerReady {
+		t.Fatalf("planner drained a container a claim holds: %s", state)
 	}
 	if err := claim.Commit(t.Context()); err != nil {
 		t.Fatal(err)
@@ -372,10 +333,7 @@ from tasks where release_id = $1`, f.release).Scan(&queued, &cancelled); err != 
 			if queued != 0 || cancelled != wantCancelled {
 				t.Fatalf("%s: %d queued, %d cancelled; want %d cancelled and none queued", stop, queued, cancelled, wantCancelled)
 			}
-			var attemptState string
-			if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&attemptState); err != nil {
-				t.Fatal(err)
-			}
+			attemptState := dbtest.One[string](t, pool, "select state from attempts where id = $1", attempt)
 			if attemptState != string(c.running) {
 				t.Fatalf("%s: running attempt became %s, want %s", stop, attemptState, c.running)
 			}
@@ -447,11 +405,7 @@ func handingBack(t *testing.T, pool *pgxpool.Pool) (onDemand, spot uuid.UUID) {
 
 func replacements(t *testing.T, pool *pgxpool.Pool, old uuid.UUID) []uuid.UUID {
 	t.Helper()
-	var ids []uuid.UUID
-	if err := pool.QueryRow(t.Context(), "select coalesce(array_agg(id), '{}') from containers where replaces = $1 and state <> 'stopped'", old).Scan(&ids); err != nil {
-		t.Fatal(err)
-	}
-	return ids
+	return dbtest.One[[]uuid.UUID](t, pool, "select coalesce(array_agg(id), '{}') from containers where replaces = $1 and state <> 'stopped'", old)
 }
 
 // A ready container whose host hands Spot-tolerant work back serves until
@@ -497,7 +451,6 @@ func TestALeavingContainerServesUntilItsReplacementIsReady(t *testing.T) {
 			}
 		})
 	}
-	leavingWithoutAReplacement(t)
 }
 
 // The other ways a container leaves a host handing work back: a busy one
@@ -505,7 +458,8 @@ func TestALeavingContainerServesUntilItsReplacementIsReady(t *testing.T) {
 // it while no other work asks; at the account's container limit it drains so
 // its replacement starts once it stops; and work that cannot move, with a
 // disk, pinned to a zone or unable to run on Spot, stays unreplaced.
-func leavingWithoutAReplacement(t *testing.T) {
+func TestALeavingContainerThatIsBusyAtTheLimitOrCannotMoveIsNotReplaced(t *testing.T) {
+	t.Parallel()
 	t.Run("busy", func(t *testing.T) {
 		t.Parallel()
 		pool := dbtest.New(t)
@@ -517,10 +471,7 @@ func leavingWithoutAReplacement(t *testing.T) {
 		attemptOn(t, pool, f, busy, 0)
 
 		plan(t, e)
-		var state string
-		if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", attempt).Scan(&state); err != nil {
-			t.Fatal(err)
-		}
+		state := dbtest.One[string](t, pool, "select state from attempts where id = $1", attempt)
 		if got := containerState(t, pool, busy); got != ContainerDraining || state != string(AttemptRunning) {
 			t.Fatalf("busy leaving container is %s with its attempt %s; want draining with it running", got, state)
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
@@ -151,6 +152,9 @@ func (s *server) CreateSourceUpload(ctx context.Context, req CreateSourceUploadR
 	digest, err := storage.ParseDigest(req.Body.Sha256)
 	if err != nil {
 		return nil, err
+	}
+	if why := hostproto.RefuseSource(req.Body.Files, uint64(max(req.Body.UnpackedBytes, 0))); why != "" {
+		return nil, apitypes.Invalid("%s", why)
 	}
 	upload, err := s.owners.Storage.RegisterSource(ctx, ws.ID, digest, req.Body.SizeBytes)
 	if err != nil {

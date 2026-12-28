@@ -158,11 +158,16 @@ def serve_deployment(api: FakeApi, stored: set[str]) -> None:
     def release(spec: dict[str, Any], **extra: object) -> dict[str, object]:
         return {"id": RELEASE_ID, "name": spec["name"], "created_at": NOW, "spec": spec, **extra}
 
-    api.route("POST", f"{TEAM}/images/resolve")(
-        lambda request: json_reply(
-            {"image": image_record(ready=True, python_version=request.json()["python_version"])}
+    @api.route("POST", f"{TEAM}/images/resolve")
+    def resolve(request: ApiRequest) -> Reply:
+        definition: dict[str, Any] = request.json()
+        image = image_record(
+            ready=True,
+            python_version=definition.get("python_version"),
+            architecture=definition["architecture"],
         )
-    )
+        return json_reply({"image": image})
+
     api.route("GET", f"{TEAM}/machines")(lambda request: json_reply({"machines": []}))
 
     serve_sources(api, stored)

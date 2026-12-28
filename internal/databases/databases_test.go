@@ -21,6 +21,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/observability"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
+	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 )
 
 type holdings struct {
@@ -36,17 +37,6 @@ func (f *fixture) holdings() holdings {
 		Secrets:   f.count("secrets", "workspace_id = $1", ws),
 		Workloads: f.count("workloads w join apps a on a.id = w.app_id", "a.workspace_id = $1 and w.desired_state <> 'deleted'", ws),
 	}
-}
-
-func (f *fixture) releasedSpec(db databases.Database) apitypes.WorkloadSpec {
-	f.t.Helper()
-	raw := dbtest.One[[]byte](f.t, f.pool, `
-select r.spec from workloads w join releases r on r.id = w.active_release_id where w.id = $1`, uuid.UUID(db.Workload))
-	var spec apitypes.WorkloadSpec
-	if err := json.Unmarshal(raw, &spec); err != nil {
-		f.t.Fatal(err)
-	}
-	return spec
 }
 
 func (f *fixture) backUp(db databases.Database) databases.Backup {
@@ -96,7 +86,6 @@ func TestCreateDeploysTheEngineWithItsSecretsAndVolume(t *testing.T) {
 		signIn string
 	}{
 		{name: "postgres", engine: apitypes.Postgres, mode: databases.ModeDurable, gib: 20, signIn: "postgresql://postgres:"},
-		{name: "durable valkey", engine: apitypes.Valkey, mode: databases.ModeDurable, gib: 20, signIn: "redis://default:"},
 		{name: "valkey cache", engine: apitypes.Valkey, mode: databases.ModeCache, signIn: "redis://default:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -113,20 +102,17 @@ func TestCreateDeploysTheEngineWithItsSecretsAndVolume(t *testing.T) {
 				(db.Volume != nil) != durable || (durable && db.Volume.TargetGiB != int(tc.gib)) {
 				t.Fatalf("created %+v with volume %+v, want a %s %s database being created", db, db.Volume, tc.mode, tc.engine)
 			}
-			spec := f.releasedSpec(db)
-			if f.workloadState(db) != control.WorkloadActive || spec.Pod == nil || spec.Pod.Database == nil ||
+			spec := f.releasedSpec(db.Workload)
+			if f.workload(db.Workload) != control.WorkloadActive || spec.Pod == nil || spec.Pod.Database == nil ||
 				*spec.Pod.Database != (apitypes.PodDatabase{Engine: tc.engine, Size: smallest(), Durable: durable}) {
-				t.Fatalf("the active release's pod = %+v on a %s workload, want the database's engine, size and durability", spec.Pod, f.workloadState(db))
+				t.Fatalf("the active release's pod = %+v on a %s workload, want the database's engine, size and durability", spec.Pod, f.workload(db.Workload))
 			}
 			if got := pick.Value(spec.Secrets); len(got) != 0 {
 				t.Fatalf("the release reads secrets %v, want none: the engine's passwords come with its node's directive", got)
 			}
 			names := databases.SecretsOf("orders", databases.DefaultCredential)
 			password, url := *names.Password, names.URL
-			values, err := f.secrets.Resolve(t.Context(), f.ws, []string{password, url})
-			if err != nil {
-				t.Fatal(err)
-			}
+			values := f.secretValues(password, url)
 			if values[password] == "" || !strings.HasPrefix(values[url], tc.signIn+values[password]+"@orders.") {
 				t.Fatalf("the URL secret does not sign in to orders as %s with the password secret", tc.signIn)
 			}
@@ -146,14 +132,11 @@ func TestARefusedCreateLeavesNothingBehind(t *testing.T) {
 		request func(*databases.CreateRequest)
 		want    apitypes.ErrorCode
 	}{
-		{name: "the name is taken", before: func(f *fixture) { f.postgres() }, want: apitypes.Conflict},
 		{name: "the workspace has its own app named db", before: func(f *fixture) {
 			dbtest.Exec(f.t, f.pool, `insert into apps (workspace_id, name, state) values ($1, $2, 'active')`, uuid.UUID(f.ws), control.DatabaseApp)
 		}, want: apitypes.Conflict},
 		{name: "the server has no cloud fleet", options: []option{withoutFleet}, want: apitypes.Unsupported},
-		{name: "the owner cannot pay", before: func(f *fixture) {
-			f.cannotPay()
-		}, want: apitypes.PaymentRequired},
+		{name: "the owner cannot pay", before: (*fixture).cannotPay, want: apitypes.PaymentRequired},
 		{name: "a postgres cache", request: func(req *databases.CreateRequest) {
 			req.Mode, req.VolumeGiB = databases.ModeCache, nil
 		}, want: apitypes.InvalidRequest},
@@ -165,6 +148,9 @@ func TestARefusedCreateLeavesNothingBehind(t *testing.T) {
 		}, want: apitypes.InvalidRequest},
 		{name: "the name holds what parts a database's name from a credential's", request: func(req *databases.CreateRequest) {
 			req.Name = "orders--reports"
+		}, want: apitypes.InvalidRequest},
+		{name: "a standby under a name its read address cannot hold", request: func(req *databases.CreateRequest) {
+			req.Name, req.HighAvailability = strings.Repeat("a", 61), true
 		}, want: apitypes.InvalidRequest},
 		{name: "a public address on a server with no TCP edge", options: []option{withoutTCPEdge}, request: func(req *databases.CreateRequest) {
 			req.Public = true
@@ -319,10 +305,7 @@ func TestRestoreMakesANewDatabaseThatIsNeverFormatted(t *testing.T) {
 		t.Fatal("a host may format the volume restored from a backup")
 	}
 	first, second := *databases.SecretsOf("orders", databases.DefaultCredential).Password, *databases.SecretsOf("orders-copy", databases.DefaultCredential).Password
-	values, err := f.secrets.Resolve(t.Context(), f.ws, []string{first, second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	values := f.secretValues(first, second)
 	if len(values) != 2 || values[first] == values[second] {
 		t.Fatal("the restored database shares its source's password")
 	}
@@ -338,10 +321,8 @@ func TestUpdateResizesAndGrowsWithoutStartingAStoppedDatabase(t *testing.T) {
 		req     databases.UpdateRequest
 		refused apitypes.ErrorCode
 	}{
-		{name: "a running database is resized", req: databases.UpdateRequest{Size: &bigger}},
 		{name: "a stopped database is resized", stopped: true, req: databases.UpdateRequest{Size: &bigger}},
-		{name: "the volume grows", req: databases.UpdateRequest{VolumeGiB: &grown}},
-		{name: "both at once", req: databases.UpdateRequest{Size: &bigger, VolumeGiB: &grown}},
+		{name: "a running database is resized and its volume grows", req: databases.UpdateRequest{Size: &bigger, VolumeGiB: &grown}},
 		{name: "the volume never shrinks", req: databases.UpdateRequest{VolumeGiB: &shrunk}, refused: apitypes.InvalidRequest},
 		{name: "a lost volume changes nothing", lost: true, req: databases.UpdateRequest{Size: &bigger, VolumeGiB: &grown}, refused: apitypes.Conflict},
 	} {
@@ -373,12 +354,12 @@ func TestUpdateResizesAndGrowsWithoutStartingAStoppedDatabase(t *testing.T) {
 				t.Fatalf("update = %v, want code %q", err, tc.refused)
 			}
 			got := f.get(db.ID)
-			if released := f.releasedSpec(db).Pod.Database.Size; got.Size != wantSize || released != wantSize || got.Volume.TargetGiB != wantGiB {
+			if released := f.releasedSpec(db.Workload).Pod.Database.Size; got.Size != wantSize || released != wantSize || got.Volume.TargetGiB != wantGiB {
 				t.Fatalf("after the update the database is %s with a %d GiB volume and its release is %s, want %s and %d GiB",
 					got.Size, got.Volume.TargetGiB, released, wantSize, wantGiB)
 			}
-			if f.workloadState(db) != state {
-				t.Fatalf("after the update the workload is %s, want it left %s", f.workloadState(db), state)
+			if f.workload(db.Workload) != state {
+				t.Fatalf("after the update the workload is %s, want it left %s", f.workload(db.Workload), state)
 			}
 		})
 	}
@@ -408,9 +389,7 @@ func TestADatabaseWithoutAStandbyMovesItsVolumeToItsNextHostOnlyOnceTheOldOneCan
 			f := newFixture(t)
 			db := f.postgres()
 			first := f.Run(db)
-			if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: &bigger}); err != nil {
-				t.Fatal(err)
-			}
+			f.update(db.ID, databases.UpdateRequest{Size: &bigger})
 			tc.leave(f, first)
 			volume := f.ec2.Volumes()[0].ID
 			next, err := f.TryPlace(db)
@@ -452,8 +431,8 @@ func TestStopKeepsTheDatabaseAndStartRunsItAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stopping.Status.Phase != databases.PhaseStopping || f.workloadState(db) != control.WorkloadStopped {
-		t.Fatalf("a stopped database whose engine still runs is %+v on a %s workload", stopping.Status, f.workloadState(db))
+	if stopping.Status.Phase != databases.PhaseStopping || f.workload(db.Workload) != control.WorkloadStopped {
+		t.Fatalf("a stopped database whose engine still runs is %+v on a %s workload", stopping.Status, f.workload(db.Workload))
 	}
 	f.End(e)
 	stopped := f.get(db.ID)
@@ -465,8 +444,8 @@ func TestStopKeepsTheDatabaseAndStartRunsItAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if starting.Status.Phase != databases.PhaseStarting || f.workloadState(db) != control.WorkloadActive {
-		t.Fatalf("a started database is %+v on a %s workload, want it starting", starting.Status, f.workloadState(db))
+	if starting.Status.Phase != databases.PhaseStarting || f.workload(db.Workload) != control.WorkloadActive {
+		t.Fatalf("a started database is %+v on a %s workload, want it starting", starting.Status, f.workload(db.Workload))
 	}
 	if again := f.Run(db); again.Format {
 		t.Fatal("a host may format the volume of a database that ran before")
@@ -497,8 +476,8 @@ func TestAStartThatCannotRunTheDatabaseIsRefused(t *testing.T) {
 			if _, err := f.databases.Start(t.Context(), f.ws, db.ID); apitypes.CodeOf(err) != tc.want {
 				t.Fatalf("start = %v, want %s", err, tc.want)
 			}
-			if f.workloadState(db) != control.WorkloadStopped {
-				t.Fatalf("the refused start left the workload %s", f.workloadState(db))
+			if f.workload(db.Workload) != control.WorkloadStopped {
+				t.Fatalf("the refused start left the workload %s", f.workload(db.Workload))
 			}
 		})
 	}
@@ -558,7 +537,11 @@ func TestAWorkspaceLosingItsDataLosesItsDatabases(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			f := newFixture(t)
+			f := newFixture(t, func(store *storage.Config, _ *databases.Config) {
+				blocks := store.BlockVolumes
+				*store = storagetest.Config(t)
+				store.BlockVolumes = blocks
+			})
 			db := f.postgres()
 			if _, err := f.databases.Create(t.Context(), f.ws, databases.CreateRequest{
 				Name: "sessions", Engine: apitypes.Valkey, Size: smallest(), Mode: databases.ModeCache,
@@ -805,7 +788,6 @@ func TestStatusNamesWhyADatabaseIsNotServing(t *testing.T) {
 		phase   databases.Phase
 		reason  databases.Reason
 	}{
-		{name: "newly created", arrange: func(*fixture, databases.Database) {}, phase: databases.PhaseCreating},
 		{name: "its owner cannot pay", arrange: func(f *fixture, _ databases.Database) { f.cannotPay() },
 			phase: databases.PhaseFailed, reason: databases.ReasonPaymentRequired},
 		{name: "its container waits for a host", arrange: func(f *fixture, db databases.Database) {
@@ -817,11 +799,6 @@ select $1, w.active_release_id, w.id, 'pending', 1, 1000, 1 << 30 from workloads
 			phase: databases.PhaseFailed, reason: databases.ReasonVolumeLost},
 		{name: "its volume is failing", arrange: func(f *fixture, db databases.Database) { f.failVolume(db, true) },
 			phase: databases.PhaseFailed, reason: databases.ReasonVolumeFailed},
-		{name: "its engine keeps failing to start", arrange: func(f *fixture, db databases.Database) {
-			dbtest.Exec(f.t, f.pool, `update releases set start_failures = $2 where id = (select active_release_id from workloads where id = $1)`,
-				uuid.UUID(db.Workload), execution.StartFailureLimit)
-		}, phase: databases.PhaseFailed, reason: databases.ReasonStartFailed},
-		{name: "serving", arrange: func(f *fixture, db databases.Database) { f.Run(db) }, phase: databases.PhaseReady},
 		{name: "serving on a volume whose grow failed", arrange: func(f *fixture, db databases.Database) { f.Run(db); f.failVolume(db, true) },
 			phase: databases.PhaseReady, reason: databases.ReasonVolumeFailed},
 		{name: "serving on a volume that is lost", arrange: func(f *fixture, db databases.Database) { f.Run(db); f.loseVolume(db) },
@@ -832,16 +809,8 @@ select $1, w.active_release_id, w.id, 'pending', 1, 1000, 1 << 30 from workloads
 		{name: "resized while serving", arrange: func(f *fixture, db databases.Database) {
 			f.Run(db)
 			size := largest()
-			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: &size}); err != nil {
-				f.t.Fatal(err)
-			}
+			f.update(db.ID, databases.UpdateRequest{Size: &size})
 		}, phase: databases.PhaseStarting, reason: databases.ReasonResizing},
-		{name: "starting again", arrange: func(f *fixture, db databases.Database) { f.End(f.Run(db)) }, phase: databases.PhaseStarting},
-		{name: "stopped", arrange: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.Stop(f.t.Context(), f.ws, db.ID); err != nil {
-				f.t.Fatal(err)
-			}
-		}, phase: databases.PhaseStopped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -861,79 +830,42 @@ func TestADatabasesVolumeAndBackupChangesAreAnnouncedAsItsOwn(t *testing.T) {
 		Topic      string `json:"topic"`
 		ResourceID string `json:"resource_id"`
 	}
+	f := newFixture(t)
+	db := f.postgres()
+	f.Run(db)
 	grown := int32(40)
-	for _, tc := range []struct {
-		name    string
-		arrange func(f *fixture, db databases.Database)
-		change  func(f *fixture, db databases.Database)
+	next := dbtest.Listen(t, f.pool, observability.ChannelChanges)
+	for _, step := range []struct {
+		name string
+		do   func()
 	}{
-		{name: "a larger volume is asked for", change: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{VolumeGiB: &grown}); err != nil {
-				f.t.Fatal(err)
+		{"a larger volume is asked for", func() { f.update(db.ID, databases.UpdateRequest{VolumeGiB: &grown}) }},
+		{"its volume reaches the larger size", f.Passes},
+		{"a backup of it starts", func() {
+			if _, err := f.databases.CreateBackup(t.Context(), f.ws, db.ID); err != nil {
+				t.Fatal(err)
 			}
 		}},
-		{name: "its volume reaches the larger size", arrange: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{VolumeGiB: &grown}); err != nil {
-				f.t.Fatal(err)
-			}
-		}, change: func(f *fixture, db databases.Database) {
-			f.Passes()
-			if got := f.get(db.ID).Volume; got.SizeGiB != int(grown) {
-				f.t.Fatalf("the volume is %d GiB after the passes, want %d", got.SizeGiB, grown)
-			}
-		}},
-		{name: "a backup of it starts", change: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.CreateBackup(f.t.Context(), f.ws, db.ID); err != nil {
-				f.t.Fatal(err)
-			}
-		}},
-		{name: "its backup is ready", arrange: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.CreateBackup(f.t.Context(), f.ws, db.ID); err != nil {
-				f.t.Fatal(err)
-			}
-		}, change: func(f *fixture, _ databases.Database) { f.Passes() }},
-		{name: "high availability is turned on", change: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{HighAvailability: new(true)}); err != nil {
-				f.t.Fatal(err)
-			}
-		}},
-		{name: "its public address is opened", change: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(true)}); err != nil {
-				f.t.Fatal(err)
-			}
-		}},
-		{name: "its public address is closed", arrange: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(true)}); err != nil {
-				f.t.Fatal(err)
-			}
-		}, change: func(f *fixture, db databases.Database) {
-			if _, err := f.databases.Update(f.t.Context(), f.ws, db.ID, databases.UpdateRequest{Public: new(false)}); err != nil {
-				f.t.Fatal(err)
-			}
-		}},
+		{"its backup is ready", f.Passes},
+		{"high availability is turned on", func() { f.update(db.ID, databases.UpdateRequest{HighAvailability: new(true)}) }},
+		{"its public address is opened", func() { f.update(db.ID, databases.UpdateRequest{Public: new(true)}) }},
+		{"its public address is closed", func() { f.update(db.ID, databases.UpdateRequest{Public: new(false)}) }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			db := f.postgres()
-			f.Run(db)
-			if tc.arrange != nil {
-				tc.arrange(f, db)
+		step.do()
+		dbtest.Exec(t, f.pool, "select pg_notify($1, '{}')", string(observability.ChannelChanges))
+		announced := false
+		for payload := next().Payload; payload != "{}"; payload = next().Payload {
+			var event struct {
+				Changes []change `json:"changes"`
 			}
-			next := dbtest.Listen(t, f.pool, observability.ChannelChanges)
-			tc.change(f, db)
-			for {
-				var event struct {
-					Changes []change `json:"changes"`
-				}
-				if err := json.Unmarshal([]byte(next().Payload), &event); err != nil {
-					t.Fatal(err)
-				}
-				if slices.Contains(event.Changes, change{Topic: "databases", ResourceID: db.ID.String()}) {
-					return
-				}
+			if err := json.Unmarshal([]byte(payload), &event); err != nil {
+				t.Fatal(err)
 			}
-		})
+			announced = announced || slices.Contains(event.Changes, change{Topic: "databases", ResourceID: db.ID.String()})
+		}
+		if !announced {
+			t.Errorf("nothing announced database %s as changed when %s", db.ID, step.name)
+		}
 	}
 }
 

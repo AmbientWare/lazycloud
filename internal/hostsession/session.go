@@ -27,6 +27,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/runtimes"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
+	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -539,7 +540,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	if err != nil {
 		return nil, layerGrant{}, err
 	}
-	var source *hostproto.Source
+	var source, changes *hostproto.Source
 	var blockVolume *hostproto.BlockVolumeMount
 	podOfPublishedFilesystem := start.Spec.Pod != nil && image.Filesystem
 	if isDatabase(start.Spec) {
@@ -552,11 +553,15 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 			}
 		}
 	} else if !podOfPublishedFilesystem {
-		url, err := s.storage.SourceURL(ctx, start.Workspace, start.Source)
-		if err != nil {
+		var err error
+		if source, err = s.storage.HostSource(ctx, start.Workspace, start.Source); err != nil {
 			return nil, layerGrant{}, err
 		}
-		source = &hostproto.Source{Sha256: start.Source.String(), Url: url}
+		if start.Changes != nil {
+			if changes, err = s.storage.HostSource(ctx, start.Workspace, *start.Changes); err != nil {
+				return nil, layerGrant{}, err
+			}
+		}
 	}
 	env := map[string]string{}
 	if start.Spec.Environment != nil {
@@ -599,18 +604,10 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 			return nil, layerGrant{}, err
 		}
 	} else {
-		runtime, err := runtimes.Of(pick.Value(start.Spec.Runtime))
-		if err != nil {
+		if function, err = FunctionWorkload(start.Spec, start.Slots); err != nil {
 			return nil, layerGrant{}, err
 		}
-		http = httpServing(start.Spec)
-		function = &hostproto.FunctionWorkload{
-			Handler:       pick.Value(start.Spec.Handler),
-			RunnerCommand: runtime.Command(),
-			Slots:         arith.ClampInt32(start.Slots),
-			InProcess:     start.Spec.InProcess != nil && *start.Spec.InProcess,
-			Hooks:         hooksOut(start.Spec.LifecycleHooks),
-		}
+		http = HTTPServing(start.Spec)
 	}
 	return &hostproto.ServerMessage{CommandId: id, Body: &hostproto.ServerMessage_Start{Start: &hostproto.StartContainer{
 		ContainerId:   start.Container.String(),
@@ -619,6 +616,7 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 		ImagePlatform: image.Platform,
 		PythonVersion: (*string)(start.Spec.Image.PythonVersion),
 		Source:        source,
+		Changes:       changes,
 		Resources: &hostproto.Resources{
 			CpuMillis: int64(start.CPUMillis), MemoryBytes: start.MemoryBytes, MountReserveBytes: start.MountReserveBytes,
 			CpuLimitMillis: int64(start.CPULimitMillis), MemoryLimitBytes: start.MemoryLimitBytes,
@@ -646,6 +644,20 @@ func (sess *session) startMessage(ctx context.Context, cache *syncCache, id stri
 	}}}, grant, nil
 }
 
+func FunctionWorkload(spec apitypes.WorkloadSpec, slots int) (*hostproto.FunctionWorkload, error) {
+	runtime, err := runtimes.Of(pick.Value(spec.Runtime))
+	if err != nil {
+		return nil, err
+	}
+	return &hostproto.FunctionWorkload{
+		Handler:       pick.Value(spec.Handler),
+		RunnerCommand: runtime.Command(),
+		Slots:         arith.ClampInt32(slots),
+		InProcess:     pick.Value(spec.InProcess),
+		Hooks:         hooksOut(spec.LifecycleHooks),
+	}, nil
+}
+
 func hooksOut(h *apitypes.LifecycleHooks) *hostproto.LifecycleHooks {
 	if h == nil {
 		return &hostproto.LifecycleHooks{}
@@ -659,6 +671,7 @@ func hooksOut(h *apitypes.LifecycleHooks) *hostproto.LifecycleHooks {
 	return &hostproto.LifecycleHooks{
 		OnStart: refs(h.OnStart), OnRunning: refs(h.OnRunning), OnSuccess: refs(h.OnSuccess),
 		OnError: refs(h.OnError), OnRetry: refs(h.OnRetry), OnFailure: refs(h.OnFailure), OnFinish: refs(h.OnFinish),
+		OnStop: refs(h.OnStop),
 	}
 }
 
@@ -669,7 +682,7 @@ func stopMessage(id string, container execution.ContainerID, grace time.Duration
 	}}}
 }
 
-func httpServing(spec apitypes.WorkloadSpec) *hostproto.HttpServing {
+func HTTPServing(spec apitypes.WorkloadSpec) *hostproto.HttpServing {
 	if spec.Http == nil {
 		return nil
 	}
@@ -703,6 +716,13 @@ func reportIn(c *hostproto.ContainerReport) (execution.ContainerReport, error) {
 		return execution.ContainerReport{}, status.Error(codes.InvalidArgument, "a container report needs observed_at")
 	}
 	report := execution.ContainerReport{Container: container, ObservedAt: c.GetObservedAt().AsTime()}
+	if c.GetChanges() != "" {
+		changes, err := storage.ParseDigest(c.GetChanges())
+		if err != nil {
+			return execution.ContainerReport{}, status.Error(codes.InvalidArgument, "a container report's changes are not a SHA-256")
+		}
+		report.Changes = &changes
+	}
 	switch c.GetPhase() {
 	case hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING:
 		report.Phase = execution.ReportPreparing

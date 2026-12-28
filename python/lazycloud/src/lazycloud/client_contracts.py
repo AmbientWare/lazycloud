@@ -31,90 +31,30 @@ def build_client_contract(
     kind: DeploymentKind,
     inputs: SchemaInput = None,
     outputs: SchemaInput = None,
-) -> ClientContract | None:
-    if kind not in {DeploymentKind.Function, DeploymentKind.Endpoint, DeploymentKind.Web}:
-        return None
-
+) -> ClientContract:
     hints = _type_hints(func)
     signature = inspect.signature(func)
-    parameters = (
-        _parameters_from_schema(schema_metadata(inputs))
-        if inputs is not None
-        else [
-            _parameter_from_signature(name, parameter, hints)
-            for name, parameter in signature.parameters.items()
-            if name not in {"self", "cls"}
-        ]
-    )
+    described = _described_inputs(inputs, signature)
+    parameters = [
+        _parameter(
+            name,
+            parameter,
+            described[name]
+            if name in described
+            else _annotation_schema(
+                hints.get(name, Any), place=f"parameter {name} of {_name(func)}"
+            ),
+        )
+        for name, parameter in signature.parameters.items()
+        if name not in {"self", "cls"}
+    ]
     return_schema = _return_schema(
         func,
         hints=hints,
         outputs=outputs,
-        contract=_ResponseSchema if kind is DeploymentKind.Endpoint else _ValueSchema,
+        contract=_ResponseSchema if kind is DeploymentKind.Endpoint else _ResultSchema,
     )
     return ClientContract(parameters=parameters, return_schema=return_schema)
-
-
-def web_client_contract() -> ClientContract:
-    return ClientContract(
-        parameters=[
-            _optional_keyword(
-                "method",
-                {"type": "string"},
-                default="POST",
-            ),
-            _optional_keyword(
-                "path",
-                {"type": "string"},
-                default="",
-            ),
-            _optional_keyword(
-                "json",
-                {"anyOf": [{}, {"type": "null"}]},
-            ),
-            _optional_keyword(
-                "data",
-                {
-                    "anyOf": [
-                        {"type": "string", "format": "binary"},
-                        {"type": "string"},
-                        {"type": "null"},
-                    ]
-                },
-            ),
-            _optional_keyword(
-                "headers",
-                {
-                    "anyOf": [
-                        {
-                            "type": "object",
-                            "additionalProperties": {"type": "string"},
-                        },
-                        {"type": "null"},
-                    ]
-                },
-            ),
-            _optional_keyword(
-                "params",
-                {
-                    "anyOf": [
-                        {"type": "object"},
-                        {
-                            "type": "array",
-                            "items": {
-                                "type": "array",
-                                "prefixItems": [{"type": "string"}, {}],
-                                "minItems": 2,
-                                "maxItems": 2,
-                            },
-                        },
-                        {"type": "null"},
-                    ]
-                },
-            ),
-        ],
-        return_schema={},
-    )
 
 
 def _type_hints(func: Callable[..., Any]) -> dict[str, Any]:
@@ -124,11 +64,14 @@ def _type_hints(func: Callable[..., Any]) -> dict[str, Any]:
         annotations = getattr(func, "__annotations__", {})
         if not annotations:
             return {}
-        name = getattr(func, "__qualname__", getattr(func, "__name__", "callable"))
         raise ClientContractError(
-            f"could not resolve type annotations for {name}; "
+            f"could not resolve type annotations for {_name(func)}; "
             "client-exported callables must use importable annotations"
         ) from exc
+
+
+def _name(func: Callable[..., Any]) -> str:
+    return getattr(func, "__qualname__", getattr(func, "__name__", "callable"))
 
 
 _PARAMETER_KINDS = {
@@ -140,12 +83,9 @@ _PARAMETER_KINDS = {
 }
 
 
-def _parameter_from_signature(
-    name: str,
-    parameter: inspect.Parameter,
-    hints: Mapping[str, Any],
+def _parameter(
+    name: str, parameter: inspect.Parameter, json_schema: dict[str, JsonValue]
 ) -> ClientParameter:
-    json_schema = _annotation_schema(hints.get(name, Any))
     kind = _PARAMETER_KINDS[parameter.kind]
     if parameter.default is inspect.Parameter.empty:
         return ClientParameter(name=name, json_schema=json_schema, required=True, kind=kind)
@@ -158,23 +98,19 @@ def _parameter_from_signature(
     )
 
 
-def _parameters_from_schema(schema: dict[str, JsonValue]) -> list[ClientParameter]:
-    fields = schema.get("fields") if isinstance(schema, dict) else {}
+def _described_inputs(
+    inputs: SchemaInput, signature: inspect.Signature
+) -> dict[str, dict[str, JsonValue]]:
+    if inputs is None:
+        return {}
+    schema = schema_metadata(inputs)
+    fields = schema.get("fields")
     if not isinstance(fields, dict):
         fields = schema
-    parameters: list[ClientParameter] = []
-    for name, field in fields.items():
-        if not isinstance(name, str):
-            continue
-        parameters.append(
-            ClientParameter(
-                name=name,
-                json_schema=_json_schema_from_metadata(field),
-                required=True,
-                kind=ParameterKind.either,
-            )
-        )
-    return parameters
+    unknown = [name for name in fields if name not in signature.parameters]
+    if unknown:
+        raise ClientContractError(f"inputs describes {unknown[0]!r}, which is not a parameter")
+    return {name: _json_schema_from_metadata(field) for name, field in fields.items()}
 
 
 def _return_schema(
@@ -185,12 +121,14 @@ def _return_schema(
     contract: type[_ValueSchema],
 ) -> dict[str, JsonValue]:
     if "return" in hints:
-        return _annotation_schema(hints["return"], contract)
+        return _annotation_schema(hints["return"], contract, place=f"the result of {_name(func)}")
     if outputs is not None:
         return _return_schema_from_explicit_schema(schema_metadata(outputs))
     signature = inspect.signature(func)
     if signature.return_annotation is not inspect.Signature.empty:
-        return _annotation_schema(signature.return_annotation, contract)
+        return _annotation_schema(
+            signature.return_annotation, contract, place=f"the result of {_name(func)}"
+        )
     return {}
 
 
@@ -203,18 +141,6 @@ def _return_schema_from_explicit_schema(
     if not fields:
         return {}
     return _json_schema_from_metadata({"type": "object", "fields": fields})
-
-
-def _optional_keyword(
-    name: str, json_schema: dict[str, JsonValue], *, default: JsonValue = None
-) -> ClientParameter:
-    return ClientParameter(
-        name=name,
-        json_schema=json_schema,
-        required=False,
-        default=default,
-        kind=ParameterKind.keyword,
-    )
 
 
 class _ValueSchema(GenerateJsonSchema):
@@ -238,7 +164,29 @@ class _ValueSchema(GenerateJsonSchema):
         return super().model_field_schema(schema)
 
 
-class _ResponseSchema(_ValueSchema):
+class _ResultSchema(_ValueSchema):
+    def model_fields_schema(self, schema: core_schema.ModelFieldsSchema) -> dict[str, Any]:
+        return self._with_computed(super().model_fields_schema(schema), schema)
+
+    def dataclass_args_schema(self, schema: core_schema.DataclassArgsSchema) -> dict[str, Any]:
+        return self._with_computed(super().dataclass_args_schema(schema), schema)
+
+    def json_schema(self, schema: core_schema.JsonSchema) -> dict[str, Any]:
+        return super().json_schema(schema)["contentSchema"]
+
+    def _with_computed(
+        self,
+        described: dict[str, Any],
+        schema: core_schema.ModelFieldsSchema | core_schema.DataclassArgsSchema,
+    ) -> dict[str, Any]:
+        for field in schema.get("computed_fields", ()):
+            name = field.get("alias", field["property_name"])
+            described.setdefault("properties", {})[name] = self.computed_field_schema(field)
+            described.setdefault("required", []).append(name)
+        return described
+
+
+class _ResponseSchema(_ResultSchema):
     """An endpoint may answer with bytes, which are its response body."""
 
     def bytes_schema(self, schema: core_schema.BytesSchema) -> dict[str, Any]:
@@ -253,7 +201,7 @@ def _accepted_name(alias: str | list[str | int] | list[list[str | int]] | None) 
 
 
 def _annotation_schema(
-    annotation: Any, contract: type[_ValueSchema] = _ValueSchema
+    annotation: Any, contract: type[_ValueSchema] = _ValueSchema, *, place: str
 ) -> dict[str, JsonValue]:
     if (
         annotation is inspect.Parameter.empty
@@ -263,12 +211,15 @@ def _annotation_schema(
         return {}
     if inspect.isroutine(annotation):
         raise ClientContractError(
-            f"invalid type annotation {annotation!r}; use a type, not a constructor or value"
+            f"{place}: invalid type annotation {annotation!r}; "
+            "use a type, not a constructor or value"
         )
     try:
         schema = TypeAdapter(annotation).json_schema(
             ref_template="#/$defs/{model}", schema_generator=contract
         )
+    except ClientContractError as exc:
+        raise ClientContractError(f"{place}: {exc}") from None
     except (PydanticSchemaGenerationError, PydanticInvalidForJsonSchema) as exc:
         if not (
             isinstance(annotation, type)
@@ -278,10 +229,11 @@ def _annotation_schema(
             or is_typevar(annotation)
             or getattr(annotation, "__module__", "") == "typing"
         ):
-            raise ClientContractError(f"invalid type annotation {annotation!r}") from exc
+            raise ClientContractError(f"{place}: invalid type annotation {annotation!r}") from exc
         raise ClientContractError(
-            f"{inspect.formatannotation(annotation)} cannot be sent as JSON; use JSON types, "
-            "a dataclass or a Pydantic model, or pass a file in a volume or artifact"
+            f"{place}: {inspect.formatannotation(annotation)} cannot be sent as JSON; "
+            "use JSON types, a dataclass or a Pydantic model, "
+            "or pass a file in a volume or artifact"
         ) from exc
     return validate_json_object(schema)
 
@@ -324,5 +276,4 @@ def _default_payload(value: object) -> JsonValue:
 __all__ = [
     "ClientContractError",
     "build_client_contract",
-    "web_client_contract",
 ]

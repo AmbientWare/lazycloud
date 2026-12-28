@@ -12,10 +12,14 @@ if TYPE_CHECKING:
     from lazycloud._shared.autoscaling import Autoscaler
     from lazycloud._shared.gpu import GpuType
     from lazycloud._shared.image_building.authoring import LinuxArchitecture, PythonVersion
-    from lazycloud._shared.task_context import current_root_task_id, current_task_id
-    from lazycloud._shared.tasks import RetryBackoff, RetryPolicy, TaskPolicy
+    from lazycloud._shared.task_context import (
+        current_root_task_id,
+        current_task_deadline,
+        current_task_id,
+    )
+    from lazycloud._shared.tasks import RetryBackoff, RetryPolicy
     from lazycloud.abstractions.app import App
-    from lazycloud.abstractions.artifact import Artifact
+    from lazycloud.abstractions.artifact import Artifact, StoredArtifact
     from lazycloud.abstractions.database import DatabaseCredential, Postgres, Valkey
     from lazycloud.abstractions.disk import Disk
     from lazycloud.abstractions.image import Image
@@ -26,6 +30,8 @@ if TYPE_CHECKING:
         Sandbox,
         SandboxFileInfo,
         SandboxFilePosition,
+        SandboxFileReplacement,
+        SandboxFileSearch,
         SandboxFileSearchMatch,
         SandboxFileSearchRange,
         SandboxFileSearchResult,
@@ -39,6 +45,7 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.secret import Secret
     from lazycloud.abstractions.volume import CloudBucket, CloudBucketConfig, Volume
     from lazycloud.agent_harness import AgentHarness
+    from lazycloud.client_handles import DeployedFunction, lookup
     from lazycloud.contracts.api import TaskPendingProgress, TaskPendingReason
     from lazycloud.exceptions import (
         SandboxConnectionError,
@@ -61,6 +68,7 @@ _EXPORTS = {
     "CloudBucketConfig": "lazycloud.abstractions.volume",
     "Container": "lazycloud.abstractions.pod",
     "DatabaseCredential": "lazycloud.abstractions.database",
+    "DeployedFunction": "lazycloud.client_handles",
     "Deployment": "lazycloud.session.deployment",
     "Disk": "lazycloud.abstractions.disk",
     "FunctionCall": "lazycloud.session.task",
@@ -78,6 +86,8 @@ _EXPORTS = {
     "SandboxConnectionError": "lazycloud.exceptions",
     "SandboxFileInfo": "lazycloud.abstractions.sandbox",
     "SandboxFilePosition": "lazycloud.abstractions.sandbox",
+    "SandboxFileReplacement": "lazycloud.abstractions.sandbox",
+    "SandboxFileSearch": "lazycloud.abstractions.sandbox",
     "SandboxFileSearchMatch": "lazycloud.abstractions.sandbox",
     "SandboxFileSearchRange": "lazycloud.abstractions.sandbox",
     "SandboxFileSearchResult": "lazycloud.abstractions.sandbox",
@@ -91,14 +101,16 @@ _EXPORTS = {
     "SandboxProcessStream": "lazycloud.abstractions.sandbox",
     "SandboxProcessTimeoutError": "lazycloud.exceptions",
     "Secret": "lazycloud.abstractions.secret",
+    "StoredArtifact": "lazycloud.abstractions.artifact",
     "Task": "lazycloud.session.task",
     "TaskPendingProgress": "lazycloud.contracts.api",
     "TaskPendingReason": "lazycloud.contracts.api",
-    "TaskPolicy": "lazycloud._shared.tasks",
     "Valkey": "lazycloud.abstractions.database",
     "Volume": "lazycloud.abstractions.volume",
     "current_root_task_id": "lazycloud._shared.task_context",
+    "current_task_deadline": "lazycloud._shared.task_context",
     "current_task_id": "lazycloud._shared.task_context",
+    "lookup": "lazycloud.client_handles",
     "output": "lazycloud.terminal",
 }
 
@@ -126,6 +138,7 @@ __all__ = [
     "CloudBucketConfig",
     "Container",
     "DatabaseCredential",
+    "DeployedFunction",
     "Deployment",
     "Disk",
     "FunctionCall",
@@ -143,6 +156,8 @@ __all__ = [
     "SandboxConnectionError",
     "SandboxFileInfo",
     "SandboxFilePosition",
+    "SandboxFileReplacement",
+    "SandboxFileSearch",
     "SandboxFileSearchMatch",
     "SandboxFileSearchRange",
     "SandboxFileSearchResult",
@@ -156,15 +171,17 @@ __all__ = [
     "SandboxProcessStream",
     "SandboxProcessTimeoutError",
     "Secret",
+    "StoredArtifact",
     "Task",
     "TaskPendingProgress",
     "TaskPendingReason",
-    "TaskPolicy",
     "Valkey",
     "Volume",
     "current_root_task_id",
+    "current_task_deadline",
     "current_task_id",
     "env",
+    "lookup",
     "output",
     "progress",
     "schema",

@@ -179,6 +179,14 @@ func publish(t *testing.T, c *compute.Compute) compute.AgentRelease {
 
 var joinTokenPattern = regexp.MustCompile(`--join-token (\S+)`)
 
+func openSession(t *testing.T, o owners, host compute.HostID, open compute.SessionOpen) {
+	t.Helper()
+	if _, err := o.compute.OpenSession(t.Context(), host, open); err != nil {
+		t.Fatal(err)
+	}
+	dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() + interval '1 hour' where id = $1", uuid.UUID(host))
+}
+
 func joinToken(t *testing.T, cmd compute.JoinCommand) string {
 	t.Helper()
 	m := joinTokenPattern.FindStringSubmatch(cmd.Command)

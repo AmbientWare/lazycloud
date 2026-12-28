@@ -30,6 +30,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import type { Schemas } from "@/lib/api/client";
+import { languages } from "@/lib/languages";
 import {
   createDatabaseCredential,
   databaseCredentialsQueryOptions,
@@ -262,103 +263,45 @@ function CredentialRow({
   );
 }
 
-type ConnectClient = { name: string; packages: string; body: (handle: string) => string };
-
-const CONNECT_CLIENTS: Record<Database["engine"], ConnectClient[]> = {
-  postgres: [
-    {
-      name: "psycopg",
-      packages: '"psycopg[binary]"',
-      body: (handle) => `def query():
-    import psycopg
-
-    with psycopg.connect(${handle}.url) as connection:
-        return connection.execute("select now()").fetchone()`,
-    },
-    {
-      name: "SQLAlchemy",
-      packages: '"sqlalchemy", "psycopg2-binary"',
-      body: (handle) => `def query():
-    from sqlalchemy import create_engine, text
-
-    with create_engine(${handle}.url).connect() as connection:
-        return connection.execute(text("select now()")).scalar()`,
-    },
-    {
-      name: "asyncpg",
-      packages: '"asyncpg"',
-      body: (handle) => `async def query():
-    import asyncpg
-
-    connection = await asyncpg.connect(${handle}.url)
-    try:
-        return await connection.fetchval("select now()")
-    finally:
-        await connection.close()`,
-    },
-  ],
-  valkey: [
-    {
-      name: "valkey",
-      packages: '"valkey"',
-      body: (handle) => `def query():
-    import valkey
-
-    return valkey.Valkey.from_url(${handle}.url).ping()`,
-    },
-    {
-      name: "redis",
-      packages: '"redis"',
-      body: (handle) => `def query():
-    import redis
-
-    return redis.Redis.from_url(${handle}.url).ping()`,
-    },
-  ],
-};
+function appName(database: string): string {
+  const name = database.replaceAll("-", "_");
+  return /^[a-z]/.test(name) ? name : `db_${name}`;
+}
 
 function DatabaseConnect({ database }: { database: Database }) {
-  const clients = CONNECT_CLIENTS[database.engine];
-  const [chosen, setChosen] = useState(clients[0].name);
-  const client = clients.find((item) => item.name === chosen) ?? clients[0];
-  const handle = database.name.replaceAll("-", "_");
-  const kind = database.engine === "postgres" ? "Postgres" : "Valkey";
+  const clients = languages.flatMap((language) =>
+    language.databaseClients[database.engine].map((client) => ({ ...client, language })),
+  );
+  const [chosen, setChosen] = useState(clients[0].library);
+  const client = clients.find((item) => item.library === chosen) ?? clients[0];
 
   return (
     <Tabs
-      value={client.name}
+      value={client.library}
       onValueChange={setChosen}
       className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 p-3"
     >
-      <TabsContent value={client.name} className="m-0 flex min-h-0 flex-1 flex-col">
+      <TabsContent value={client.library} className="m-0 flex min-h-0 flex-1 flex-col">
         <CodeBlock
           className="min-h-0 flex-1"
           bodyClassName="p-3"
+          syntax={client.language.syntax}
           header={
             <LinearTabsList ariaLabel="Client library" className="bg-card px-1">
               {clients.map((item) => (
-                <LinearTab key={item.name} value={item.name} className="h-8 text-xs">
-                  {item.name}
+                <LinearTab key={item.library} value={item.library} className="h-8 text-xs">
+                  {item.library}
                 </LinearTab>
               ))}
             </LinearTabsList>
           }
         >
-          {`from lazycloud import App, Image, ${kind}
-
-app = App("${database.name}")
-${handle} = ${kind}("${database.name}")
-
-@app.function(
-    image=Image().add_python_packages([${client.packages}]),
-    databases=[${handle}],
-)
-${client.body(handle)}`}
+          {client.code({ app: appName(database.name), database: database.name })}
         </CodeBlock>
       </TabsContent>
       <p className="shrink-0 text-xs leading-5 text-muted-foreground">
-        <code className="font-mono text-foreground">{`${handle}.credential("name")`}</code> connects
-        as another credential.{" "}
+        <code className="font-mono text-foreground">{client.language.databaseCredential}</code>{" "}
+        connects as another credential.{" "}
         {database.public
           ? "Outside a workload, use a credential's public URL."
           : "Only workloads that list it can connect."}

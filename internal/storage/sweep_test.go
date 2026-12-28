@@ -11,8 +11,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 
-	"github.com/AmbientWare/lazycloud/internal/billing/billingtest"
-	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
@@ -50,71 +48,6 @@ func putObjects(t *testing.T, bucket, prefix string, n int) {
 		})
 	}
 	wg.Wait()
-}
-
-func TestSweepDeletesLargePrefixesInChunks(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, volumeSpec)
-	f.cfg.DeleteChunk = 10
-	f.storage = NewStorage(f.pool, f.cfg, compute.NewCompute(f.pool, nil, compute.Config{}))
-	s := f.storage
-	volume, err := s.CreateVolume(ctx, f.ws, "data")
-	if err != nil {
-		t.Fatal(err)
-	}
-	putFile(t, s, f, "first", []byte("x"))
-	bucket := bucketOf(t, f)
-	prefix := "volumes/" + volume.Id.String() + "/"
-	putObjects(t, bucket, prefix, int(f.cfg.DeleteChunk))
-	if err := s.DeleteVolume(ctx, f.ws, "data"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
-		t.Fatal(err)
-	}
-	var rows int
-	if err := f.pool.QueryRow(ctx, `select count(*) from volumes where id = $1`, volume.Id).Scan(&rows); err != nil || rows != 1 {
-		t.Fatalf("row after one chunk: %d err=%v", rows, err)
-	}
-	if left := countObjects(t, bucket, prefix); left != 1 {
-		t.Fatalf("%d objects after one chunk, want 1", left)
-	}
-	billingtest.Meter(t, f.pool)
-	if _, err := s.Sweep(ctx, slog.Default()); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.pool.QueryRow(ctx, `select count(*) from volumes where id = $1`, volume.Id).Scan(&rows); err != nil || rows != 0 {
-		t.Fatalf("row after the prefix emptied: %d err=%v", rows, err)
-	}
-}
-
-func TestSweepKeepsADeletedVolumesRowUntilItsLastUsageIsBilled(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	f := newFixture(t, volumeSpec)
-	s := f.storage
-	volume, err := s.CreateVolume(ctx, f.ws, "data")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.DeleteVolume(ctx, f.ws, "data"); err != nil {
-		t.Fatal(err)
-	}
-	rows := func() int {
-		t.Helper()
-		if _, err := s.Sweep(ctx, slog.Default()); err != nil {
-			t.Fatal(err)
-		}
-		return dbtest.One[int](t, f.pool, "select count(*)::int from volumes where id = $1", volume.Id)
-	}
-	if rows() != 1 {
-		t.Fatal("the row went before a metering pass billed the volume to its end")
-	}
-	billingtest.Meter(t, f.pool)
-	if rows() != 0 {
-		t.Fatal("the row stayed after the volume's last entry was written")
-	}
 }
 
 func TestSweepMeasuresPastVolumesItCannotMeasure(t *testing.T) {

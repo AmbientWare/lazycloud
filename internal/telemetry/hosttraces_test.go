@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // A host's spans reach the collector marked with the host that sent them,
@@ -55,7 +56,7 @@ func TestHostSpansCarryTheirHost(t *testing.T) {
 	var got *collector.ExportTraceServiceRequest
 	select {
 	case got = <-recv.got:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the collector received nothing")
 	}
 	stop()

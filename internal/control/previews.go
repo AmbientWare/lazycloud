@@ -11,7 +11,9 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
 // PreviewLease is how long a preview lives without a renewal. Following its
@@ -29,9 +31,6 @@ type Preview struct {
 	LeaseExpiresAt time.Time
 	DeadlineAt     *time.Time
 	CreatedAt      time.Time
-	// LoadError is why the handler failed to import in the preview's
-	// container; no container of the preview starts after it.
-	LoadError *string
 }
 
 func PreviewKind(spec apitypes.WorkloadSpec) apitypes.PreviewKind {
@@ -96,10 +95,36 @@ func (c *Control) GetPreview(ctx context.Context, workspace identity.WorkspaceID
 	}
 	out := Preview{
 		Release: row.ReleaseID, App: row.AppName, Name: row.Name, Kind: apitypes.PreviewKind(row.Kind), Live: row.Live,
-		LeaseExpiresAt: row.LeaseExpiresAt, DeadlineAt: row.DeadlineAt, CreatedAt: row.CreatedAt, LoadError: row.LoadError,
-		Spec: row.Spec,
+		LeaseExpiresAt: row.LeaseExpiresAt, DeadlineAt: row.DeadlineAt, CreatedAt: row.CreatedAt, Spec: row.Spec,
 	}
 	return out, nil
+}
+
+var errPreviewStopped error = &apitypes.Error{Code: apitypes.Conflict, Message: "the preview has stopped"}
+
+func (c *Control) ChangePreview(ctx context.Context, workspace identity.WorkspaceID, release uuid.UUID, changes storage.Digest) error {
+	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+		q := c.queries.WithTx(tx)
+		stored, err := q.RegisteredSources(ctx, RegisteredSourcesParams{WorkspaceID: uuid.UUID(workspace), Digests: [][]byte{changes[:]}})
+		if err != nil {
+			return fmt.Errorf("read registered sources: %w", err)
+		}
+		if len(stored) == 0 {
+			return apitypes.Invalid("source %s is not uploaded", changes)
+		}
+		live, err := q.ChangePreview(ctx, ChangePreviewParams{ReleaseID: release, WorkspaceID: uuid.UUID(workspace), Changes: changes[:]})
+		if err != nil {
+			return fmt.Errorf("record the changes: %w", err)
+		}
+		if live == 0 {
+			return errPreviewStopped
+		}
+		return execution.PreviewChanged(ctx, tx, release)
+	})
+	if err != nil {
+		return fmt.Errorf("change preview %s: %w", release, err)
+	}
+	return nil
 }
 
 // RenewPreview extends a live preview's lease and reports whether it is

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -98,7 +97,7 @@ func newResolver(trusted string) *resolver {
 		}
 	}
 	plain := &net.Dialer{Timeout: registryTimeout, KeepAlive: 30 * time.Second}
-	public := &net.Dialer{Timeout: registryTimeout, KeepAlive: 30 * time.Second, Control: refusePrivate}
+	public := &net.Dialer{Timeout: registryTimeout, KeepAlive: 30 * time.Second, Control: publicip.DialControl(publicip.AllowNAT64)}
 	transport, _ := remote.DefaultTransport.(*http.Transport)
 	if transport == nil {
 		transport = &http.Transport{}
@@ -112,19 +111,6 @@ func newResolver(trusted string) *resolver {
 		return public.DialContext(ctx, network, address)
 	}
 	return &resolver{transport: transport, anonymous: anonymousDigests{entries: map[string]cachedDigest{}}}
-}
-
-var errPrivateAddress = errors.New("the registry resolves to a private address")
-
-func refusePrivate(_, address string, _ syscall.RawConn) error {
-	addrPort, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return fmt.Errorf("%w: %s", errPrivateAddress, address)
-	}
-	if !publicip.Is(addrPort.Addr(), publicip.AllowNAT64) {
-		return fmt.Errorf("%w: %s", errPrivateAddress, address)
-	}
-	return nil
 }
 
 func checkRegistryHost(host string) error {
@@ -275,7 +261,7 @@ func hostOf(repo name.Repository) string {
 var ErrRegistryUnavailable = errors.New("registry unavailable")
 
 func registryError(ref string, err error) error {
-	if errors.Is(err, errPrivateAddress) {
+	if errors.Is(err, publicip.ErrNotPublic) {
 		return apitypes.Invalid("looking up %s reached a private address; images must come from public registries", ref)
 	}
 	var terr *transport.Error

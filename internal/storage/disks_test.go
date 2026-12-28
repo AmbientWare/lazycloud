@@ -10,8 +10,10 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	. "github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
@@ -127,6 +129,27 @@ func TestDiskLeaseFencesHolders(t *testing.T) {
 	page, err := s.ListDisks(ctx, f.ws, "", 100)
 	if err != nil || len(page.Disks) != 0 {
 		t.Fatalf("disks after delete: %+v err=%v", page, err)
+	}
+}
+
+func TestADiskDeletedAsAContainerTakesItIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, diskSpec)
+	past := f.container()
+	lease, err := f.storage.AcquireDisk(t.Context(), f.host, past, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.stop(past, "stopped")
+	if err := f.storage.ReleaseDisk(t.Context(), past, lease.Disk, lease.Token, ""); err != nil {
+		t.Fatal(err)
+	}
+	next := f.container()
+	err = dbtest.DecideDuring(t, f.pool, func(tx pgx.Tx) error {
+		return New(tx).TakeDiskLease(t.Context(), TakeDiskLeaseParams{ID: lease.Disk, ContainerID: &next, LeaseToken: make([]byte, 32)})
+	}, func() error { return f.storage.DeleteDisk(t.Context(), f.ws, "root") })
+	if apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Fatalf("deleting a disk a container just took: %v, want a conflict", err)
 	}
 }
 

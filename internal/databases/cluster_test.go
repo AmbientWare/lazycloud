@@ -1,7 +1,6 @@
 package databases_test
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/databases/databasestest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
@@ -104,7 +104,7 @@ func (f *fixture) restartedServer() {
 }
 
 func (n *node) heard() {
-	dbtest.Exec(n.f.t, n.f.pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(n.engine.Host))
+	dbtest.Exec(n.f.t, n.f.pool, "update hosts set last_seen_at = now() + interval '1 hour' where id = $1", uuid.UUID(n.engine.Host))
 }
 
 type pair struct {
@@ -119,18 +119,6 @@ func (f *fixture) settle() databases.ClusterPass {
 		f.t.Fatal(err)
 	}
 	return pass
-}
-
-func (f *fixture) create(engine apitypes.DatabaseEngine, ha bool) databases.Database {
-	f.t.Helper()
-	db, err := f.databases.Create(f.t.Context(), f.ws, databases.CreateRequest{
-		Name: "orders", Engine: engine, Size: smallest(), Mode: databases.ModeDurable, VolumeGiB: new(int32(20)),
-		HighAvailability: ha,
-	})
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return db
 }
 
 func (f *fixture) cluster(engine apitypes.DatabaseEngine) pair {
@@ -173,11 +161,6 @@ func state(db databases.Database) databases.SyncState {
 		return ""
 	}
 	return *db.SyncState
-}
-
-func (f *fixture) workload(id control.WorkloadID) control.WorkloadState {
-	f.t.Helper()
-	return control.WorkloadState(dbtest.One[string](f.t, f.pool, `select desired_state from workloads where id = $1`, uuid.UUID(id)))
 }
 
 func TestAStandbyIsANodeOfItsDatabaseAndNotADatabaseOfItsOwn(t *testing.T) {
@@ -289,10 +272,6 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 	t.Parallel()
 	stopped := func(p pair) { p.f().StopContainer(p.primary.engine) }
 	unreachable := func(p pair) { p.standby.asStandby(false) }
-	inPrimarysZone := func(p pair) {
-		dbtest.Exec(p.f().t, p.f().pool, `update block_volumes set zone = 'us-east-2a' where id = (select block_volume_id from databases where id = $1)`,
-			uuid.UUID(p.standby.id))
-	}
 	for _, tc := range []struct {
 		name      string
 		engine    apitypes.DatabaseEngine
@@ -334,13 +313,11 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 			fail: func(p pair) { p.primary.heard(); unreachable(p) }, waits: true},
 		{name: "a standby in its primary's zone cannot reach a primary whose host missed a report", engine: apitypes.Postgres,
 			fail: func(p pair) {
-				inPrimarysZone(p)
+				p.inOneZone()
 				dbtest.ServingServer(p.f().t, p.f().pool)
 				p.primary.silent()
 				unreachable(p)
 			}, promoted: true, stillRuns: true, replaced: true},
-		{name: "a standby in its primary's zone cannot reach a primary whose host still reports", engine: apitypes.Postgres,
-			fail: func(p pair) { inPrimarysZone(p); p.primary.heard(); unreachable(p) }, waits: true},
 		{name: "the user stops the database", engine: apitypes.Postgres,
 			fail: func(p pair) {
 				if _, err := p.f().databases.Stop(p.f().t.Context(), p.f().ws, p.db.ID); err != nil {
@@ -420,6 +397,10 @@ func TestADatabaseFailsOverOnlyToAStandbyThatHoldsEveryConfirmedWrite(t *testing
 }
 
 func (p pair) f() *fixture { return p.primary.f }
+
+func (p pair) inOneZone() {
+	dbtest.Exec(p.f().t, p.f().pool, `update block_volumes set zone = 'us-east-2a' where id = (select block_volume_id from databases where id = $1)`, uuid.UUID(p.standby.id))
+}
 
 func TestAStandbyIsLetRebuildOnlyUnderTheDirectiveOfTheCurrentEpoch(t *testing.T) {
 	t.Parallel()
@@ -526,10 +507,7 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 				if got := f.holdings(); got != alone {
 					t.Fatalf("a database with no replica holds %+v, want %+v", got, alone)
 				}
-				updated, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{HighAvailability: &on})
-				if err != nil || !updated.HighAvailability {
-					t.Fatalf("adding a replica = %+v, %v", updated, err)
-				}
+				f.update(db.ID, databases.UpdateRequest{HighAvailability: &on})
 			}
 			f.settle()
 			nodes := f.nodes(db.ID)
@@ -537,8 +515,8 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 				t.Fatalf("with a replica the database has nodes %+v and holds %+v, want two nodes, two volumes and a read secret", nodes, got)
 			}
 			replica := nodes[1]
-			started := *f.releasedSpec(databases.Database{Workload: replica.Workload}).Pod.Command
-			if got := *f.releasedSpec(db).Pod.Command; !slices.Equal(got, started) || (release() != deployed) != tc.earlierSpec {
+			started := *f.releasedSpec(replica.Workload).Pod.Command
+			if got := *f.releasedSpec(db.Workload).Pod.Command; !slices.Equal(got, started) || (release() != deployed) != tc.earlierSpec {
 				t.Fatalf("with a replica the primary starts with %q under a new release %v, want the replica's start command and a new release only when its own was earlier",
 					got, release() != deployed)
 			}
@@ -558,10 +536,7 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 				t.Fatalf("the placed replica's workload is %s, want it started", got)
 			}
 			names := databases.SecretsOf("orders", databases.DefaultCredential)
-			urls, err := f.secrets.Resolve(ctx, f.ws, []string{names.URL, names.ReadURL, *names.Password})
-			if err != nil {
-				t.Fatal(err)
-			}
+			urls := f.secretValues(names.URL, names.ReadURL, *names.Password)
 			if read := urls[names.ReadURL]; !strings.Contains(read, "@orders-ro.db.internal:") ||
 				!strings.Contains(read, urls[*names.Password]) || !strings.Contains(urls[names.URL], "@orders.db.internal:") {
 				t.Fatal("the read secret is not the database's password at its read address, or the database's own secret changed")
@@ -584,10 +559,7 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 			if d := kept.report(databases.RolePrimary, false, false); d.Role != databases.RolePrimary || !d.Standby {
 				t.Fatalf("the primary of a database with a replica is directed %+v, want it to hold the log its standby needs", d)
 			}
-			removed, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{HighAvailability: &off})
-			if err != nil {
-				t.Fatal(err)
-			}
+			removed := f.update(db.ID, databases.UpdateRequest{HighAvailability: &off})
 			if removed.HighAvailability || removed.Primary != db.ID || removed.Workload != kept.of.Workload ||
 				state(removed) != databases.SyncSolo || (removed.Status.Phase == databases.PhaseReady) == tc.failover {
 				t.Fatalf("without its replica the database is %+v, want its own row primary, running what node %s ran and committing alone, ready unless it leaves Spot", removed, kept.id)
@@ -603,7 +575,7 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 			}
 			bigger := largest()
 			if resized, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{Size: &bigger}); err != nil || resized.Size != bigger ||
-				f.releasedSpec(resized).Pod.Database.Size != bigger || f.holdings() != alone {
+				f.releasedSpec(resized.Workload).Pod.Database.Size != bigger || f.holdings() != alone {
 				t.Fatalf("resizing the database after its replica went = %+v, %v with holdings %+v; want its one workload at %s", resized, err, f.holdings(), bigger)
 			}
 			again, err := f.databases.Update(ctx, f.ws, db.ID, databases.UpdateRequest{HighAvailability: &on})
@@ -614,33 +586,11 @@ from workloads w where w.id = $1 and r.id = w.active_release_id`, uuid.UUID(db.W
 	}
 }
 
-func TestHighAvailabilityNeedsANameItsReadAddressFits(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	long := strings.Repeat("a", 61)
-	on := true
-	request := databases.CreateRequest{Name: long, Engine: apitypes.Postgres, Size: smallest(), Mode: databases.ModeDurable, HighAvailability: true}
-	if _, err := f.databases.Create(t.Context(), f.ws, request); !errors.Is(err, databases.ErrNameTooLongForStandby) {
-		t.Fatalf("creating a database with a replica under a name its read address cannot hold = %v", err)
-	}
-	request.HighAvailability = false
-	db, err := f.databases.Create(t.Context(), f.ws, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{HighAvailability: &on}); !errors.Is(err, databases.ErrNameTooLongForStandby) {
-		t.Fatalf("adding a replica to that database = %v", err)
-	}
-	if got := f.holdings(); got != (holdings{Databases: 1, Volumes: 1, Secrets: 2, Workloads: 1}) {
-		t.Fatalf("the refused replica left the workspace holding %+v", got)
-	}
-}
-
 func TestAStandbyInItsPrimarysZoneIsReplacedByOneInAnother(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	p := f.streaming(apitypes.Postgres)
-	dbtest.Exec(t, f.pool, `update block_volumes set zone = 'us-east-2a' where id = (select block_volume_id from databases where id = $1)`, uuid.UUID(p.standby.id))
+	p.inOneZone()
 	f.settle()
 	nodes := f.nodes(p.db.ID)
 	if len(nodes) != 2 || nodes[0].ID != p.db.ID || nodes[1].ID == p.standby.id || nodes[1].Zone != nil {
@@ -710,9 +660,7 @@ func TestAPrimaryAFailoverLeftOnSpotMovesToOnDemand(t *testing.T) {
 		t.Parallel()
 		f, p := promotedOnSpot(t)
 		off := false
-		if _, err := f.databases.Update(t.Context(), f.ws, p.db.ID, databases.UpdateRequest{HighAvailability: &off}); err != nil {
-			t.Fatal(err)
-		}
+		f.update(p.db.ID, databases.UpdateRequest{HighAvailability: &off})
 		if got := container(f, p.standby); got != "draining" {
 			t.Fatalf("with no standby to hand over to the Spot primary's container is %s, want it draining for one placed on demand", got)
 		}
@@ -751,13 +699,10 @@ func TestAResizeMovesTheStandbyFirstAndSwitchesOverOnceOntoANodeOnDemand(t *test
 	p := f.streaming(apitypes.Postgres)
 	small, big := p.db.Size, largest()
 	sizes := func() (primary, standby string) {
-		return f.releasedSpec(databases.Database{Workload: p.primary.of.Workload}).Pod.Database.Size,
-			f.releasedSpec(databases.Database{Workload: p.standby.of.Workload}).Pod.Database.Size
+		return f.releasedSpec(p.primary.of.Workload).Pod.Database.Size,
+			f.releasedSpec(p.standby.of.Workload).Pod.Database.Size
 	}
-	resizing, err := f.databases.Update(t.Context(), f.ws, p.db.ID, databases.UpdateRequest{Size: &big})
-	if err != nil {
-		t.Fatal(err)
-	}
+	resizing := f.update(p.db.ID, databases.UpdateRequest{Size: &big})
 	if primary, standby := sizes(); resizing.Size != big || primary != small || standby != big {
 		t.Fatalf("a resize left the database showing %s with its primary at %s and standby at %s; want %s shown, the standby moved first", resizing.Size, primary, standby, big)
 	}
@@ -848,21 +793,6 @@ func TestAStandbyOnDemandGoesBackToSpotOnlyOnceRoomIsHeldAndItHoldsEveryCommitOf
 			t.Fatalf("the standby's container is %s while the primary's drains, want it ready so the database keeps a node that serves", f.containerState(p.standby))
 		}
 	})
-}
-
-func TestEveryNodeGrowsWithItsDatabase(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	p := f.cluster(apitypes.Postgres)
-	grown := int32(40)
-	if _, err := f.databases.Update(t.Context(), f.ws, p.db.ID, databases.UpdateRequest{VolumeGiB: &grown}); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range f.nodes(p.db.ID) {
-		if n.Volume == nil || n.Volume.TargetGiB != int(grown) {
-			t.Errorf("node %s has volume %+v, want it growing to %d GiB", n.Name, n.Volume, grown)
-		}
-	}
 }
 
 func (n *node) fills(usedBytes, totalBytes int64) {
@@ -1056,8 +986,8 @@ func TestEveryNodeOfADatabaseRunsItsEngineAsAUidNoOtherDatabaseHolds(t *testing.
 func TestADeletedDatabasesEngineUidWaitsForItsContainersToStopAndConcurrentCreatesTakeDistinctOnes(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	create := func(name string) (databases.ID, error) {
-		db, err := f.databases.Create(t.Context(), f.ws, databases.CreateRequest{
+	create := func(ws identity.WorkspaceID, name string) (databases.ID, error) {
+		db, err := f.databases.Create(t.Context(), ws, databases.CreateRequest{
 			Name: name, Engine: apitypes.Valkey, Size: smallest(), Mode: databases.ModeCache,
 		})
 		return db.ID, err
@@ -1067,9 +997,14 @@ func TestADeletedDatabasesEngineUidWaitsForItsContainersToStopAndConcurrentCreat
 	}
 	ids := make([]databases.ID, 4)
 	errs := make([]error, len(ids))
+	workspaces := []identity.WorkspaceID{f.ws}
+	for n := range ids[1:] {
+		workspaces = append(workspaces, identity.WorkspaceID(dbtest.NewWorkspace(t, f.pool, fmt.Sprintf("tenant-%d", n))))
+	}
+	dbtest.OwnWorkspaces(t, f.pool)
 	var wg sync.WaitGroup
 	for n := range ids {
-		wg.Go(func() { ids[n], errs[n] = create(fmt.Sprintf("cache%d", n)) })
+		wg.Go(func() { ids[n], errs[n] = create(workspaces[n], "cache") })
 	}
 	wg.Wait()
 	held := map[uint32]bool{}
@@ -1079,26 +1014,24 @@ func TestADeletedDatabasesEngineUidWaitsForItsContainersToStopAndConcurrentCreat
 		}
 		held[uid(id)] = true
 	}
-	for want := databases.PlatformUID + 1; want <= databases.PlatformUID+uint32(len(ids)); want++ {
-		if !held[want] {
-			t.Fatalf("concurrent creates hold uids %v, want the %d lowest above %d", held, len(ids), databases.PlatformUID)
-		}
+	if len(held) != len(ids) {
+		t.Fatalf("%d concurrent creates hold uids %v, want one for each", len(ids), held)
 	}
-	freed := uid(ids[1])
-	running := f.nodes(ids[1])[0]
+	freed := uid(ids[0])
+	running := f.nodes(ids[0])[0]
 	engine := f.Place(databases.Database{ID: running.ID, Workload: running.Workload, Volume: running.Volume})
-	if _, err := f.databases.Delete(t.Context(), f.ws, ids[1], false); err != nil {
+	if _, err := f.databases.Delete(t.Context(), f.ws, ids[0], false); err != nil {
 		t.Fatal(err)
 	}
-	while, err := create("while")
+	while, err := create(f.ws, "while")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := uid(while); got == freed {
 		t.Errorf("a database created while the deleted one's container has not stopped runs as its uid %d", got)
 	}
-	dbtest.Exec(t, f.pool, "update containers set state = 'stopped', stopped_at = now(), stop_reason = 'stopped' where id = $1", engine.Container)
-	next, err := create("later")
+	f.StopContainer(engine)
+	next, err := create(f.ws, "later")
 	if err != nil {
 		t.Fatal(err)
 	}

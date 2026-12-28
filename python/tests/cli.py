@@ -15,5 +15,5 @@ def invoke_cli(*args: str) -> Result:
 
 def invoke_json(*args: str) -> Any:
     result = invoke_cli("--json", *args)
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 0, (result.output, result.exception)
     return json.loads(result.stdout)

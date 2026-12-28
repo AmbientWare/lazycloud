@@ -5,10 +5,10 @@ from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import copy_context
 from dataclasses import dataclass, field
-from typing import Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 from uuid import UUID
 
-from lazycloud._shared.serialization import is_list, is_tuple
+from lazycloud._shared.serialization import Reference, is_list, is_tuple, no_reference
 from lazycloud._terminal.formatting import short_id
 from lazycloud.clients.api import ApiClient, ApiError, is_transient
 from lazycloud.contracts.api import (
@@ -23,6 +23,7 @@ from lazycloud.contracts.api import (
     TaskStatus,
 )
 from lazycloud.contracts.api import Task as TaskView
+from lazycloud.env import is_local
 from lazycloud.exceptions import (
     FunctionNotDeployedError,
     FunctionOperationError,
@@ -35,12 +36,16 @@ from lazycloud.session.task import (
     TERMINAL_STATUSES,
     FunctionCall,
     Task,
+    finished_value,
     parent_task_id,
     read_value,
     task_input,
     wait_in_order,
 )
 from lazycloud.terminal import Terminal, TerminalStep
+
+if TYPE_CHECKING:
+    from lazycloud.programs import WorkloadDefinition
 
 MAX_SUBMIT_BATCH = 1000
 QUEUED_POLL_SECONDS = 1.0
@@ -53,12 +58,39 @@ def map_arguments(value: Any) -> tuple[Any, ...]:
     return tuple(value) if is_tuple(value) or is_list(value) else (value,)
 
 
+def called_release(
+    workload: WorkloadDefinition,
+    *,
+    client: ApiClient,
+    workspace: str,
+    prepare: Callable[[], UUID],
+) -> UUID | None:
+    """The release a call runs from here.
+
+    Outside a container it is the preview `serve` runs, or the working tree's,
+    which `prepare` uploads. In one it is None: the active release.
+    """
+    if not is_local():
+        return None
+    from lazycloud.abstractions.serve import read_serve_preview
+
+    preview = read_serve_preview(
+        kind=workload.kind.value,
+        name=workload.resource_name,
+        app=workload._app_slug,
+        workspace=workspace,
+        client=client,
+    )
+    return UUID(preview.preview_id) if preview is not None else prepare()
+
+
 @dataclass(frozen=True, slots=True)
 class FunctionCaller(Generic[R]):
     """Calls one function on the platform, whatever language it is written in.
 
-    `read` turns the JSON of a result into the caller's type. Calls run
-    `release_id`, or the active release when it is None.
+    `read` turns the JSON of a result into the caller's type, and `replace` stands for an
+    argument as `to_json_value`'s `reference` does. Calls run `release_id`, or the active
+    release when it is None.
     """
 
     client: ApiClient
@@ -68,9 +100,10 @@ class FunctionCaller(Generic[R]):
     read: Callable[[Any], R]
     release_id: UUID | None = None
     terminal: Terminal | None = None
+    replace: Reference = no_reference
 
     def input(self, args: tuple[Any, ...], kwargs: Mapping[str, Any]) -> TaskInput:
-        return task_input(args, kwargs, workspace=self.workspace)
+        return task_input(args, kwargs, workspace=self.workspace, replace=self.replace)
 
     def run(self, call: TaskInput) -> R:
         """Run one call and return its value. Ctrl-C or a connection that stays lost cancels it."""
@@ -91,7 +124,7 @@ class FunctionCaller(Generic[R]):
             task = Task(str(admitted.task.id), self.workspace, self.client)
             if interrupted is not None:
                 events.close()
-                cancel_tasks([task])
+                self._cancel(task, step)
                 raise interrupted
             step.update(f"{short_id(task.task_id)} {admitted.task.status.value}")
             return read_value(task.task_id, self.read, self._follow(task, step, events))
@@ -123,11 +156,7 @@ class FunctionCaller(Generic[R]):
                 raise interrupted
         return self._calls(tasks)
 
-    def map(self, calls: Sequence[TaskInput]) -> Iterator[R | None]:
-        """Yield each call's value in order; a failed call yields None.
-
-        Ctrl-C while waiting cancels the calls whose values were not yielded.
-        """
+    def map(self, calls: Sequence[TaskInput], *, return_exceptions: bool = False) -> Iterator[Any]:
         tasks = [call.task for call in self.spawn(calls)]
         finished = wait_in_order(tasks)
         for n in range(len(tasks)):
@@ -136,23 +165,19 @@ class FunctionCaller(Generic[R]):
             except KeyboardInterrupt:
                 cancel_tasks(tasks[n:])
                 raise
-            if isinstance(result, Exception):
-                raise result
-            if not result.ok:
-                terminal = self.terminal or Terminal()
-                terminal.error(f"Task failed during map: {result.error or result.status.value}")
-                yield None
-                continue
-            if result.value is None:
-                yield None
-            else:
-                yield read_value(result.id, self.read, result.value.value)
+            try:
+                if isinstance(result, Exception):
+                    raise result
+                value = read_value(result.id, self.read, finished_value(result))
+            except Exception as exc:
+                if not return_exceptions:
+                    raise
+                value = exc
+            yield value
 
     def _target(self) -> dict[str, UUID]:
-        if self.release_id is not None:
-            return {"release_id": self.release_id}
-        parent = parent_task_id()
-        return {} if parent is None else {"parent_task_id": parent}
+        named = {"release_id": self.release_id, "parent_task_id": parent_task_id()}
+        return {name: value for name, value in named.items() if value is not None}
 
     def _calls(self, tasks: Sequence[Task]) -> list[FunctionCall[R]]:
         return [FunctionCall(task, self.read) for task in tasks]
@@ -176,7 +201,7 @@ class FunctionCaller(Generic[R]):
             if view is None or view.status not in TERMINAL_STATUSES:
                 view = task.wait_view()
         except BaseException as exc:
-            failures = cancel_tasks([task])
+            failures = self._cancel(task, step)
             if failures and not isinstance(exc, KeyboardInterrupt):
                 msg = (
                     f"Connection ended; cancellation of task {task.task_id} "
@@ -189,6 +214,12 @@ class FunctionCaller(Generic[R]):
         if result is not None and view.status is TaskStatus.succeeded:
             return result.value
         return task.outcome(view)
+
+    def _cancel(self, task: Task, step: TerminalStep) -> list[Exception]:
+        failures = cancel_tasks([task])
+        outcome = "cancellation not confirmed" if failures else TaskStatus.cancelled.value
+        step.update(f"{short_id(task.task_id)} {outcome}")
+        return failures
 
     def _read_run(
         self, events: Iterator[TaskRunEvent]
@@ -264,4 +295,4 @@ class _QueuedTaskWatcher:
                     return
 
 
-__all__ = ["FunctionCaller", "map_arguments"]
+__all__ = ["FunctionCaller", "called_release", "map_arguments"]

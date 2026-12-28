@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func TestCancelQueuedAndRunningTasks(t *testing.T) {
@@ -32,10 +34,7 @@ func TestCancelQueuedAndRunningTasks(t *testing.T) {
 	if err != nil || running.Status != TaskCancelled {
 		t.Fatalf("cancel running: %+v, %v", running, err)
 	}
-	var attempt string
-	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", claimed[0].Attempt.String()).Scan(&attempt); err != nil {
-		t.Fatal(err)
-	}
+	attempt := dbtest.One[string](t, pool, "select state from attempts where id = $1", claimed[0].Attempt.String())
 	if AttemptState(attempt) != AttemptCancelled {
 		t.Fatalf("attempt %s, want cancelled", attempt)
 	}
@@ -101,68 +100,61 @@ func TestFollowLogsEndsWhenTaskFinishes(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	source := LogSource{Kind: LogsOfTask, ID: uuid.UUID(tasks[0].ID)}
+	following, stop := context.WithTimeout(t.Context(), testkit.WaitLimit)
+	defer stop()
+	beat := errors.New("a heartbeat")
+	if err := e.StreamLogs(following, l, f.workspace, source, LogQuery{Follow: true, Heartbeat: 10 * time.Millisecond}, func(batch []LogEntry) error {
+		if len(batch) == 0 {
+			return beat
+		}
+		return nil
+	}); !errors.Is(err, beat) {
+		t.Fatalf("an idle followed stream ended with %v, want a heartbeat", err)
+	}
+
 	got := make(chan []LogEntry, 16)
-	beats := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- e.StreamLogs(t.Context(), l, f.workspace, LogSource{Kind: LogsOfTask, ID: uuid.UUID(tasks[0].ID)}, LogQuery{Follow: true, Heartbeat: 50 * time.Millisecond}, func(batch []LogEntry) error {
-			if len(batch) > 0 {
-				got <- batch
-				return nil
-			}
-			select {
-			case beats <- struct{}{}:
-			default:
-			}
+		done <- e.StreamLogs(following, l, f.workspace, source, LogQuery{Follow: true, Heartbeat: untilWoken}, func(batch []LogEntry) error {
+			got <- batch
 			return nil
 		})
 	}()
-	first := <-got
+	next := func() []LogEntry {
+		t.Helper()
+		select {
+		case batch := <-got:
+			return batch
+		case err := <-done:
+			t.Fatalf("the stream ended while the task runs: %v", err)
+			return nil
+		}
+	}
+	first := next()
 	if len(first) != 2 || first[0].Data != "one\n" || first[1].Data != "two�\n" {
 		t.Fatalf("first batch %+v", first)
-	}
-	select {
-	case <-beats:
-	case err := <-done:
-		t.Fatalf("stream ended while the task runs: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("an idle followed stream sent no heartbeat")
 	}
 	if err := e.AppendLogs(t.Context(), host, container, []LogLine{line("three\n")}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case second := <-got:
-		if len(second) != 1 || second[0].Data != "three\n" || second[0].ID <= first[1].ID {
-			t.Fatalf("second batch %+v", second)
-		}
-	case err := <-done:
-		t.Fatalf("stream ended while the task runs: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("a line written while following never arrived")
+	if second := next(); len(second) != 1 || second[0].Data != "three\n" || second[0].ID <= first[1].ID {
+		t.Fatalf("second batch %+v", second)
 	}
 	if err := e.CompleteAttempts(t.Context(), host, []Completion{{Container: container, Outcome: AttemptOutcome{
 		Attempt: attempt, State: AttemptSucceeded, Result: []byte("1"),
 	}}})[0]; err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("follow did not end after the task finished")
+	if err := <-done; err != nil || following.Err() != nil {
+		t.Fatalf("the stream did not end with its task: %v, %v", err, following.Err())
 	}
 
 	other, _ := placedContainer(t, pool, f, ContainerReady, 1)
 	if err := e.AppendLogs(t.Context(), other, container, []LogLine{line("forged\n")}); err != nil {
 		t.Fatal(err)
 	}
-	var lines int
-	if err := pool.QueryRow(t.Context(), "select count(*) from task_logs").Scan(&lines); err != nil {
-		t.Fatal(err)
-	}
+	lines := dbtest.One[int](t, pool, "select count(*) from task_logs")
 	if lines != 3 {
 		t.Fatalf("%d stored lines, want 3", lines)
 	}

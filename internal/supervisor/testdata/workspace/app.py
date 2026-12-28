@@ -7,6 +7,10 @@ import time
 print("app imported")
 
 
+def stopping():
+    print("stop hook ran", flush=True)
+
+
 def handle(action, *args):
     if action == "total":
         print(f"summing {len(args[0])} values")

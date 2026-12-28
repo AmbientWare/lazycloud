@@ -3,6 +3,7 @@ package supervisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -65,11 +66,6 @@ type harness struct {
 
 func startSupervisor(t *testing.T, configure ...func(*Config)) *harness {
 	t.Helper()
-	runtime, err := filepath.Abs("testdata/runtime/3.12")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PYTHONPATH", runtime)
 	dir := testkit.ShortDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &harness{
@@ -77,7 +73,7 @@ func startSupervisor(t *testing.T, configure ...func(*Config)) *harness {
 		result: make(chan error, 1), cancel: cancel,
 	}
 	h.listen()
-	cfg := Config{Socket: h.socket, RefusedCredentialRetry: time.Second, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))}
+	cfg := Config{Socket: h.socket, RefusedCredentialRetry: time.Millisecond, Logger: slog.New(slog.NewTextHandler(os.Stderr, nil))}
 	for _, fn := range configure {
 		fn(&cfg)
 	}
@@ -143,15 +139,19 @@ func (c *linkConn) send(t *testing.T, command *hostproto.SupervisorCommand) {
 	}
 }
 
-func (c *linkConn) configure(t *testing.T, handler string, slots int32) {
+func (c *linkConn) configure(t *testing.T, cfg *hostproto.Configure) {
 	t.Helper()
-	workspace, err := filepath.Abs("testdata/workspace")
+	runtime, err := filepath.Abs("testdata/runtime/3.12")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: &hostproto.Configure{
-		Handler: handler, Slots: slots, RunnerCommand: []string{"python3", "-m", "runner"}, WorkingDirectory: workspace,
-	}}})
+	cfg.RunnerCommand = []string{"env", "PYTHONPATH=" + runtime, "python3", "-m", "runner"}
+	if cfg.WorkingDirectory == "" {
+		if cfg.WorkingDirectory, err = filepath.Abs("testdata/workspace"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: cfg}})
 }
 
 func (c *linkConn) run(t *testing.T, attempt, input string, upstream ...*hostproto.DependencyResult) {
@@ -237,11 +237,28 @@ func (c *linkConn) cancel(t *testing.T, attempt string) {
 	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Cancel{Cancel: &hostproto.CancelSlot{AttemptId: attempt}}})
 }
 
+// cancelRunning cancels an attempt a runner holds. The answer must follow the
+// word that its slot starts another runner, or the slot looks free too early.
+func (c *linkConn) cancelRunning(t *testing.T, attempt string) {
+	t.Helper()
+	c.cancel(t, attempt)
+	starting := false
+	m, _ := c.until(t, func(m *hostproto.SupervisorMessage) bool {
+		starting = starting || m.GetStarting().GetSlots() > 0
+		return finished(attempt)(m)
+	})
+	if m.GetFinished().GetOutcome() != nil || !starting {
+		t.Fatalf("the answer to a cancel %v, its slot said to be starting before it: %t", m, starting)
+	}
+}
+
 func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
+	t.Parallel()
 	t.Run("a runner per slot", func(t *testing.T) {
+		t.Parallel()
 		h := startSupervisor(t)
 		c := h.accept()
-		c.configure(t, "app:handle", 1)
+		c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 1})
 		c.until(t, each(isReady, said("", "app imported")))
 
 		c.run(t, "a1", `{"args": ["total", [1200, 3500, 800]]}`)
@@ -273,7 +290,8 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 		}
 		c.run(t, "hung", `{"args": ["hang"]}`)
 		c.until(t, said("hung", "hanging"))
-		c.cancel(t, "hung")
+		c.cancelRunning(t, "hung")
+		c.until(t, slotsLoad)
 		c.run(t, "next", `{"args": ["total", [1, 2]]}`)
 		m, _ = c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetFinished() != nil })
 		if m.GetFinished().GetAttemptId() != "next" || string(m.GetFinished().GetSuccess().GetResult()) != "3" {
@@ -286,21 +304,22 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 		if failure.GetKind() != hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_CRASHED || !strings.Contains(output["boom"], "crashing") {
 			t.Fatalf("crash: %v, output %q", failure, output["boom"])
 		}
+		c.until(t, slotsLoad)
 		c.run(t, "after", `{"args": ["total", [4]]}`)
 		m, _ = c.until(t, finished("after"))
 		if string(m.GetFinished().GetSuccess().GetResult()) != "4" {
 			t.Fatalf("after crash: %v", m)
 		}
 
-		// Commands are handled in order, so the refusal of an attempt sent
-		// after the drain shows the drain took hold while "slow" still ran.
+		// Commands are handled in order, so an attempt sent after the drain
+		// that comes back shows the drain took hold while "slow" still ran.
 		gate := filepath.Join(t.TempDir(), "release")
 		c.run(t, "slow", `{"args": ["wait", "`+gate+`"]}`)
 		c.until(t, said("slow", "waiting"))
 		c.drain(t)
 		c.run(t, "late", `{"args": ["total", [1]]}`)
 		m, _ = c.until(t, finished("late"))
-		if m.GetFinished().GetFailure() == nil {
+		if m.GetFinished().GetUnstarted() == nil {
 			t.Fatalf("an attempt sent after the drain: %v", m)
 		}
 		release(t, gate)
@@ -314,9 +333,10 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 	})
 
 	t.Run("slots sharing one runner", func(t *testing.T) {
+		t.Parallel()
 		h := startSupervisor(t)
 		c := h.accept()
-		c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: true})
+		c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: true})
 		c.until(t, isReady)
 
 		// Neither attempt ends before the gate opens, so two of them
@@ -338,12 +358,13 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 		c.run(t, "hung", `{"args": ["hang"]}`)
 		c.run(t, "sibling", `{"args": ["wait", "`+gate+`.never"]}`)
 		c.until(t, each(said("hung", ""), said("sibling", "")))
-		c.cancel(t, "hung")
+		c.cancelRunning(t, "hung")
 		m, _ := c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetFinished() != nil })
 		if m.GetFinished().GetAttemptId() != "sibling" ||
 			m.GetFinished().GetFailure().GetKind() != hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_CRASHED {
 			t.Fatalf("after cancel: %v", m)
 		}
+		c.until(t, slotsLoad)
 		c.run(t, "next", `{"args": ["total", [2, 3]]}`)
 		m, _ = c.until(t, finished("next"))
 		if string(m.GetFinished().GetSuccess().GetResult()) != "5" {
@@ -352,10 +373,296 @@ func TestSupervisorRunsAttemptsWithTheirOutput(t *testing.T) {
 	})
 }
 
-func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
+// slotsLoad matches the message that says every slot has a loaded runner again.
+func slotsLoad(m *hostproto.SupervisorMessage) bool {
+	return m.GetStarting() != nil && m.GetStarting().GetSlots() == 0
+}
+
+func reload(t *testing.T, c *linkConn, changes string) {
+	t.Helper()
+	c.send(t, &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Reload{Reload: &hostproto.Reload{Changes: changes}}})
+}
+
+func TestAnAttemptNoLoadedRunnerCanTakeIsHandedBackUnstarted(t *testing.T) {
+	t.Parallel()
+	for name, configure := range map[string]*hostproto.Configure{
+		"a runner per slot":        {Slots: 1},
+		"slots sharing one runner": {Slots: 2, InProcess: true},
+	} {
+		for _, row := range []struct {
+			name string
+			end  func(*testing.T, *linkConn)
+		}{
+			{name: "after a cancel", end: func(t *testing.T, c *linkConn) {
+				t.Helper()
+				c.run(t, "hung", `{"args": ["hang"]}`)
+				c.until(t, said("hung", "hanging"))
+				c.cancelRunning(t, "hung")
+			}},
+			{name: "after new changes", end: func(t *testing.T, c *linkConn) {
+				t.Helper()
+				reload(t, c, "edit")
+			}},
+			{name: "beside an attempt in every slot", end: func(t *testing.T, c *linkConn) {
+				t.Helper()
+				for n := range configure.GetSlots() {
+					c.run(t, fmt.Sprint("busy", n), `{"args": ["hang"]}`)
+				}
+				t.Cleanup(func() { c.cancel(t, "busy0") })
+			}},
+		} {
+			t.Run(name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				h := startSupervisor(t)
+				c := h.accept()
+				c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: configure.GetSlots(), InProcess: configure.GetInProcess()})
+				c.until(t, isReady)
+				row.end(t, c)
+				c.run(t, "early", `{"args": ["total", [1, 2]]}`)
+				m, _ := c.until(t, finished("early"))
+				if m.GetFinished().GetUnstarted() == nil {
+					t.Fatalf("an attempt no runner could take: %v", m)
+				}
+				if strings.HasPrefix(row.name, "beside") {
+					c.cancel(t, "busy0")
+				}
+				c.until(t, slotsLoad)
+				c.run(t, "next", `{"args": ["total", [1, 2]]}`)
+				c.until(t, succeeded(t, "next"))
+			})
+		}
+	}
+}
+
+func TestADrainRunsTheStopHookOnceRunningAttemptsEnd(t *testing.T) {
+	t.Parallel()
+	for name, shared := range map[string]bool{"a runner per slot": false, "slots sharing one runner": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := startSupervisor(t)
+			c := h.accept()
+			c.configure(t, &hostproto.Configure{
+				Handler: "app:handle", Slots: 2, InProcess: shared, Hooks: &hostproto.LifecycleHooks{OnStop: []string{"app:stopping"}},
+			})
+			c.until(t, isReady)
+			gate := filepath.Join(t.TempDir(), "release")
+			c.run(t, "running", `{"args": ["wait", "`+gate+`"]}`)
+			c.until(t, said("running", "waiting"))
+			c.drain(t)
+			release(t, gate)
+			ended := succeeded(t, "running")
+			c.until(t, func(m *hostproto.SupervisorMessage) bool {
+				if shared && said("", "stop hook ran")(m) {
+					t.Fatal("the stop hook ran before the attempt ended")
+				}
+				return ended(m)
+			})
+			c.until(t, said("", "stop hook ran"))
+		})
+	}
+}
+
+func TestAReloadRunsTheSyncedCodeOnceRunningAttemptsEnd(t *testing.T) {
+	t.Parallel()
+	for name, shared := range map[string]bool{"a runner per slot": false, "slots sharing one runner": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			workspace := t.TempDir()
+			h := startSupervisor(t)
+			c := h.accept()
+			write := func(version string) {
+				t.Helper()
+				program := `import os, time
+
+def handle(gate=None):
+    print("started", flush=True)
+    while gate and not os.path.exists(gate):
+        time.sleep(0.01)
+    return "` + version + `"
+`
+				if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(program), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			returned := func(attempt, version string) func(*hostproto.SupervisorMessage) bool {
+				ended := succeeded(t, attempt)
+				return func(m *hostproto.SupervisorMessage) bool {
+					t.Helper()
+					if !ended(m) {
+						return false
+					}
+					if got := string(m.GetFinished().GetSuccess().GetResult()); got != `"`+version+`"` {
+						t.Fatalf("attempt %s ran the %s code, want %q", attempt, got, version)
+					}
+					return true
+				}
+			}
+			write("old")
+			c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: shared, WorkingDirectory: workspace})
+			c.until(t, isReady)
+
+			gate := filepath.Join(t.TempDir(), "release")
+			c.run(t, "running", `{"args": ["`+gate+`"]}`)
+			c.until(t, said("running", "started"))
+			write("edited")
+			reload(t, c, "edit")
+			release(t, gate)
+			c.until(t, returned("running", "old"))
+			c.until(t, slotsLoad)
+			c.run(t, "first", `{"args": [null]}`)
+			c.run(t, "second", `{"args": [null]}`)
+			c.until(t, each(returned("first", "edited"), returned("second", "edited")))
+		})
+	}
+}
+
+const gatedLoad = `import glob, os, time, uuid
+open("loading-" + uuid.uuid4().hex, "w").close()
+while os.path.exists("gate"):
+    time.sleep(0.01)
+def handle(_):
+    return len(glob.glob("loading-*"))
+`
+
+func gatedWorkspace(t *testing.T) (workspace string, loads func() int) {
+	t.Helper()
+	workspace = t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(gatedLoad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return workspace, func() int {
+		started, err := filepath.Glob(filepath.Join(workspace, "loading-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(started)
+	}
+}
+
+func TestARunnerThatLoadedOldChangesTakesNoAttempt(t *testing.T) {
+	t.Parallel()
+	for name, shared := range map[string]bool{"a runner per slot": false, "slots sharing one runner": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			workspace, loads := gatedWorkspace(t)
+			slots := int32(1)
+			if shared {
+				slots = 2
+			}
+			h := startSupervisor(t)
+			c := h.accept()
+			c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: slots, InProcess: shared, WorkingDirectory: workspace})
+			c.until(t, isReady)
+			gate := filepath.Join(workspace, "gate")
+			release(t, gate)
+			reload(t, c, "one")
+			testkit.Eventually(t, "a runner loads the first changes", func() bool { return loads() == 2 })
+			reload(t, c, "two")
+			// An attempt the busy supervisor hands back shows it has read the
+			// second changes.
+			c.run(t, "early", `{"args": [null]}`)
+			c.until(t, finished("early"))
+			if err := os.Remove(gate); err != nil {
+				t.Fatal(err)
+			}
+			c.until(t, slotsLoad)
+			c.run(t, "next", `{"args": [null]}`)
+			m, _ := c.until(t, succeeded(t, "next"))
+			if got := string(m.GetFinished().GetSuccess().GetResult()); got != "3" {
+				t.Fatalf("the attempt ran in runner %s, want the third, which loaded the newest changes", got)
+			}
+		})
+	}
+}
+
+func TestEverySlotServesAgainOnceAnEditIsUndone(t *testing.T) {
+	t.Parallel()
+	for name, shared := range map[string]bool{"a runner per slot": false, "slots sharing one runner": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := startSupervisor(t)
+			c := h.accept()
+			c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 2, InProcess: shared, Changes: "before"})
+			c.until(t, isReady)
+			gate := filepath.Join(t.TempDir(), "release")
+			c.run(t, "busy", `{"args": ["wait", "`+gate+`"]}`)
+			c.until(t, said("busy", "waiting"))
+			reload(t, c, "edit")
+			c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetStarting().GetSlots() == 1 })
+			reload(t, c, "before")
+			release(t, gate)
+			c.until(t, each(succeeded(t, "busy"), slotsLoad))
+		})
+	}
+}
+
+func TestASupervisorSaysItsSlotsAreReadyOnceOnEachLink(t *testing.T) {
+	t.Parallel()
+	workspace, loads := gatedWorkspace(t)
+	gate := filepath.Join(workspace, "gate")
+	release(t, gate)
 	h := startSupervisor(t)
 	c := h.accept()
-	c.configure(t, "app:handle", 2)
+	c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 1, WorkingDirectory: workspace})
+	testkit.Eventually(t, "the runner loads", func() bool { return loads() == 1 })
+	h.grpc.Stop()
+	h.awaitRedial()
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	h.listen()
+	c = h.accept()
+	c.until(t, isReady)
+	c.run(t, "first", `{"args": [null]}`)
+	ended := succeeded(t, "first")
+	c.until(t, func(m *hostproto.SupervisorMessage) bool {
+		if isReady(m) {
+			t.Fatal("a second ready message, which would drop the attempt sent since the first")
+		}
+		return ended(m)
+	})
+}
+
+func TestAFailedLoadNamesTheChangesItRanWith(t *testing.T) {
+	t.Parallel()
+	for name, shared := range map[string]bool{"a runner per slot": false, "slots sharing one runner": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			workspace := t.TempDir()
+			h := startSupervisor(t)
+			c := h.accept()
+			gate, loading := filepath.Join(workspace, "gate"), filepath.Join(workspace, "loading")
+			program := `import os, time
+open("loading", "w").close()
+while not os.path.exists("gate"):
+    time.sleep(0.01)
+raise RuntimeError("half an edit")
+`
+			if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(program), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c.configure(t, &hostproto.Configure{
+				Handler: "app:handle", Slots: 1, InProcess: shared, WorkingDirectory: workspace, Changes: "half",
+			})
+			testkit.Eventually(t, "the runner loads", func() bool {
+				_, err := os.Stat(loading)
+				return err == nil
+			})
+			reload(t, c, "whole")
+			release(t, gate)
+			m, _ := c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetLoadFailed() != nil })
+			if got := m.GetLoadFailed().GetChanges(); got != "half" {
+				t.Fatalf("the failed load names the changes %q, want those it started with", got)
+			}
+		})
+	}
+}
+
+func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
+	t.Parallel()
+	h := startSupervisor(t)
+	c := h.accept()
+	c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 2})
 	if m, _ := c.until(t, isReady); !m.GetReady().GetAdmits() {
 		t.Fatalf("the supervisor's first ready message %v; want it to say it admits", m.GetReady())
 	}
@@ -376,7 +683,7 @@ func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 
 	h.listen()
 	c = h.accept()
-	c.configure(t, "app:handle", 2)
+	c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 2})
 	m, _ := c.until(t, isReady)
 	running := slices.Sorted(slices.Values(m.GetReady().GetRunningAttempts()))
 	if !slices.Equal(running, []string{"away", "back"}) {
@@ -417,7 +724,7 @@ func TestSupervisorReapsOrphanedProcesses(t *testing.T) {
 	})
 	h := startSupervisor(t, func(cfg *Config) { cfg.Reap = true })
 	c := h.accept()
-	c.configureWith(t, &hostproto.Configure{Handler: "app:handle", Slots: 1})
+	c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 1})
 	c.until(t, isReady)
 	before := childProcesses(t)
 	c.run(t, "orphan", `{"args": ["orphan"]}`)

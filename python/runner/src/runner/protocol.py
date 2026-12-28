@@ -3,14 +3,17 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import socket
 import sys
 import threading
 import time
 import traceback
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
+from lazycloud._shared.arguments import parse_json
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.lifecycle import LifecycleHookName, LifecycleTaskContext
 from lazycloud._shared.serialization import to_json_value
@@ -20,7 +23,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from runner import routed_output
 from runner.handler_loading import load_handler
-from runner.hooks import run_startup_hooks, run_task_hooks, startup_context
+from runner.hooks import run_startup_hooks, run_stop_hooks, run_task_hooks, startup_context
 from runner.invocation import invoke_handler
 from runner.protocol_models import (
     Arguments,
@@ -39,9 +42,12 @@ from runner.protocol_models import (
 RUNNER_FD_ENV = "LAZYCLOUD_RUNNER_FD"
 MAX_HEADER_BYTES = 4 << 20
 MAX_PAYLOAD_BYTES = 64 << 20
+# Short enough that JSON's escapes keep two of them under a header's limit.
+MAX_ERROR_TEXT = 256 << 10
 PROTOCOL_ERROR_EXIT = 2
 LOAD_FAILED_EXIT = 1
 
+_SURROGATES = re.compile("[\ud800-\udfff]")
 _INBOUND: TypeAdapter[Load | Invoke] = TypeAdapter(
     Annotated[Load | Invoke, Field(discriminator="type")]
 )
@@ -132,30 +138,36 @@ def serve(connection: Connection) -> int:
     if load.http is not None:
         from runner.http import serve_http
 
-        return serve_http(connection, handler, load.http)
-    connection.send(Loaded(type="loaded"))
-    attempt = _Attempts(handler, hooks, load.handler)
-    if load.concurrency > 1:
-        return _serve_threads(connection, attempt, load.concurrency)
+        code = serve_http(connection, handler, load.http)
+    else:
+        connection.send(Loaded(type="loaded"))
+        attempt = _Attempts(handler, hooks, load.handler)
+        if load.concurrency > 1:
+            _serve_threads(connection, attempt, load.concurrency)
+        else:
+            _serve_one_at_a_time(connection, attempt)
+        code = 0
+    if code == 0:
+        run_stop_hooks(hooks, load.handler)
+        _flush_output()
+    return code
+
+
+def _serve_one_at_a_time(connection: Connection, attempt: _Attempts) -> None:
     while (frame := connection.receive()) is not None:
         invoke, payload = frame
         if not isinstance(invoke, Invoke):
             raise ProtocolError("load after the handler loaded")
-        reply, result = attempt.run(invoke, payload)
+        answer = attempt.run(invoke, payload)
         _flush_output()
-        connection.send(reply, result)
-    return 0
+        if answer is not None:
+            connection.send(*answer)
 
 
-def _serve_threads(connection: Connection, attempt: _Attempts, concurrency: int) -> int:
+def _serve_threads(connection: Connection, attempt: _Attempts, concurrency: int) -> None:
     def send_output(attempt_id: str, stream: Stream, data: str) -> None:
         for chunk in routed_output.utf8_chunks(data):
             connection.send(Output(type="output", attempt_id=attempt_id, stream=stream), chunk)
-
-    def run(invoke: Invoke, payload: bytearray) -> None:
-        with routed_output.attempt_output(invoke.attempt_id, send_output):
-            reply, result = attempt.run(invoke, payload)
-        connection.send(reply, result)
 
     running = threading.BoundedSemaphore(concurrency)
     while (frame := connection.receive()) is not None:
@@ -167,12 +179,15 @@ def _serve_threads(connection: Connection, attempt: _Attempts, concurrency: int)
 
         def worker(invoke: Invoke = invoke, payload: bytearray = payload) -> None:
             try:
-                run(invoke, payload)
+                with routed_output.attempt_output(invoke.attempt_id, send_output):
+                    answer = attempt.run(invoke, payload)
             finally:
+                # The supervisor may send the next attempt as soon as it reads the reply.
                 running.release()
+            if answer is not None:
+                connection.send(*answer)
 
         threading.Thread(target=worker, name=f"attempt-{invoke.attempt_id}", daemon=True).start()
-    return 0
 
 
 class _Attempts:
@@ -181,7 +196,8 @@ class _Attempts:
         self._hooks = hooks
         self._startup = startup_context(reference)
 
-    def run(self, invoke: Invoke, payload: bytearray) -> tuple[Succeeded | Failed, bytes]:
+    def run(self, invoke: Invoke, payload: bytearray) -> tuple[Succeeded | Failed, bytes] | None:
+        """The attempt's answer, or None once it timed out: the platform records that itself."""
         root = invoke.root_task_id or invoke.task_id
         context = LifecycleTaskContext(
             hook=LifecycleHookName.Running,
@@ -195,9 +211,10 @@ class _Attempts:
             handler=self._startup.handler,
             attempt_number=invoke.attempt_number,
             max_attempts=invoke.max_attempts,
+            deadline=invoke.deadline,
         )
         started = time.monotonic()
-        with task_context(invoke.task_id, root):
+        with task_context(invoke.task_id, root, invoke.deadline):
             run_task_hooks(self._hooks, LifecycleHookName.Running, context)
             try:
                 args, kwargs = _decode_arguments(payload)
@@ -206,7 +223,18 @@ class _Attempts:
             except (KeyboardInterrupt, ProtocolError):
                 raise
             except BaseException as exc:
-                self._failed(context, exc, time.monotonic() - started)
+                if invoke.deadline is not None and datetime.now(UTC) >= invoke.deadline:
+                    return None
+                failure = context.model_copy(
+                    update={
+                        "status": TaskStatus.Failed,
+                        "duration_seconds": time.monotonic() - started,
+                        "error_type": type(exc).__name__,
+                        "error_message": _message(exc),
+                        "retry_scheduled": invoke.retry_on_error,
+                    }
+                )
+                self._run_failure_hooks(failure)
                 failed = Failed(
                     type="failed", attempt_id=invoke.attempt_id, error=_runner_error(exc)
                 )
@@ -222,21 +250,13 @@ class _Attempts:
             run_task_hooks(self._hooks, LifecycleHookName.Finish, done)
         return Succeeded(type="succeeded", attempt_id=invoke.attempt_id), encoded
 
-    def _failed(self, context: LifecycleTaskContext, exc: BaseException, duration: float) -> None:
-        failed = context.model_copy(
-            update={
-                "status": TaskStatus.Failed,
-                "duration_seconds": duration,
-                "error_type": type(exc).__name__,
-                "error_message": _message(exc),
-            }
-        )
-        run_task_hooks(self._hooks, LifecycleHookName.Error, failed)
-        if context.attempt_number < context.max_attempts:
-            final = failed.model_copy(update={"status": TaskStatus.Retry, "retry_scheduled": True})
+    def _run_failure_hooks(self, failure: LifecycleTaskContext) -> None:
+        run_task_hooks(self._hooks, LifecycleHookName.Error, failure)
+        if failure.retry_scheduled:
+            final = failure.model_copy(update={"status": TaskStatus.Retry})
             run_task_hooks(self._hooks, LifecycleHookName.Retry, final)
         else:
-            final = failed
+            final = failure
             run_task_hooks(self._hooks, LifecycleHookName.Failure, final)
         run_task_hooks(self._hooks, LifecycleHookName.Finish, final)
 
@@ -250,8 +270,8 @@ def _message(exc: BaseException) -> str:
 
 def _decode_arguments(payload: bytearray) -> tuple[tuple[Any, ...], dict[str, Any]]:
     try:
-        arguments = Arguments.model_validate_json(payload)
-    except ValidationError as exc:
+        arguments = Arguments.model_validate(parse_json(payload))
+    except ValueError as exc:
         raise InvalidInputError(f"invalid arguments: {exc}") from exc
     return tuple(arguments.args), arguments.kwargs
 
@@ -281,7 +301,17 @@ def _runner_error(exc: BaseException) -> RunnerError:
     except Exception:
         message = f"<unprintable {name}>"
     formatted = "".join(traceback.format_exception(cls, exc, exc.__traceback__))
-    return RunnerError(type=name, message=message, traceback=formatted)
+    # A traceback's end says where it failed.
+    return RunnerError(
+        type=name,
+        message=_sendable(message[:MAX_ERROR_TEXT]),
+        traceback=_sendable(formatted[-MAX_ERROR_TEXT:]),
+    )
+
+
+def _sendable(text: str) -> str:
+    """Text without the lone surrogates that undecodable bytes become, which UTF-8 cannot hold."""
+    return _SURROGATES.sub("\ufffd", text)
 
 
 def _flush_output() -> None:

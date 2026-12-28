@@ -3,31 +3,49 @@ title: "Tasks and logs"
 description: "Follow a call live, look it up later by ID, see why it is waiting, or react to it from your own code."
 ---
 
-Remote function calls, endpoint requests, and scheduled runs each create a
-task. The task keeps the call's status, result or error, and logs after the
-container stops, so you can inspect a failure or collect the result of
-background work later. `.local()` calls do not create tasks.
+Each remote function call and scheduled run is a task. The task keeps the call's
+status, result or error, and logs after the container stops, so you can inspect a
+failure or collect the result of background work later. `.local()` calls do not create
+tasks.
+
+A request to an endpoint, web app, or realtime handler isn't a task. It has a record
+of its own, which [`lazycloud requests`](/cli/tasks-and-logs#lazycloud-requests) finds
+by the `X-Request-Id` header of the response.
 
 ## Live progress
 
-`lazycloud run` and `.remote()` called from your machine show the same live
-display: image build, source upload, task status, and the cloud container's
-stdout and stderr, followed by a summary. A failed step keeps its recent logs on screen.
-When output is redirected, build logs print without live redraws.
+`lazycloud run` and `.remote()` called from your machine show the image build,
+source upload, task status, and the cloud container's stdout and stderr, followed
+by a summary. The CLI and the Python SDK redraw it in place and keep a failed step's
+recent logs on screen. The Go SDK prints it line by line, as every client does when
+output is redirected.
 
-Progress and logs go to stderr. The CLI prints the result to stdout, and Python
-returns it to the caller. `output(enabled=False)` silences the display in
-Python:
+Progress and logs go to stderr. The CLI prints the result to stdout, and the SDK
+returns it to the caller. You can silence the display:
 
-```python
+<CodeGroup>
+
+```python Python
 from lazycloud import output
 
 with output(enabled=False):
     result = summarize_sales.remote([1200, 3500, 800])
 ```
 
-Calls made inside LazyCloud containers are quiet unless wrapped in
-`with output():`. Silencing output leaves exceptions and stored logs intact.
+```go Go
+quiet := lazycloud.WithRemoteOutput(ctx, io.Discard)
+summary, err := summarizeSales.Remote(quiet, Sales{AmountsCents: []int{1200, 3500, 800}})
+if err != nil {
+	return err
+}
+fmt.Println(summary)
+```
+
+</CodeGroup>
+
+Calls made inside LazyCloud containers are quiet unless you wrap them in
+`with output():` in Python or pass a `WithRemoteOutput` context in Go. Silencing
+output leaves errors and stored logs intact.
 
 ## Lifecycle
 
@@ -44,9 +62,11 @@ at its compute limit, an input call has not finished, or a retry delay is
 running. If "every container is busy" lasts longer than a container start, the
 workload is at its `max_containers`. See [Scaling](/concepts/scaling).
 
-Your own code receives the same reason through `lazycloud.progress()`:
+Your own code can receive the same reason:
 
-```python
+<CodeGroup>
+
+```python Python
 import lazycloud
 
 
@@ -59,50 +79,135 @@ with lazycloud.progress(report):
     result = summarize_sales.remote([1200, 3500, 800])
 ```
 
-The callback receives `None` when the reason clears. For a call submitted with
-`.spawn()`, read `call.task.pending_progress`.
-
-## Look up a task from Python
-
-```python
-handle = summarize_sales.spawn([1200, 3500, 800])
-print(handle.task_id)
-
-outcome = handle.result(wait=True, timeout_seconds=120)
-print(outcome.ok, outcome.status, outcome.value, outcome.error)
+```go Go
+watched := lazycloud.WithProgress(ctx, func(pending lazycloud.PendingProgress) {
+	if pending.Reason != "" {
+		fmt.Println(pending.TaskID, pending.Reason, pending.Message)
+	}
+})
+summary, err := summarizeSales.Remote(watched, Sales{AmountsCents: []int{1200, 3500, 800}})
+if err != nil {
+	return err
+}
+fmt.Println(summary)
 ```
 
-`handle.get(timeout_seconds=120)` returns the value or raises on failure, and
-`handle.logs()` reads stored logs. From another process, reconnect by ID:
+</CodeGroup>
 
-```python
+When the reason clears, the callback receives `None` in Python and an empty
+`Reason` in Go. For a call submitted with `.spawn()`, read
+`call.task.pending_progress` in Python and the `Pending` field of `call.Info(ctx)`
+in Go.
+
+## Look up a task from code
+
+<CodeGroup>
+
+```python Python
+call = summarize_sales.spawn([1200, 3500, 800])
+print(call.task_id)
+
+outcome = call.result(wait=True, timeout_seconds=120)
+print(outcome.status, outcome.value, outcome.error)
+```
+
+```go Go
+call, err := summarizeSales.Spawn(ctx, Sales{AmountsCents: []int{1200, 3500, 800}})
+if err != nil {
+	return err
+}
+fmt.Println(call.ID())
+
+limited, cancel := context.WithTimeout(ctx, 2*time.Minute)
+defer cancel()
+outcome, err := call.Wait(limited)
+if err != nil {
+	return err
+}
+fmt.Println(outcome.Task.Status, outcome.Value, outcome.Err())
+```
+
+</CodeGroup>
+
+`call.get()` returns the value or fails with the task's error, and `call.logs()`
+reads stored logs. When a wait runs out of time, the task keeps running. From
+another process, reconnect by ID:
+
+<CodeGroup>
+
+```python Python
 from lazycloud import Task
 
 task = Task.from_id("<task-id>")
-outcome = task.wait(timeout_seconds=120)
+outcome = task.wait()
+print(outcome.status)
 ```
+
+```go Go
+task, err := lazycloud.TaskFromID(ctx, "<task-id>")
+if err != nil {
+	return err
+}
+outcome, err := task.Wait(ctx)
+if err != nil {
+	return err
+}
+fmt.Println(outcome.Task.Status)
+```
+
+</CodeGroup>
 
 `task.cancel()` cancels pending work.
 
 ## Look up a task from the CLI
 
 ```bash
-uv run lazycloud task show <task-id>
-uv run lazycloud logs --task-id <task-id> --follow
+lazycloud task show <task-id>
+lazycloud logs --task-id <task-id> --follow
 ```
 
-LazyCloud captures everything your code prints. `flush=True` makes lines appear
-as they happen. Logs last for your plan's
+LazyCloud captures everything your code prints. Logs last for your plan's
 [retention window](/concepts/artifacts#retention): a task's logs count from
 when the task ended, and other container output from when it was printed.
 The [task and logs reference](/cli/tasks-and-logs) lists every command, and
 the dashboard's Tasks page shows the same history.
 
+### Log from calls that share a process
+
+A plain print in a function lands in its task's log. Endpoints, web apps, realtime
+handlers, and functions with `in_process` can run several calls in one process, and
+each line still has to reach its own call's log. Python matches `print` and
+`logging` to the call, except from threads you start yourself. In Go, write through
+the call's context:
+
+<CodeGroup>
+
+```python Python
+@app.endpoint()
+def resize(path: str) -> None:
+    print("resizing", path)
+    logging.warning("resizing %s", path)
+```
+
+```go Go
+var resize = app.Endpoint("resize", func(ctx context.Context, in ResizeInput) (lazycloud.None, error) {
+	fmt.Fprintln(lazycloud.Output(ctx), "resizing", in.Path)
+	slog.WarnContext(ctx, "resizing", "path", in.Path)
+	return lazycloud.None{}, nil
+}, lazycloud.EndpointOptions{})
+```
+
+</CodeGroup>
+
+`lazycloud.Output(ctx)` is the call's standard output. The `slog` functions that take
+a context write to its standard error, unless your program sets its own default
+logger.
+
 ## Callbacks
 
-Functions, endpoints, ASGI apps, and realtime handlers accept `callback_url`.
+Functions, endpoints, web apps, and realtime handlers accept `callback_url`.
 LazyCloud calls that webhook with execution events as the task changes state,
-so another system can react without polling. Endpoints and ASGI apps call it
+so another system can react without polling. Endpoints and web apps call it
 once per request after the response ends, with the request's status code and
 response size; `task_id` is the request's `X-Request-Id`.
 
@@ -120,10 +225,12 @@ that scales to zero may miss the first event while it starts.
 `X-Task-Signature` is a hex HMAC-SHA256, keyed by the workspace secret
 `LAZYCLOUD_CALLBACK_SIGNING_KEY`, of the base64-encoded body, a colon and the
 `X-Task-Timestamp` header in Unix seconds. LazyCloud creates the secret with
-the first delivery. A receiver that lists it in `secrets=` needs it to exist
+the first delivery. A receiver that lists it among its secrets needs it to exist
 before deploying, so create it yourself with a random `whsec_` value first.
 
-```python
+<CodeGroup>
+
+```python Python
 import base64
 import hashlib
 import hmac
@@ -137,3 +244,18 @@ def verify(key: str, body: bytes, signature: str, timestamp: str) -> bool:
     expected = hmac.new(key.encode(), signed, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected.encode(), signature.encode())
 ```
+
+```go Go
+func verify(key string, body []byte, signature, timestamp string) bool {
+	seconds, err := strconv.ParseInt(timestamp, 10, 64)
+	if err != nil || time.Since(time.Unix(seconds, 0)).Abs() > 5*time.Minute {
+		return false
+	}
+	signed := hmac.New(sha256.New, []byte(key))
+	signed.Write([]byte(base64.StdEncoding.EncodeToString(body) + ":" + timestamp))
+	expected := hex.EncodeToString(signed.Sum(nil))
+	return hmac.Equal([]byte(expected), []byte(signature))
+}
+```
+
+</CodeGroup>

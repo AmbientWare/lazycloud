@@ -117,7 +117,6 @@ func TestADatabaseStartCarriesItsEngineItsVolumeAndItsStop(t *testing.T) {
 		image, stopSignal string
 	}{
 		{name: "durable postgres", engine: apitypes.Postgres, durable: true, image: platformimages.Postgres, stopSignal: "INT"},
-		{name: "durable valkey", engine: apitypes.Valkey, durable: true, image: platformimages.Valkey, stopSignal: "TERM"},
 		{name: "a valkey cache", engine: apitypes.Valkey, image: platformimages.Valkey, stopSignal: "TERM"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

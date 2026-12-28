@@ -28,15 +28,11 @@ ClientT = TypeVar("ClientT")
 class ControlClientConfigMixin:
     __slots__ = ()
 
-    endpoint: str | None
-    token: str | None
     workspace: str | None
     timeout_seconds: float
 
     def _config(self) -> ControlClientConfig:
         return resolve_control_client_config(
-            endpoint=self.endpoint,
-            token=self.token,
             workspace=self.workspace,
             timeout_seconds=self.timeout_seconds,
         )
@@ -60,8 +56,6 @@ class ControlClientBinding(ControlClientConfigMixin, ABC, Generic[ClientT]):
 @dataclass(slots=True)
 class ResourceControlBinding(ControlClientBinding[ClientT]):
     client: ClientT | None = field(default=None, init=False, repr=False)
-    endpoint: str | None = field(default=None, init=False, repr=False)
-    token: str | None = field(default=None, init=False, repr=False)
     timeout_seconds: float = field(default=10.0, init=False, repr=False)
 
 
@@ -82,8 +76,6 @@ class ControlClientConfig:
 
 def resolve_control_client_config(
     *,
-    endpoint: str | None = None,
-    token: str | None = None,
     workspace: str | None = None,
     timeout_seconds: float = 10.0,
 ) -> ControlClientConfig:
@@ -91,18 +83,13 @@ def resolve_control_client_config(
 
     profile = get_profile()
     selected_workspace = workspace if workspace is not None else _CONTROL_WORKSPACE.get()
-    selected_token = token if token is not None else profile.token.get_secret_value() or None
-    container_api = os.environ.get(CONTAINER_API_ENV, "").strip() or None
-    if selected_token is not None or (endpoint or "").strip():
-        container_api = None
+    token = profile.token.get_secret_value() or None
     return ControlClientConfig(
-        endpoint=endpoint_url(
-            (endpoint or "").strip() or profile.resolved_endpoint(), tls=profile.tls
-        ),
-        token=selected_token,
+        endpoint=endpoint_url(profile.resolved_endpoint(), tls=profile.tls),
+        token=token,
         workspace=(selected_workspace if selected_workspace is not None else profile.workspace),
         timeout_seconds=timeout_seconds,
-        container_api=container_api,
+        container_api=None if token else os.environ.get(CONTAINER_API_ENV, "").strip() or None,
     )
 
 

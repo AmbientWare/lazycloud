@@ -43,7 +43,7 @@ func (o AttemptOutcome) validate() error {
 		if o.Failure == nil {
 			return fmt.Errorf("%s attempt without a failure", o.State)
 		}
-	case AttemptCancelled:
+	case AttemptCancelled, AttemptUnstarted:
 	case AttemptRunning:
 		return errors.New("an outcome cannot be running")
 	}
@@ -111,6 +111,7 @@ func (e *Execution) finishAttemptEnds(ctx context.Context, tx pgx.Tx, host *comp
 
 	var set SetAttemptStatesParams
 	var live []liveOutcome
+	var unstarted []uuid.UUID
 	wakeHost := false
 	for n, end := range ends {
 		if stale[n] {
@@ -126,9 +127,13 @@ func (e *Execution) finishAttemptEnds(ctx context.Context, tx pgx.Tx, host *comp
 			stale[n] = true
 			continue
 		}
-		set.Ids = append(set.Ids, id)
-		set.States = append(set.States, string(o.State))
-		set.Preempted = append(set.Preempted, o.Failure != nil && o.Failure.Kind == FailurePreempted)
+		if o.State == AttemptUnstarted {
+			unstarted = append(unstarted, id)
+		} else {
+			set.Ids = append(set.Ids, id)
+			set.States = append(set.States, string(o.State))
+			set.Preempted = append(set.Preempted, o.Failure != nil && o.Failure.Kind == FailurePreempted)
+		}
 		wakeHost = wakeHost || (host != nil && ContainerState(attempt.ContainerState) == ContainerDraining)
 		if TaskStatus(task.Status) == TaskRunning && task.CurrentAttemptID != nil && *task.CurrentAttemptID == id &&
 			o.State != AttemptCancelled {
@@ -142,6 +147,11 @@ func (e *Execution) finishAttemptEnds(ctx context.Context, tx pgx.Tx, host *comp
 	}
 	if err := e.advanceTasks(ctx, tx, live); err != nil {
 		return nil, err
+	}
+	if len(unstarted) > 0 {
+		if err := q.DeleteAttempts(ctx, unstarted); err != nil {
+			return nil, fmt.Errorf("delete unstarted attempts: %w", err)
+		}
 	}
 	if wakeHost {
 		if err := database.Notify(ctx, tx, database.ChannelHost, host.String()); err != nil {
@@ -169,7 +179,8 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 	var requeue RequeueTasksParams
 	var retryFailures []Failure
 	var failed FailRunningTasksParams
-	var retryReleases, ids, releases []string
+	var claimable, ids, releases []string
+	var unclaim []uuid.UUID
 	for _, l := range live {
 		task, o := l.task, l.outcome
 		ids = append(ids, task.ID.String())
@@ -179,13 +190,18 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 			results.Data = append(results.Data, o.Result)
 			continue
 		}
+		if o.State == AttemptUnstarted {
+			unclaim = append(unclaim, task.ID)
+			claimable = append(claimable, task.ReleaseID.String())
+			continue
+		}
 		failure := *o.Failure
 		preempted := failure.Kind == FailurePreempted
 		policy := policies[task.ReleaseID]
 		switch {
 		case o.PlatformStopped || preempted && task.Preemptions+1 < MaxPreemptions:
 			requeue.DelaySeconds = append(requeue.DelaySeconds, 0)
-		case mayRetry(task, failure) && policy.Retries(failure.Kind):
+		case policy.Retries(failure.Kind, int(task.AttemptCount), int(task.MaxAttempts)):
 			requeue.DelaySeconds = append(requeue.DelaySeconds, policy.NextAttemptDelay(int(task.AttemptCount)+1).Seconds())
 		default:
 			if preempted {
@@ -205,7 +221,7 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 		requeue.Uncharged = append(requeue.Uncharged, preempted)
 		requeue.Preempted = append(requeue.Preempted, preempted && !o.PlatformStopped)
 		retryFailures = append(retryFailures, failure)
-		retryReleases = append(retryReleases, task.ReleaseID.String())
+		claimable = append(claimable, task.ReleaseID.String())
 	}
 	if len(results.TaskIds) > 0 {
 		if err := q.InsertTaskResults(ctx, results); err != nil {
@@ -225,9 +241,14 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 		if err := recordCallbacks(ctx, tx, CallbackRetry, requeue.Ids, retryFailures); err != nil {
 			return err
 		}
-		if err := database.NotifyAll(ctx, tx, database.ChannelClaim, retryReleases); err != nil {
-			return err
+	}
+	if len(unclaim) > 0 {
+		if err := q.UnclaimTasks(ctx, unclaim); err != nil {
+			return fmt.Errorf("unclaim tasks: %w", err)
 		}
+	}
+	if err := database.NotifyAll(ctx, tx, database.ChannelClaim, claimable); err != nil {
+		return err
 	}
 	if len(failed.Ids) > 0 {
 		if err := q.FailRunningTasks(ctx, failed); err != nil {
@@ -252,7 +273,7 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 func (e *Execution) retryPolicies(ctx context.Context, q *Queries, live []liveOutcome) (map[uuid.UUID]RetryPolicy, error) {
 	var releases []uuid.UUID
 	for _, l := range live {
-		if l.outcome.Failure != nil && mayRetry(l.task, *l.outcome.Failure) {
+		if l.outcome.Failure != nil && l.outcome.Failure.Kind.Retryable() {
 			releases = append(releases, l.task.ReleaseID)
 		}
 	}
@@ -268,10 +289,6 @@ func (e *Execution) retryPolicies(ctx context.Context, q *Queries, live []liveOu
 		policies[row.ID] = RetryPolicyOf(row.Spec)
 	}
 	return policies, nil
-}
-
-func mayRetry(task LockTasksForAttemptsRow, failure Failure) bool {
-	return failure.Kind.Retryable() && task.AttemptCount < task.MaxAttempts
 }
 
 func (e *Execution) resolveOutcomeDependents(ctx context.Context, tx pgx.Tx, succeeded, failed []uuid.UUID) error {

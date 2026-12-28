@@ -37,6 +37,8 @@ type slot struct {
 	attempt   string
 	cancelled bool
 
+	// next holds an attempt the slot was given and has not taken yet.
+	next        chan *hostproto.RunAttempt
 	reload      chan struct{}
 	http        *httpWorker
 	shared      bool
@@ -45,7 +47,7 @@ type slot struct {
 
 type runnerProcess struct {
 	cmd     *exec.Cmd
-	conn    net.Conn
+	conn    *net.UnixConn
 	reader  *bufio.Reader
 	pipes   []*outputPipe
 	done    chan struct{}
@@ -59,20 +61,22 @@ type runnerProcess struct {
 	readers     sync.WaitGroup
 
 	httpAddr string
+	source   *source
 }
 
-func (sl *slot) run(ctx context.Context, cfg *hostproto.Configure, runs <-chan *hostproto.RunAttempt) error {
+func (sl *slot) run(ctx context.Context, cfg *hostproto.Configure) error {
 	for {
-		p, err := sl.start(ctx, cfg)
+		from := sl.sup.heldSource()
+		p, err := sl.start(ctx, cfg, from)
 		if err != nil {
-			sl.sup.loadFailed(&hostproto.RunnerError{Type: "RunnerStartError", Message: err.Error()})
+			sl.sup.loadFailed(&hostproto.RunnerError{Type: "RunnerStartError", Message: err.Error()}, from)
 			return ErrLoadFailed
 		}
 		var restart bool
 		if cfg.GetHttp() != nil {
 			restart, err = sl.serveHTTP(ctx, p, cfg)
 		} else {
-			restart, err = sl.serve(ctx, p, cfg, runs)
+			restart, err = sl.serve(ctx, p, cfg)
 		}
 		sl.stop(p)
 		if !restart || sl.sup.isDraining() {
@@ -82,47 +86,98 @@ func (sl *slot) run(ctx context.Context, cfg *hostproto.Configure, runs <-chan *
 	}
 }
 
-func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Configure, runs <-chan *hostproto.RunAttempt) (bool, error) {
+func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Configure) (bool, error) {
 	stop := context.AfterFunc(ctx, p.terminate)
 	defer stop()
 	if loadErr := p.load(cfg, 1); loadErr != nil {
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("load handler: %w", ctx.Err())
 		}
-		sl.sup.loadFailed(loadErr)
+		sl.sup.loadFailed(loadErr, p.source)
 		return false, ErrLoadFailed
 	}
-	sl.sup.slotLoaded(sl)
+	if !sl.sup.slotLoaded(sl, p) {
+		return true, nil
+	}
 	loaded := time.Now()
 	for {
-		select {
-		case <-ctx.Done():
-			return false, fmt.Errorf("serve attempts: %w", ctx.Err())
-		case <-p.done:
-			if !hostproto.Sleep(ctx, time.Second-time.Since(loaded)) {
+		run, restart, err := sl.await(ctx, p, p.done)
+		if run == nil {
+			if restart && isClosed(p.done) && !hostproto.Sleep(ctx, time.Second-time.Since(loaded)) {
 				return false, fmt.Errorf("restart runner: %w", ctx.Err())
 			}
+			return restart, err
+		}
+		if !sl.invoke(p, run) {
 			return true, nil
+		}
+	}
+}
+
+// await returns the slot's next attempt, or none and whether another runner
+// serves the slot after p, once p ended, is outdated, or the drain began.
+func (sl *slot) await(ctx context.Context, p *runnerProcess, ended <-chan struct{}) (*hostproto.RunAttempt, bool, error) {
+	for {
+		if isClosed(ended) {
+			sl.sup.retire(p)
+			return nil, true, nil
+		}
+		if sl.sup.outdated(p) {
+			return nil, true, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, fmt.Errorf("serve attempts: %w", ctx.Err())
+		case <-ended:
 		case <-sl.reload:
-			return true, nil
-		case run, ok := <-runs:
-			if !ok {
-				return false, nil
-			}
-			if !sl.sup.begin(sl, run.GetAttemptId()) {
-				continue
-			}
-			if !sl.invoke(p, run) {
-				return true, nil
+		case run := <-sl.next:
+			return run, false, nil
+		case <-sl.sup.drain:
+			select {
+			case run := <-sl.next:
+				return run, false, nil
+			default:
+				return nil, false, nil
 			}
 		}
 	}
 }
 
+func isClosed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+// busyLocked reports whether the slot's runner was given an attempt. The
+// caller holds the supervisor's lock, which gives attempts out.
+func (sl *slot) busyLocked() bool {
+	sl.outMu.Lock()
+	defer sl.outMu.Unlock()
+	return sl.attempt != "" && len(sl.next) == 0
+}
+
+// withdrawLocked takes back an attempt no runner was given yet, under the
+// supervisor's lock.
+func (sl *slot) withdrawLocked() bool {
+	select {
+	case <-sl.next:
+	default:
+		return false
+	}
+	sl.outMu.Lock()
+	defer sl.outMu.Unlock()
+	sl.switchAttemptLocked("")
+	return true
+}
+
 func (sl *slot) invoke(p *runnerProcess, run *hostproto.RunAttempt) bool {
 	input, err := resolveReferences(run.GetInput(), run.GetDependencies())
 	if err != nil {
-		return sl.finish(crashed(run.GetAttemptId(), "InvalidInput", err.Error()))
+		return sl.finish(crashed(run.GetAttemptId(), "InvalidInput", err.Error()), true)
 	}
 	err = p.send(invokeFrame(run), input)
 	var frame runnerproto.Frame
@@ -132,7 +187,7 @@ func (sl *slot) invoke(p *runnerProcess, run *hostproto.RunAttempt) bool {
 	if err == nil {
 		var finished *hostproto.AttemptFinished
 		if finished, err = attemptOutcome(run.GetAttemptId(), frame); err == nil {
-			return sl.finish(finished)
+			return sl.finish(finished, true)
 		}
 	}
 	p.terminate()
@@ -141,19 +196,29 @@ func (sl *slot) invoke(p *runnerProcess, run *hostproto.RunAttempt) bool {
 	if !errors.Is(err, errRunnerClosed) {
 		message = fmt.Sprintf("runner protocol error: %v; %s", err, message)
 	}
-	sl.finish(crashed(run.GetAttemptId(), "RunnerCrashed", message))
-	return false
+	return sl.finish(crashed(run.GetAttemptId(), "RunnerCrashed", message), false)
 }
 
-func (sl *slot) finish(finished *hostproto.AttemptFinished) bool {
+func (sl *slot) finish(finished *hostproto.AttemptFinished, alive bool) bool {
+	s := sl.sup
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	sl.outMu.Lock()
-	defer sl.outMu.Unlock()
-	if outcomeRecordedByCancel := sl.switchAttemptLocked(""); outcomeRecordedByCancel {
+	cancelled := sl.switchAttemptLocked("")
+	p := sl.proc
+	sl.outMu.Unlock()
+	if cancelled {
 		return false
 	}
-	sl.sup.redact.redactFailure(finished.GetFailure())
-	sl.sup.out.push(finishedMessage(finished))
-	return true
+	switch {
+	case !alive:
+		s.retireLocked(p)
+	case p.source != s.source:
+		s.slotStartingLocked(sl)
+	}
+	s.redact.redactFailure(finished.GetFailure())
+	s.out.push(finishedMessage(finished))
+	return alive
 }
 
 func invokeFrame(run *hostproto.RunAttempt) runnerproto.Invoke {
@@ -163,6 +228,7 @@ func invokeFrame(run *hostproto.RunAttempt) runnerproto.Invoke {
 		AttemptId:     run.GetAttemptId(),
 		AttemptNumber: new(max(int(run.GetAttemptNumber()), 1)),
 		MaxAttempts:   new(max(int(run.GetMaxAttempts()), 1)),
+		RetryOnError:  new(run.GetRetryOnError()),
 	}
 	if root := run.GetRootTaskId(); root != "" {
 		invoke.RootTaskId = &root
@@ -170,10 +236,13 @@ func invokeFrame(run *hostproto.RunAttempt) runnerproto.Invoke {
 	if parent := run.GetParentTaskId(); parent != "" {
 		invoke.ParentTaskId = &parent
 	}
+	if deadline := run.GetDeadline(); deadline != nil {
+		invoke.Deadline = new(deadline.AsTime())
+	}
 	return invoke
 }
 
-func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerProcess, err error) {
+func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure, from *source) (_ *runnerProcess, err error) {
 	command := cfg.GetRunnerCommand()
 	if len(command) == 0 {
 		return nil, errors.New("configure has no runner command")
@@ -193,14 +262,18 @@ func (sl *slot) start(ctx context.Context, cfg *hostproto.Configure) (_ *runnerP
 	parent := os.NewFile(uintptr(fds[0]), "runner-link")
 	child := os.NewFile(uintptr(fds[1]), "runner-link")
 	defer func() { _ = child.Close() }()
-	conn, err := net.FileConn(parent)
+	link, err := net.FileConn(parent)
 	_ = parent.Close()
 	if err != nil {
 		return nil, fmt.Errorf("open runner socket: %w", err)
 	}
-	closers = append(closers, conn.Close)
+	closers = append(closers, link.Close)
+	conn, ok := link.(*net.UnixConn)
+	if !ok {
+		return nil, fmt.Errorf("the runner socket is a %T", link)
+	}
 
-	p := &runnerProcess{conn: conn, reader: bufio.NewReaderSize(conn, 64<<10), done: make(chan struct{})}
+	p := &runnerProcess{conn: conn, reader: bufio.NewReaderSize(conn, 64<<10), done: make(chan struct{}), source: from}
 	extra := []*os.File{child}
 	if cfg.GetHttp() != nil {
 		listener, addr, err := sl.sup.workers.listener()
@@ -294,8 +367,9 @@ func (p *runnerProcess) wait(children *children) {
 	p.mu.Unlock()
 	p.waitErr = p.cmd.Wait()
 	children.remove(pid)
-	// A descendant may still hold the socket; closing ours unblocks reads.
-	_ = p.conn.Close()
+	// A descendant may still hold the socket; shutting ours down unblocks reads
+	// and writes, and what the runner sent before it exited can still be read.
+	_ = errors.Join(p.conn.CloseRead(), p.conn.CloseWrite())
 	close(p.done)
 }
 
@@ -417,6 +491,10 @@ func crashed(attempt, errorType, message string) *hostproto.AttemptFinished {
 	}}
 }
 
+func unstarted(attempt string) *hostproto.AttemptFinished {
+	return &hostproto.AttemptFinished{AttemptId: attempt, Outcome: &hostproto.AttemptFinished_Unstarted{Unstarted: &hostproto.TaskUnstarted{}}}
+}
+
 func hooksFrame(h *hostproto.LifecycleHooks) *runnerproto.LifecycleHooks {
 	refs := func(r []string) *runnerproto.HookReferences {
 		if len(r) == 0 {
@@ -427,6 +505,7 @@ func hooksFrame(h *hostproto.LifecycleHooks) *runnerproto.LifecycleHooks {
 	return &runnerproto.LifecycleHooks{
 		OnStart: refs(h.GetOnStart()), OnRunning: refs(h.GetOnRunning()), OnSuccess: refs(h.GetOnSuccess()),
 		OnError: refs(h.GetOnError()), OnRetry: refs(h.GetOnRetry()), OnFailure: refs(h.GetOnFailure()), OnFinish: refs(h.GetOnFinish()),
+		OnStop: refs(h.GetOnStop()),
 	}
 }
 

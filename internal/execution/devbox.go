@@ -40,7 +40,9 @@ type PodView struct {
 // PodView reads a pod deployment of the workspace. savingDisk says the
 // pod's disk is still held by a stopped container that is saving it.
 func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID, workload uuid.UUID, savingDisk func(apitypes.WorkloadSpec) (bool, error)) (PodView, error) {
-	row, err := e.queries.DevboxWorkload(ctx, DevboxWorkloadParams{ID: workload, WorkspaceID: uuid.UUID(workspace)})
+	row, err := e.queries.DevboxWorkload(ctx, DevboxWorkloadParams{
+		ID: workload, WorkspaceID: uuid.UUID(workspace), StartFailureLimit: StartFailureLimit,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PodView{}, ErrNotFound
 	}
@@ -52,7 +54,7 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 	}
 	out := PodView{
 		Workload: row.ID, Name: row.Name, App: row.AppName, Ambiguous: row.SameName > 1,
-		Active: Refusal(row.AppName, row.AppState, row.DesiredState, ErrNotAccepting) == nil,
+		Active: Refusal(row.AppName, row.AppState, row.DesiredState, ErrPodStopped) == nil,
 	}
 	if row.Spec != nil {
 		if err := json.Unmarshal(row.Spec, &out.Spec); err != nil {
@@ -87,9 +89,8 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 		return PodView{}, fmt.Errorf("read pod state: %w", err)
 	}
 	woken := err == nil && !state.Parked && state.WokenAt != nil && time.Since(*state.WokenAt) < podWakeWindow
-	exhausted := row.StartFailures >= StartFailureLimit
 	var failureShownSince *time.Time
-	if stoppedStarting := exhausted || row.LoadFailed; !stoppedStarting {
+	if !row.GaveUp {
 		failureShownSince = new(time.Now().Add(-podWakeWindow))
 	}
 	failure, err := e.queries.PodFailure(ctx, PodFailureParams{WorkloadID: workload, Since: failureShownSince})
@@ -97,7 +98,7 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 		return PodView{}, fmt.Errorf("read pod failure: %w", err)
 	}
 	failed := err == nil
-	if failed && exhausted {
+	if failed && row.GaveUp {
 		failure.Reason = fmt.Sprintf("stopped after %d failed starts: %s", row.StartFailures, failure.Reason)
 	}
 	switch {

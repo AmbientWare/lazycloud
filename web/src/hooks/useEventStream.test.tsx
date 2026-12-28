@@ -20,10 +20,7 @@ describe("useEventStream", () => {
         onEvent: (event) => events.push(event),
       }),
     );
-    await vi.waitFor(async () => {
-      await vi.advanceTimersToNextTimerAsync();
-      expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
-    });
+    while (fetchMock.mock.calls.length < 2) await vi.advanceTimersToNextTimerAsync();
 
     expect(events).toEqual([{ id: "7", event: "change", data: '{"seq":7}' }]);
     const headers = fetchMock.mock.calls[1]?.[1]?.headers as Headers;
@@ -49,10 +46,7 @@ describe("useEventStream", () => {
     renderHook(() =>
       useEventStream("/v1/workspaces/dev/changes/stream", { onEvent: () => undefined }),
     );
-    await vi.waitFor(async () => {
-      await vi.advanceTimersToNextTimerAsync();
-      expect(attempts.length).toBeGreaterThanOrEqual(4);
-    });
+    while (attempts.length < 4) await vi.advanceTimersToNextTimerAsync();
 
     const waits = attempts.slice(1, 4).map((time, index) => time - attempts[index]!);
     expect(waits[0]).toBeGreaterThan(0);

@@ -12,20 +12,12 @@ from lazycloud._shared.serialization import to_json_value
 from lazycloud._terminal.cards import result_card
 from lazycloud._terminal.streams import console, error_console
 from lazycloud.cli.components.tables import resource_table
-from lazycloud.json_contracts import parse_json_value
 
 
 @dataclass(frozen=True, slots=True)
 class CliContextState:
     json: bool = False
     debug: bool = False
-
-
-def parse_json_argument(raw: str) -> object:
-    try:
-        return parse_json_value(raw)
-    except ValueError:
-        return raw
 
 
 def json_output_enabled(ctx: typer.Context) -> bool:
@@ -81,7 +73,6 @@ def table(
 __all__ = [
     "emit",
     "json_output_enabled",
-    "parse_json_argument",
     "print_json_line",
     "print_payload",
     "table",

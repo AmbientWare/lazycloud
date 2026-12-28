@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import inspect
-import json
-import types
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from functools import update_wrapper
+from functools import cached_property, update_wrapper
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -16,29 +14,28 @@ from typing import (
     Protocol,
     TypeAlias,
     TypeVar,
-    runtime_checkable,
 )
 
-from pydantic import JsonValue
-
-from lazycloud._invocation import encode_arguments
+from lazycloud._invocation import encode_arguments, refuse_file_outputs
 from lazycloud._shared.autoscaling import Autoscaler
 from lazycloud._shared.deployment_records import (
     DEFAULT_CPU,
+    DEFAULT_ENDPOINT_RETRIES,
     DEFAULT_HTTP_MEMORY,
     DEFAULT_WORKLOAD_PREEMPTIBLE,
     CpuRequest,
     MemoryRequest,
 )
-from lazycloud._shared.deployments import DEFAULT_ENDPOINT_METHODS, DeploymentKind
-from lazycloud._shared.serialization import to_json_value
-from lazycloud._shared.tasks import RetryPolicy, TaskPolicy
+from lazycloud._shared.deployments import DeploymentKind
+from lazycloud._shared.tasks import RetryPolicy
 from lazycloud.abstractions.function import HandlerCallable
 from lazycloud.abstractions.http_calls import (
     EndpointResponse,
     InvocationOptions,
     InvocationTargetName,
+    call_body,
     http_workload_spec,
+    request_method,
     resolve_url,
     send_request,
 )
@@ -51,13 +48,14 @@ from lazycloud.abstractions.metadata import (
 )
 from lazycloud.env import is_local
 from lazycloud.exceptions import FunctionOperationError
-from lazycloud.references import dotted_reference
+from lazycloud.programs import WorkloadDefinition, WorkloadSource
+from lazycloud.references import dotted_reference, module_source
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.image import ImageBuildResult
+    from lazycloud.abstractions.realtime import RealtimeApp
     from lazycloud.abstractions.shell import ShellSession
-    from lazycloud.contracts.api import Deployment, Preview, WorkloadSpec
-    from lazycloud.session.deployment import WorkloadDefinition
+    from lazycloud.contracts.api import ClientContract, Deployment, Preview, WorkloadSpec
     from lazycloud.terminal import Terminal
 
 P = ParamSpec("P")
@@ -68,15 +66,10 @@ ASGIReceive: TypeAlias = Callable[[], Awaitable[ASGIMessage]]
 ASGISend: TypeAlias = Callable[[ASGIMessage], Awaitable[None]]
 
 
-@runtime_checkable
-class RealtimeAsyncIterable(Protocol):
-    def __aiter__(self) -> AsyncIterator[Any]: ...
-
-
-@runtime_checkable
-class RealtimeIterable(Protocol):
-    def __iter__(self) -> Iterator[Any]: ...
-
+POSITIONAL_KINDS = {
+    inspect.Parameter.POSITIONAL_ONLY,
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+}
 
 ENDPOINT_DIRECT_CALL_ERROR = (
     "direct calls to endpoints are not supported outside worker containers; "
@@ -88,17 +81,20 @@ class EndpointOperationError(FunctionOperationError):
     pass
 
 
+class _HttpDefinition(WorkloadDefinition, Protocol):
+    terminal: Terminal | None
+
+
 class HttpWorkload:
     http_kind: ClassVar[str]
     timeout_seconds: int | None
-    task_policy: TaskPolicy | Mapping[str, Any] | None
     authorized: bool | None
-    _handler_reference_override: str | None
+    terminal: Terminal | None
 
     def local(self, *args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError
 
-    def _handler_reference(self) -> str:
+    def handler_reference(self) -> str:
         raise NotImplementedError
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -106,17 +102,11 @@ class HttpWorkload:
             return self.local(*args, **kwargs)
         raise EndpointOperationError(ENDPOINT_DIRECT_CALL_ERROR)
 
-    def effective_timeout_seconds(self) -> int | None:
-        return _effective_timeout_seconds(self.task_policy, self.timeout_seconds)
-
-    def handler_reference(self) -> str:
-        return self._handler_reference()
-
-    def set_handler(self, handler: str) -> None:
-        self._handler_reference_override = handler
+    def source(self, root: Path) -> WorkloadSource:
+        return module_source(self.handler_reference(), root)
 
     def deploy(
-        self: WorkloadDefinition,
+        self: _HttpDefinition,
         *,
         workspace: str | None = None,
         source_root: str | Path | None = None,
@@ -124,20 +114,14 @@ class HttpWorkload:
         """Deploy this workload into its app without touching the app's other workloads."""
         return _deploy_http(self, workspace=workspace, source_root=source_root)
 
-    def serve(self, timeout: int = 0, *, sync_dir: str | None = None) -> Preview:
+    def serve(self: _HttpDefinition, timeout: int = 0, *, sync_dir: str | None = None) -> Preview:
         """Run a preview container that follows the working tree until Ctrl+C."""
         from lazycloud.abstractions.serve import serve_workload
 
-        return serve_workload(
-            self,
-            kind=self.http_kind,
-            authorized=self.authorized is not False,
-            timeout=timeout,
-            sync_dir=sync_dir or ".",
-        )
+        return serve_workload(self, timeout=timeout, sync_dir=sync_dir, terminal=self.terminal)
 
     def shell(
-        self: WorkloadDefinition,
+        self: _HttpDefinition,
         *,
         workspace: str | None = None,
         container_id: str | None = None,
@@ -149,57 +133,63 @@ class HttpWorkload:
 
 @dataclass
 class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Endpoint
     http_kind: ClassVar[str] = "endpoint"
     func: Callable[P, R]
     _app_slug: str
     name: str | None = None
-    route: str = "/"
+    route: str | None = None
     domain: str | None = None
-    methods: list[str] = field(default_factory=lambda: list(DEFAULT_ENDPOINT_METHODS))
+    methods: list[str] = field(default_factory=list)
     cpu: CpuRequest | None = DEFAULT_CPU
     memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY
-    timeout_seconds: int | None = 180
+    timeout_seconds: int | None = None
     retries: int | None = None
     retry_policy: RetryPolicyInput = None
     retry_delay_seconds: float | None = None
-    workers: int = 1
-    concurrency: int = 1
-    keep_warm: int | None = 180
-    max_pending_tasks: int | None = 100
+    workers: int | None = None
+    concurrency: int | None = None
+    keep_warm: int | None = None
+    max_pending_tasks: int | None = None
     callback_url: str | None = None
     authorized: bool | None = True
     on_start: LifecycleHookInput = None
+    on_stop: LifecycleHookInput = None
     autoscaler: Autoscaler | Mapping[str, Any] | None = None
-    task_policy: TaskPolicy | Mapping[str, Any] | None = None
     checkpoint_enabled: bool = False
     inputs: SchemaInput = None
     outputs: SchemaInput = None
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
     terminal: Terminal | None = field(default=None, init=False, repr=False)
-    _handler_reference_override: str | None = field(default=None, init=False, repr=False)
+
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Endpoint
 
     def __post_init__(self) -> None:
         update_wrapper(self, self.func)
-        self.methods = list(self.methods or DEFAULT_ENDPOINT_METHODS)
+        self.methods = list(self.methods or ())
         WorkloadOptions.__post_init__(self)
+        self._retry_policy()
+        refuse_file_outputs(self.outputs)
 
-    def workload_spec(
-        self, *, handler: str, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
-        policy = retry_policy_config(
-            self.retry_policy, retries=self.retries, retry_delay_seconds=self.retry_delay_seconds
+    def _retry_policy(self) -> RetryPolicy:
+        return retry_policy_config(
+            self.retry_policy,
+            retries=self.retries,
+            retry_delay_seconds=self.retry_delay_seconds,
+            default_retries=DEFAULT_ENDPOINT_RETRIES,
         )
+
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         return http_workload_spec(
             self,
             kind=self.http_kind,
-            handler=handler,
             source_sha256=source_sha256,
             image=image,
             concurrency=self.concurrency,
             keep_warm=self.keep_warm,
             max_pending_tasks=self.max_pending_tasks,
-            retry_policy=policy or RetryPolicy(max_attempts=1),
+            retry_policy=self._retry_policy(),
             route=self.route,
             methods=list(self.methods),
         )
@@ -225,8 +215,15 @@ class Endpoint(HandlerCallable[P, R], HttpWorkload, WorkloadOptions):
             ),
         )
 
-    def _handler_reference(self) -> str:
-        return self._handler_reference_override or dotted_reference(self.func)
+    def handler_reference(self) -> str:
+        return dotted_reference(self.func)
+
+    def client_contract(self) -> ClientContract:
+        from lazycloud.client_contracts import build_client_contract
+
+        return build_client_contract(
+            self.func, kind=self.kind, inputs=self.inputs, outputs=self.outputs
+        )
 
 
 @dataclass(frozen=True)
@@ -238,31 +235,21 @@ class EndpointInvocation(Generic[P, R]):
         owner = self.owner
         url, token, timeout = resolve_url(owner, kind="endpoint", options=self.options)
         encoded_args, encoded_kwargs = encode_arguments(owner.func, args, kwargs, owner.inputs)
-        payload: dict[str, JsonValue] = {
-            "args": [to_json_value(arg) for arg in encoded_args],
-            "kwargs": {key: to_json_value(value) for key, value in encoded_kwargs.items()},
-        }
         return send_request(
             url,
             method=request_method(owner.methods),
-            json_body=payload,
+            json_body=call_body(encoded_args, encoded_kwargs),
             token=token,
             timeout_seconds=timeout,
         )
 
 
-def request_method(methods: list[str]) -> str:
-    selected = [method.strip().upper() for method in methods if method.strip()]
-    if "POST" in selected:
-        return "POST"
-    return selected[0] if selected else "POST"
-
-
 def _deploy_http(
-    owner: WorkloadDefinition, *, workspace: str | None, source_root: str | Path | None
+    owner: _HttpDefinition, *, workspace: str | None, source_root: str | Path | None
 ) -> Deployment:
     from lazycloud.control import api_client, require_workspace, resolve_control_client_config
-    from lazycloud.session.deployment import AppFunctions, deploy_functions
+    from lazycloud.programs import AppFunctions
+    from lazycloud.session.deployment import deploy_functions
 
     config = resolve_control_client_config(workspace=workspace, timeout_seconds=60)
     return deploy_functions(
@@ -275,7 +262,7 @@ def _deploy_http(
 
 
 def _shell_http(
-    owner: WorkloadDefinition,
+    owner: _HttpDefinition,
     *,
     workspace: str | None,
     container_id: str | None,
@@ -300,34 +287,31 @@ def _shell_http(
 
 @dataclass
 class ASGI(HttpWorkload, WorkloadOptions):
-    kind: ClassVar[DeploymentKind] = DeploymentKind.Web
     http_kind: ClassVar[str] = "web"
     app: Callable[..., Awaitable[Any]] | Callable[..., Any]
     _app_slug: str
     name: str = "asgi"
-    route: str = "/"
     domain: str | None = None
     cpu: CpuRequest | None = DEFAULT_CPU
     memory: MemoryRequest | None = DEFAULT_HTTP_MEMORY
-    timeout_seconds: int | None = 180
-    workers: int = 1
-    concurrent_requests: int = 1
-    keep_warm_seconds: int = 180
-    max_pending_tasks: int = 100
+    timeout_seconds: int | None = None
+    workers: int | None = None
+    concurrency: int | None = None
+    keep_warm: int | None = None
+    max_pending_tasks: int | None = None
     authorized: bool | None = True
     callback_url: str | None = None
     on_start: LifecycleHookInput = None
+    on_stop: LifecycleHookInput = None
     autoscaler: Autoscaler | Mapping[str, Any] | None = None
-    task_policy: TaskPolicy | Mapping[str, Any] | None = None
     checkpoint_enabled: bool = False
     preemptible: bool = DEFAULT_WORKLOAD_PREEMPTIBLE
     terminal: Terminal | None = field(default=None, init=False, repr=False)
-    _handler_reference_target: Callable[..., Any] | None = field(
-        default=None,
-        init=False,
-        repr=False,
-    )
-    _handler_reference_override: str | None = field(default=None, init=False, repr=False)
+    _handler_reference_target: Callable[..., Any] = field(init=False, repr=False)
+
+    @property
+    def kind(self) -> DeploymentKind:
+        return DeploymentKind.Web
 
     def __post_init__(self) -> None:
         self._handler_reference_target = self.app
@@ -343,17 +327,14 @@ class ASGI(HttpWorkload, WorkloadOptions):
     def resource_name(self) -> str:
         return self.name
 
-    def workload_spec(
-        self, *, handler: str, source_sha256: str, image: ImageBuildResult
-    ) -> WorkloadSpec:
+    def workload_spec(self, *, source_sha256: str, image: ImageBuildResult) -> WorkloadSpec:
         return http_workload_spec(
             self,
             kind=self.http_kind,
-            handler=handler,
             source_sha256=source_sha256,
             image=image,
-            concurrency=self.concurrent_requests,
-            keep_warm=self.keep_warm_seconds,
+            concurrency=self.concurrency,
+            keep_warm=self.keep_warm,
             max_pending_tasks=self.max_pending_tasks,
         )
 
@@ -392,120 +373,33 @@ class ASGI(HttpWorkload, WorkloadOptions):
             timeout_seconds=timeout,
         )
 
-    def _handler_reference(self) -> str:
-        if self._handler_reference_override:
-            return self._handler_reference_override
-        target = self._handler_reference_target or self.app
-        return dotted_reference(target)
+    def handler_reference(self) -> str:
+        return dotted_reference(self._handler_reference_target)
+
+    def client_contract(self) -> None:
+        """A web app reads its own requests, so calls to it have no declared arguments."""
+        return None
 
 
 @dataclass
 class RealtimeASGI(ASGI):
-    def __post_init__(self) -> None:
-        super().__post_init__()
-        self.app = _RealtimeWebSocketApp(self.app)
-
     http_kind: ClassVar[str] = "realtime"
 
+    def local(self, *args: Any, **kwargs: Any) -> Any:
+        if _is_asgi_call(args, kwargs):
+            return self._sockets(args[0], args[1], args[2])
+        return self.app(*args, **kwargs)
 
-class _RealtimeWebSocketApp:
-    def __init__(self, handler: Callable[..., Any]) -> None:
-        self.handler = handler
+    @cached_property
+    def _sockets(self) -> RealtimeApp:
+        from lazycloud.abstractions.realtime import RealtimeApp
 
-    async def __call__(self, scope: ASGIMessage, receive: ASGIReceive, send: ASGISend) -> None:
-        if scope.get("type") != "websocket":
-            await _send_asgi_response(send, 404, b"not found")
-            return
-        context = _RealtimeContext(scope=scope)
-        await send({"type": "websocket.accept"})
-        while True:
-            message = await receive()
-            message_type = str(message.get("type", ""))
-            if message_type == "websocket.disconnect":
-                return
-            if message_type == "websocket.connect":
-                continue
-            if message_type != "websocket.receive":
-                continue
-            output = _invoke_realtime_handler(self.handler, context, _websocket_payload(message))
-            await _send_realtime_output(send, output)
+        return RealtimeApp(self.app, self.concurrency or 1)
 
 
 @dataclass(frozen=True, slots=True)
-class _RealtimeContext:
+class RealtimeContext:
     scope: Mapping[str, Any]
-
-
-async def _send_asgi_response(send: ASGISend, status_code: int, body: bytes) -> None:
-    await send(
-        {
-            "type": "http.response.start",
-            "status": status_code,
-            "headers": [(b"content-type", b"text/plain; charset=utf-8")],
-        }
-    )
-    await send({"type": "http.response.body", "body": body})
-
-
-def _websocket_payload(message: ASGIMessage) -> str | bytes | Any:
-    if "text" in message:
-        return message["text"]
-    if "bytes" in message:
-        return message["bytes"]
-    if "json" in message:
-        return message["json"]
-    return None
-
-
-def _invoke_realtime_handler(
-    handler: Callable[..., Any],
-    context: _RealtimeContext,
-    payload: Any,
-) -> Any:
-    if _callable_accepts_args(handler, 2):
-        return handler(context, payload)
-    if _callable_accepts_args(handler, 1):
-        return handler(payload)
-    return handler()
-
-
-async def _send_realtime_output(send: ASGISend, output: Any) -> None:
-    output = await _resolve_awaitable(output)
-    if isinstance(output, RealtimeAsyncIterable):
-        async for item in output:
-            await _send_single_realtime_output(send, item)
-        return
-    if isinstance(output, RealtimeIterable) and _is_generator(output):
-        for item in output:
-            await _send_single_realtime_output(send, item)
-        return
-    await _send_single_realtime_output(send, output)
-
-
-def _is_generator(value: RealtimeIterable) -> bool:
-    return isinstance(value, types.GeneratorType)
-
-
-async def _send_single_realtime_output(send: ASGISend, output: Any) -> None:
-    output = await _resolve_awaitable(output)
-    if output is None:
-        return
-    if isinstance(output, memoryview):
-        await send({"type": "websocket.send", "bytes": output.tobytes()})
-        return
-    if isinstance(output, bytes | bytearray):
-        await send({"type": "websocket.send", "bytes": bytes(output)})
-        return
-    if isinstance(output, str):
-        await send({"type": "websocket.send", "text": output})
-        return
-    await send({"type": "websocket.send", "text": json.dumps(output)})
-
-
-async def _resolve_awaitable(value: Any) -> Any:
-    if inspect.isawaitable(value):
-        return await value
-    return value
 
 
 def _call_asgi_compatible(
@@ -514,14 +408,14 @@ def _call_asgi_compatible(
     receive: ASGIReceive,
     send: ASGISend,
 ) -> Any:
-    if _callable_accepts_args(app, 3):
+    if accepts_positional(app, 3):
         return app(scope, receive, send)
     candidate = _call_asgi_factory(app, scope)
     return candidate(scope, receive, send)
 
 
 def _call_asgi_factory(app: Callable[..., Any], scope: ASGIMessage) -> Callable[..., Any]:
-    candidate = app(_RealtimeContext(scope=scope)) if _callable_accepts_args(app, 1) else app()
+    candidate = app(RealtimeContext(scope=scope)) if accepts_positional(app, 1) else app()
     if not callable(candidate):
         msg = "ASGI handler must be an ASGI callable or return one"
         raise EndpointOperationError(msg)
@@ -532,7 +426,7 @@ def _is_asgi_call(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
     return len(args) == 3 and not kwargs and isinstance(args[0], Mapping)
 
 
-def _callable_accepts_args(value: Callable[..., Any], count: int) -> bool:
+def accepts_positional(value: Callable[..., Any], count: int) -> bool:
     try:
         signature = inspect.signature(value)
     except (TypeError, ValueError):
@@ -541,25 +435,9 @@ def _callable_accepts_args(value: Callable[..., Any], count: int) -> bool:
     for parameter in signature.parameters.values():
         if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
             return True
-        if parameter.kind in {
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        }:
+        if parameter.kind in POSITIONAL_KINDS:
             positional += 1
     return positional >= count
-
-
-def _effective_timeout_seconds(
-    task_policy: TaskPolicy | Mapping[str, Any] | None,
-    timeout_seconds: int | None,
-) -> int | None:
-    if isinstance(task_policy, TaskPolicy) and task_policy.timeout_seconds is not None:
-        return task_policy.timeout_seconds
-    if isinstance(task_policy, Mapping):
-        value = task_policy.get("timeout_seconds")
-        if isinstance(value, int):
-            return value
-    return timeout_seconds
 
 
 __all__ = [

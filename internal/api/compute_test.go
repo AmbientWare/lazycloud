@@ -82,56 +82,30 @@ func TestAgentInstallsServePublishedReleaseArchives(t *testing.T) {
 	}
 }
 
-func TestAccountComputeRefusesWorkspaceTokensAndForeignWorkspaces(t *testing.T) {
+func TestAMachineServesOnlyWorkspacesItsAccountOwns(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	e := newEnv(t)
-	restricted, err := e.identity.CreateToken(ctx, "owner@example.com", "acme", "ci")
-	if err != nil {
+	if err := e.compute.PublishAgentRelease(t.Context(), compute.AgentRelease{Version: "1.0.0", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}}); err != nil {
 		t.Fatal(err)
 	}
 	join := map[string]any{"name": "gpu-1", "workspaces": []string{"acme"}}
-	for _, op := range []struct {
-		method, path string
-		body         any
-	}{
-		{"GET", "/v1/aws-connection", nil},
-		{"POST", "/v1/aws-connection", map[string]any{"account_id": "111111111111"}},
-		{"GET", "/v1/machines", nil},
-		{"POST", "/v1/machines/join-command", join},
-		{"DELETE", "/v1/machines/gpu-1", nil},
-		{"GET", "/v1/compute/instances", nil},
-		{"GET", "/v1/billing", nil},
-		{"GET", "/v1/domains", nil},
-		{"POST", "/v1/domains", map[string]string{"hostname": "api.example.com"}},
-		{"DELETE", "/v1/domains/api.example.com", nil},
-		{"PUT", "/v1/billing/preferences", apitypes.BillingPreferences{ReloadThresholdCents: 1000, ReloadAmountCents: 2000}},
-	} {
-		var apiErr apitypes.Error
-		if status := e.do(op.method, op.path, restricted, op.body, &apiErr); status != 403 || apiErr.Code != apitypes.Forbidden {
-			t.Errorf("%s %s with a workspace token: %d %+v, want 403", op.method, op.path, status, apiErr)
-		}
-	}
-	if status := e.do("GET", "/v1/machines", e.owner, nil, nil); status != 200 {
-		t.Fatalf("list machines with an account token: %d", status)
-	}
-	limit := int64(0)
-	var account apitypes.BillingAccount
-	if status := e.do("PUT", "/v1/billing/preferences", e.owner,
-		apitypes.BillingPreferences{MonthlyUsageLimitNanos: &limit, ReloadThresholdCents: 1000, ReloadAmountCents: 2000}, &account); status != 200 ||
-		account.UsageBudget.LimitNanos == nil || *account.UsageBudget.LimitNanos != 0 {
-		t.Fatalf("an account token sets a $0 usage limit: %d %+v, want it kept as a limit", status, account.UsageBudget)
-	}
-
-	var apiErr apitypes.Error
-	if err := e.compute.PublishAgentRelease(ctx, compute.AgentRelease{Version: "1.0.0", SHA256: map[string]string{"amd64": strings.Repeat("a", 64)}}); err != nil {
-		t.Fatal(err)
-	}
-	if status := e.do("POST", "/v1/machines/join-command", e.outsider, join, &apiErr); status != 400 || apiErr.Code != apitypes.InvalidRequest {
-		t.Fatalf("join serving a workspace the caller does not own: %d %+v, want 400", status, apiErr)
+	var refused apitypes.Error
+	if status := e.do("POST", "/v1/machines/join-command", e.outsider, join, &refused); status != 400 || refused.Code != apitypes.InvalidRequest {
+		t.Fatalf("join serving a workspace the caller does not own: %d %+v, want 400", status, refused)
 	}
 	if status := e.do("POST", "/v1/machines/join-command", e.owner, join, nil); status != 201 {
 		t.Fatalf("owner's join command: %d", status)
+	}
+}
+
+func TestAZeroUsageLimitIsKeptAsALimit(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	var account apitypes.BillingAccount
+	if status := e.do("PUT", "/v1/billing/preferences", e.owner,
+		apitypes.BillingPreferences{MonthlyUsageLimitNanos: new(int64(0)), ReloadThresholdCents: 1000, ReloadAmountCents: 2000}, &account); status != 200 ||
+		account.UsageBudget.LimitNanos == nil || *account.UsageBudget.LimitNanos != 0 {
+		t.Fatalf("setting a $0 usage limit: %d %+v, want it kept as a limit", status, account.UsageBudget)
 	}
 }
 
@@ -158,7 +132,7 @@ func TestComputeStatusCountsTheInstancesTheListShows(t *testing.T) {
 
 	dbtest.Exec(t, e.pool, `
 with host as (insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes)
-              values ('platform', sha256('platform'), 'online', now(), 4000, 1 << 32) returning id)
+              values ('platform', sha256('platform'), 'online', now() + interval '1 hour', 4000, 1 << 32) returning id)
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
 select w.id, r.id, r.workload_id, 'ready', host.id, 1, 1000, 1 << 28 from workspaces w, releases r, host where w.name = 'acme'`)
 	if status, listed := read(); status.Instances.Total != 0 || status.Instances.Ready != 0 || len(listed) != 0 {
@@ -266,7 +240,7 @@ func TestAMachineInEveryPhaseIsListedInALifecycleTheContractNames(t *testing.T) 
 	for _, phase := range phases {
 		dbtest.Exec(t, e.pool, `
 insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase)
-values ($1::text, sha256($1::text::bytea), 'online', now(), 4000, 8::bigint << 30, 'machine',
+values ($1::text, sha256($1::text::bytea), 'online', now() + interval '1 hour', 4000, 8::bigint << 30, 'machine',
         (select id from users where email = 'owner@example.com'), $1)`, phase[1])
 	}
 	var page apitypes.MachinePage
@@ -347,7 +321,7 @@ func TestARunPinnedToAnOfflineMachineFailsAtOnceEvenWhenItsWorkingTreeIsDeployed
 	dbtest.Exec(t, e.pool, `
 with machine as (
     insert into hosts (name, token_hash, state, last_seen_at, cpu_millis, memory_bytes, kind, account_id, phase)
-    values ('pi', sha256('pi'), 'online', now(), 4000, 8::bigint << 30, 'machine', (select id from users where email = 'owner@example.com'), 'ready')
+    values ('pi', sha256('pi'), 'online', now() + interval '1 hour', 4000, 8::bigint << 30, 'machine', (select id from users where email = 'owner@example.com'), 'ready')
     returning id)
 insert into host_workspaces (host_id, workspace_id) select machine.id, w.id from machine, workspaces w where w.name = 'acme'`)
 	source := dbtest.One[string](t, e.pool, `

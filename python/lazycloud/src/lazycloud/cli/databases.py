@@ -8,6 +8,7 @@ import typer
 from pydantic import JsonValue
 from rich.console import Group, RenderableType
 
+from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import cpus, timestamp
 from lazycloud.abstractions.database import (
@@ -102,7 +103,7 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
     rows: dict[str, JsonValue] = {
         "available": "yes" if options.available else "no",
         "sizes": [
-            f"{item.name}: {cpus(item.cpu_millis)}, {_gibibytes(item.memory_bytes)}, "
+            f"{item.name}: {cpus(item.cpu_millis)}, {binary_size(item.memory_bytes)}, "
             f"about {_dollars(item.monthly_nanos)} a month, "
             f"{_dollars(item.high_availability_monthly_nanos)} with high availability"
             for item in options.sizes
@@ -192,7 +193,7 @@ def database_get(ctx: typer.Context, name: str, workspace: WorkspaceOption = Non
                     "engine": _engine(database),
                     "size": database.size,
                     "cpu": cpus(database.cpu_millis),
-                    "memory": _gibibytes(database.memory_bytes),
+                    "memory": binary_size(database.memory_bytes),
                     "disk": _disk(database),
                     **_replication(database),
                     **_public_addresses(database),
@@ -519,7 +520,7 @@ def backup_list(
             item.database_name,
             item.state.value,
             timestamp(item.taken_at),
-            "" if item.data_bytes is None else _binary_size(item.data_bytes),
+            "" if item.data_bytes is None else binary_size(item.data_bytes),
             str(item.id),
         ]
         for item in backups
@@ -636,7 +637,7 @@ def _disk(database: api.Database) -> str:
     if volume.target_gib > volume.size_gib:
         parts.append(f"growing to {volume.target_gib}Gi")
     if volume.used_bytes is not None:
-        parts.append(f"{_binary_size(volume.used_bytes)} used")
+        parts.append(f"{binary_size(volume.used_bytes)} used")
     if volume.auto_grow_limit_gib is not None:
         parts.append(f"grows by itself to {volume.auto_grow_limit_gib}Gi")
     return ", ".join(parts)
@@ -656,7 +657,7 @@ def _replication(database: api.Database) -> dict[str, JsonValue]:
         if node.streaming is not None:
             state.append("streaming" if node.streaming else "not streaming")
         if node.lag_bytes is not None:
-            state.append(f"{_binary_size(node.lag_bytes)} behind")
+            state.append(f"{binary_size(node.lag_bytes)} behind")
         role = node.role.value
         nodes[f"{role} {len(nodes) + 1}" if role in nodes else role] = ", ".join(state)
     if nodes:
@@ -695,19 +696,5 @@ def _public(host: str, port: int | None) -> str:
     return host if port is None else f"{host}:{port}"
 
 
-def _binary_size(size_bytes: int) -> str:
-    size = float(size_bytes)
-    for unit in ("B", "KiB", "MiB"):
-        if size < 1024:
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} GiB"
-
-
 def _dollars(nanos: int) -> str:
     return f"${nanos / 1_000_000_000:,.0f}"
-
-
-def _gibibytes(size_bytes: int) -> str:
-    gibibytes = size_bytes / 1024**3
-    return f"{int(gibibytes) if gibibytes.is_integer() else round(gibibytes, 1)}Gi"

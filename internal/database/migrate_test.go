@@ -89,17 +89,12 @@ func TestMigrateIsRepeatableAndRefusesAChangedMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var applied int
-	if err := pool.QueryRow(t.Context(), "select count(*) from schema_migrations").Scan(&applied); err != nil {
-		t.Fatal(err)
-	}
+	applied := dbtest.One[int](t, pool, "select count(*) from schema_migrations")
 	if applied != len(files) {
 		t.Fatalf("%d migrations recorded, want each of the %d files once", applied, len(files))
 	}
 
-	if _, err := pool.Exec(t.Context(), "update schema_migrations set sha256 = sha256('edited') where name = $1", files[0]); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update schema_migrations set sha256 = sha256('edited') where name = $1", files[0])
 	if err := database.Migrate(t.Context(), pool); !errors.Is(err, database.ErrMigrationChanged) {
 		t.Fatalf("migrate over a changed migration: %v, want ErrMigrationChanged", err)
 	}

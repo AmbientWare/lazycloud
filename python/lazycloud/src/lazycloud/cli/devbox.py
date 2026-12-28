@@ -9,6 +9,7 @@ from typer._click import Command, Context
 from typer.core import TyperGroup
 from typer.main import get_group
 
+from lazycloud._shared.resources import binary_size
 from lazycloud._shared.ssh import SSH_HOST_LIST_LIMIT
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import cpus
@@ -35,7 +36,7 @@ from lazycloud.contracts.api import Devbox, DevboxPhase, DevboxState, PodRole, S
 from lazycloud.session.agent_login import LoginOutcome, login_agent
 from lazycloud.session.interrupts import uninterrupted
 from lazycloud.session.ssh import run_ssh
-from lazycloud.terminal import Terminal, humanize_bytes
+from lazycloud.terminal import Terminal
 
 _named_devbox = typer.Typer(help="Log in, connect, or inspect a devbox by name.")
 
@@ -234,11 +235,11 @@ def status(
             {
                 "phase": box.phase.value,
                 "cpu": cpus(resources.cpu_millis),
-                "memory": _mebibytes(resources.memory_mib),
+                "memory": binary_size(resources.memory_mib * 1024**2),
                 "disk": (
-                    humanize_bytes(box.disk.size_bytes)
+                    binary_size(box.disk.size_bytes)
                     if box.disk
-                    else _mebibytes(resources.disk_mib)
+                    else binary_size(resources.disk_mib * 1024**2)
                     if resources.disk_mib
                     else None
                 ),
@@ -325,7 +326,3 @@ def _wait_running(client: WorkloadsClient, host: SshHost, box: Devbox) -> Devbox
             time.sleep(CONNECTING_POLL_SECONDS)
             box = client.devbox(host.app, host.pod)
     return box
-
-
-def _mebibytes(value: int) -> str:
-    return f"{value // 1024}Gi" if value % 1024 == 0 else f"{value}Mi"

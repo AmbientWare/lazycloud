@@ -12,6 +12,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const deleteAttempts = `-- name: DeleteAttempts :exec
+delete from attempts where id = any($1::uuid[])
+`
+
+func (q *Queries) DeleteAttempts(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAttempts, ids)
+	return err
+}
+
 const failRunningTasks = `-- name: FailRunningTasks :exec
 update tasks t
 set status = 'failed', failure = v.failure, finished_at = now(),
@@ -220,5 +229,17 @@ update tasks set status = 'succeeded', finished_at = now() where id = any($1::uu
 
 func (q *Queries) SucceedTasks(ctx context.Context, ids []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, succeedTasks, ids)
+	return err
+}
+
+const unclaimTasks = `-- name: UnclaimTasks :exec
+update tasks t
+set status = 'queued', current_attempt_id = null, attempt_count = t.attempt_count - 1,
+    started_at = case when t.attempt_count > 1 then t.started_at end
+where t.id = any($1::uuid[])
+`
+
+func (q *Queries) UnclaimTasks(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, unclaimTasks, ids)
 	return err
 }

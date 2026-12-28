@@ -34,24 +34,6 @@ func (f *fixture) reached(host string) control.WorkloadID {
 	return control.WorkloadID(pod.Workload)
 }
 
-func (f *fixture) update(id databases.ID, req databases.UpdateRequest) databases.Database {
-	f.t.Helper()
-	db, err := f.databases.Update(f.t.Context(), f.ws, id, req)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return db
-}
-
-func (f *fixture) secretValues(names ...string) map[string]string {
-	f.t.Helper()
-	values, err := f.secrets.Resolve(f.t.Context(), f.ws, names)
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	return values
-}
-
 func TestAPublicDatabaseAnswersOutsideAtItsPrimaryUntilItIsClosed(t *testing.T) {
 	t.Parallel()
 	yes, no := true, false

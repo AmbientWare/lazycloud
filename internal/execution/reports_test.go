@@ -37,16 +37,11 @@ func TestReportsDriveContainerLifecycle(t *testing.T) {
 	if state != string(ContainerStopped) || reason != string(StopStartFailed) || message != "secret not found: X" {
 		t.Fatalf("container whose start failed: %s %s %q", state, reason, message)
 	}
-	if _, err := pool.Exec(t.Context(), "update releases set start_failures = 2"); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Exec(t, pool, "update releases set start_failures = 2")
 	if _, err := e.ApplyReport(t.Context(), host, ContainerReport{Container: container, Phase: ReportReady}); err != nil {
 		t.Fatal(err)
 	}
-	var failures int
-	if err := pool.QueryRow(t.Context(), "select start_failures from releases").Scan(&failures); err != nil {
-		t.Fatal(err)
-	}
+	failures := dbtest.One[int](t, pool, "select start_failures from releases")
 	if containerState(t, pool, uuid.UUID(container)) != ContainerReady || failures != 0 {
 		t.Fatalf("ready report: state %s, start failures %d", containerState(t, pool, uuid.UUID(container)), failures)
 	}
@@ -88,13 +83,10 @@ func TestReconcileStopsMissingAndUnknownContainers(t *testing.T) {
 	}
 	onHost := func(state ContainerState) ContainerID {
 		t.Helper()
-		var id uuid.UUID
-		if err := pool.QueryRow(t.Context(), `
+		id := dbtest.One[uuid.UUID](t, pool, `
 insert into containers (workspace_id, release_id, workload_id, state, host_id, slots, cpu_millis, memory_bytes)
 values ($1, $2, (select workload_id from releases where id = $2), $4, $3, 1, 1000, 1 << 28) returning id`,
-			uuid.UUID(f.workspace), f.release, uuid.UUID(host), string(state)).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
+			uuid.UUID(f.workspace), f.release, uuid.UUID(host), string(state))
 		return ContainerID(id)
 	}
 	starting, adopted, exited := onHost(ContainerStarting), onHost(ContainerReady), onHost(ContainerReady)
@@ -177,10 +169,7 @@ func TestReadyReportLosesOmittedAttempts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var attemptState string
-	if err := pool.QueryRow(t.Context(), "select state from attempts where id = $1", uuid.UUID(omitted.Attempt)).Scan(&attemptState); err != nil {
-		t.Fatal(err)
-	}
+	attemptState := dbtest.One[string](t, pool, "select state from attempts where id = $1", uuid.UUID(omitted.Attempt))
 	if attemptState != string(AttemptLost) || status(t, pool, omitted.Task) != TaskQueued {
 		t.Fatalf("omitted attempt %s, task %s; want lost and queued for a retry", attemptState, status(t, pool, omitted.Task))
 	}

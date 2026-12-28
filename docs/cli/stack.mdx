@@ -1,6 +1,6 @@
 ---
 title: "stack"
-description: "Install and update the agent skills and project rules that ship with the client."
+description: "Install and update the agent skills and project rules that ship with the CLI."
 ---
 
 [Use LazyCloud from a coding agent](/getting-started/agents#give-the-agent-skills-and-rules)
@@ -11,7 +11,7 @@ that install plugins.
 ## lazycloud stack init
 
 ```bash
-uv run lazycloud stack init [PATH] [--force]
+lazycloud stack init [PATH] [--force]
 ```
 
 Writes the skills to `.agents/skills`, links them into `.claude/skills`, and
@@ -23,12 +23,12 @@ that already has the stack is left alone, and the command points at
 ## lazycloud stack update
 
 ```bash
-uv run lazycloud update
-uv run lazycloud stack update [PATH] [--force]
+lazycloud update
+lazycloud stack update [PATH] [--force]
 ```
 
 Replaces the installed skills and the marked rules with the ones in this
-client. Rules outside the markers and skills of your own stay as they are.
+CLI. Rules outside the markers and skills of your own stay as they are.
 
 ## Existing files
 

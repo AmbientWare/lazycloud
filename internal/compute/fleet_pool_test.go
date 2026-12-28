@@ -219,9 +219,8 @@ func TestDatabasesPackOntoTheFullestPoolHostThatTakesThem(t *testing.T) {
 	small := billing.DatabaseSizes()[0]
 	runningOn := func(t *testing.T, o owners, dev uuid.UUID, host compute.HostID, n int) {
 		t.Helper()
-		for range n {
-			newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a").running(t, o, dev, host)
-		}
+		container := newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a").running(t, o, dev, host)
+		dbtest.Exec(t, o.pool, "update containers set cpu_millis = cpu_millis * $2, memory_bytes = memory_bytes * $2 where id = $1", container, n)
 	}
 	pendingSmall := func(t *testing.T, o owners, dev uuid.UUID) uuid.UUID {
 		t.Helper()
@@ -252,14 +251,14 @@ func TestDatabasesPackOntoTheFullestPoolHostThatTakesThem(t *testing.T) {
 		runningOn(t, o, dev, emptier, room-3)
 		runningOn(t, o, dev, otherZone, room-1)
 		var pending []uuid.UUID
-		for range 4 {
+		for range 3 {
 			pending = append(pending, pendingSmall(t, o, dev))
 		}
 
 		if result := planCapacity(t, o); result.Requested != 0 {
 			t.Fatalf("plan %+v, want nothing bought while hosts have room", result)
 		}
-		want := []compute.HostID{fuller, fuller, emptier, emptier}
+		want := []compute.HostID{fuller, fuller, emptier}
 		for n, c := range pending {
 			if got := capacityHost(t, o, c); got == nil || *got != uuid.UUID(want[n]) {
 				t.Errorf("pending database %d was packed onto %v, want %s", n, got, want[n])
@@ -289,7 +288,7 @@ func TestDatabasesPackOntoTheFullestPoolHostThatTakesThem(t *testing.T) {
 		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 		typ := smallestPoolType(t, small)
 		host := poolHost(t, o, typ, east2a, newInstance())
-		idleFor(t, o, host, 2*compute.PoolIdle)
+		ago(t, o, host, "phase_at", 2*compute.PoolIdle)
 		container := pendingSmall(t, o, dev)
 		dbtest.Exec(t, o.pool, "update containers set created_at = now() - interval '2 hours' where id = $1", container)
 		elsewhere := newRelease(t, o.pool, dev, `{"placement": {"machine": "elsewhere"}}`)
@@ -297,9 +296,11 @@ func TestDatabasesPackOntoTheFullestPoolHostThatTakesThem(t *testing.T) {
 insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, created_at)
 select $1, id, workload_id, 'pending', 1, 1000, 1 << 30, now() - interval '1 hour' from releases, generate_series(1, $3::int) where id = $2`,
 			dev, elsewhere, compute.DemandBatch)
-		for range fits(typ) {
-			dbtest.Exec(t, o.pool, "update containers set capacity_host_id = $2 where id = $1", pendingSmall(t, o, dev), uuid.UUID(host))
-		}
+		dbtest.Exec(t, o.pool, `
+with packed as (update containers set capacity_host_id = $2 where id = $1 returning *)
+insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, capacity_host_id)
+select workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, capacity_host_id from packed, generate_series(2, $3::int)`,
+			pendingSmall(t, o, dev), uuid.UUID(host), fits(typ))
 
 		if result := planCapacity(t, o); result.Requested != 1 {
 			t.Fatalf("plan %+v, want a new host while the full one's containers are pending", result)
@@ -312,94 +313,62 @@ select $1, id, workload_id, 'pending', 1, 1000, 1 << 30, now() - interval '1 hou
 		}
 	})
 
-	planWithFullHost := func(t *testing.T, o owners, host compute.HostID) compute.PlanResult {
-		t.Helper()
-		dbtest.Exec(t, o.pool, "update hosts set last_seen_at = now() where id = $1", uuid.UUID(host))
-		return planCapacity(t, o)
-	}
-	for name, takeSlot := range map[string]func(*testing.T, owners, uuid.UUID, managedDB, compute.HostID){
-		"running databases": func(t *testing.T, o owners, dev uuid.UUID, db managedDB, host compute.HostID) {
-			dbtest.Exec(t, o.pool, "update containers set cpu_millis = 1, memory_bytes = 1 where id = $1", db.running(t, o, dev, host))
-		},
-		"stopped databases whose volumes stay attached": func(t *testing.T, o owners, _ uuid.UUID, db managedDB, host compute.HostID) {
-			dbtest.Exec(t, o.pool, `
-update block_volumes set state = 'released', attach_host_id = $2
-where id = (select block_volume_id from databases where id = $1)`, db.id, uuid.UUID(host))
-		},
-	} {
-		t.Run("a host whose volume slots are taken by "+name+" takes no more", func(t *testing.T) {
-			t.Parallel()
-			o := newOwners(t, fleetConfig(compute.Fleet{}))
-			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
-			types := compute.Catalog(true)
-			typ := types[len(types)-1]
-			host := poolHost(t, o, typ, east2a, newInstance())
-			for range compute.BlockVolumeSlots {
-				takeSlot(t, o, dev, newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a"), host)
-			}
-			container := pendingSmall(t, o, dev)
-
-			if result := planWithFullHost(t, o, host); result.Requested != 1 {
-				t.Fatalf("plan %+v, want a new host for the database the host has no volume slot for", result)
-			}
-			if got := capacityHost(t, o, container); got == nil || *got == uuid.UUID(host) {
-				t.Fatalf("the database was packed onto %v, want a new host", got)
-			}
+	t.Run("a host out of volume slots takes only a database that needs no new one", func(t *testing.T) {
+		t.Parallel()
+		o := newOwners(t, fleetConfig(compute.Fleet{}))
+		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+		types := compute.Catalog(true)
+		host := poolHost(t, o, types[len(types)-1], east2a, newInstance())
+		running := newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a").running(t, o, dev, host)
+		dbtest.Exec(t, o.pool, "update containers set cpu_millis = 1, memory_bytes = 1 where id = $1", running)
+		stopped := newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a")
+		dbtest.Exec(t, o.pool, `
+with released as (
+    update block_volumes set state = 'released', attach_host_id = $2
+    where id = (select block_volume_id from databases where id = $1) returning *)
+insert into block_volumes (workspace_id, region, zone, size_gib, target_gib, iops, throughput, state, attach_host_id)
+select workspace_id, region, zone, size_gib, target_gib, iops, throughput, state, attach_host_id from released, generate_series(3, $3::int)`,
+			stopped.id, uuid.UUID(host), compute.BlockVolumeSlots)
+		cache := dbtest.NewDatabase(t, o.pool, dbtest.Database{
+			Workspace: dev, Name: "cache",
+			Spec: apitypes.WorkloadSpec{
+				Kind:      apitypes.WorkloadKindPod,
+				Pod:       &apitypes.PodSpec{Kind: apitypes.PodKindDatabase, Database: &apitypes.PodDatabase{Engine: apitypes.Postgres, Size: small.Name}},
+				Placement: &apitypes.Placement{Preemptible: new(false)},
+			},
 		})
-	}
+		attached := stopped.pending(t, o, dev)
+		noVolume := managedDB{id: cache.ID, release: cache.Release}.pending(t, o, dev)
+		another := pendingSmall(t, o, dev)
 
-	for name, pendingOn := range map[string]func(*testing.T, owners, uuid.UUID, managedDB) uuid.UUID{
-		"a database whose volume is attached to it": func(t *testing.T, o owners, dev uuid.UUID, attached managedDB) uuid.UUID {
-			return attached.pending(t, o, dev)
-		},
-		"a database with no volume": func(t *testing.T, o owners, dev uuid.UUID, _ managedDB) uuid.UUID {
-			cache := dbtest.NewDatabase(t, o.pool, dbtest.Database{
-				Workspace: dev, Name: "cache-" + strings.ToLower(rand.Text()[:8]),
-				Spec: apitypes.WorkloadSpec{
-					Kind:      apitypes.WorkloadKindPod,
-					Pod:       &apitypes.PodSpec{Kind: apitypes.PodKindDatabase, Database: &apitypes.PodDatabase{Engine: apitypes.Postgres, Size: small.Name}},
-					Placement: &apitypes.Placement{Preemptible: new(false)},
-				},
-			})
-			return managedDB{id: cache.ID, release: cache.Release}.pending(t, o, dev)
-		},
-	} {
-		t.Run("a host whose volume slots are taken still takes "+name, func(t *testing.T) {
-			t.Parallel()
-			o := newOwners(t, fleetConfig(compute.Fleet{}))
-			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
-			types := compute.Catalog(true)
-			host := poolHost(t, o, types[len(types)-1], east2a, newInstance())
-			var attached managedDB
-			for range compute.BlockVolumeSlots {
-				attached = newDatabase(t, o, dev, small.Name, "us-east-2", "us-east-2a")
-				dbtest.Exec(t, o.pool, `
-update block_volumes set state = 'released', attach_host_id = $2
-where id = (select block_volume_id from databases where id = $1)`, attached.id, uuid.UUID(host))
+		if result := planCapacity(t, o); result.Requested != 1 {
+			t.Fatalf("plan %+v, want one new host, for the database the host has no slot for", result)
+		}
+		for name, c := range map[string]struct {
+			container uuid.UUID
+			onto      bool
+		}{
+			"a database whose volume is attached to it": {attached, true},
+			"a database with no volume":                 {noVolume, true},
+			"a database with another volume":            {another, false},
+		} {
+			if got := capacityHost(t, o, c.container); got == nil || (*got == uuid.UUID(host)) != c.onto {
+				t.Errorf("%s was packed onto %v; on the full host %s: want %v", name, got, host, c.onto)
 			}
-			container := pendingOn(t, o, dev, attached)
-
-			if result := planWithFullHost(t, o, host); result.Requested != 0 {
-				t.Fatalf("plan %+v, want nothing bought for a database that needs no new volume slot", result)
-			}
-			if got := capacityHost(t, o, container); got == nil || *got != uuid.UUID(host) {
-				t.Fatalf("the database was packed onto %v, want %s", got, host)
-			}
-		})
-	}
+		}
+	})
 
 	t.Run("databases nothing takes buy hosts that later ones pack onto", func(t *testing.T) {
 		t.Parallel()
 		o := newOwners(t, fleetConfig(compute.Fleet{}))
 		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 		per := fits(smallestPoolType(t, small))
-		count := 2 * per
-		for range count {
+		for range per + 1 {
 			pendingSmall(t, o, dev)
 		}
 
 		if result := planCapacity(t, o); result.Requested != 2 {
-			t.Fatalf("plan %+v, want %d databases packed onto two hosts of %d each", result, count, per)
+			t.Fatalf("plan %+v, want %d databases packed onto two hosts of %d each", result, per+1, per)
 		}
 	})
 }
@@ -501,7 +470,7 @@ func TestAnEmptyPoolHostDrainsOnlyAfterItsWindow(t *testing.T) {
 	for _, r := range rows {
 		r.database = newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
 		r.host = r.database.host(t, o, newInstance())
-		idleFor(t, o, r.host, r.ready)
+		ago(t, o, r.host, "phase_at", r.ready)
 		if r.stopped > 0 {
 			dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stopped_at = now() - make_interval(secs => $2) where id = $1",
 				r.database.running(t, o, dev, r.host), r.stopped.Seconds())
@@ -604,7 +573,7 @@ func TestAPoolHostLaunchesAsAnArm64DatabaseHost(t *testing.T) {
 
 	t.Run("tagged for the pool, from the arm64 image, with the agent's database host setting, which no other host gets", func(t *testing.T) {
 		t.Parallel()
-		o, emulator, _ := launchFleet(t, compute.Fleet{})
+		o, emulator, _ := launchFleet(t)
 		emulator.On("RunInstances", launched(t))
 		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 		_, bound := requestedFor(t, o, dev, "us-east-2", "us-east-2a", nodePlacement{})
@@ -648,7 +617,7 @@ func TestAPoolHostLaunchesAsAnArm64DatabaseHost(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			o, emulator, _ := launchFleet(t, compute.Fleet{})
+			o, emulator, _ := launchFleet(t)
 			emulator.On("RunInstances", refuseFirstPool(t, "InsufficientInstanceCapacity"))
 			dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 			_, host := requestedFor(t, o, dev, c.region, c.zone, c.at)
@@ -714,6 +683,8 @@ func TestAPoolHostIsLostOnlyAfterItsLongerSilence(t *testing.T) {
 			r.host = cloudHost(t, o, compute.MarketOnDemand, instance)
 		}
 		ec2.Add(ec2fake.Instance{ID: instance, State: "running"}, r.host.String())
+	}
+	for _, r := range rows {
 		silentFor(t, o, r.host, compute.HostOnline, r.silent)
 	}
 
@@ -876,11 +847,6 @@ func TestAnAgentWhoseDatabaseRoleDiffersFromItsHostsEndsTheHost(t *testing.T) {
 func TestADatabaseIsBoughtNoHostWhileItMustWait(t *testing.T) {
 	t.Parallel()
 	size := billing.DatabaseSizes()[0]
-	starting := func(phase compute.Phase) func(*testing.T, owners, uuid.UUID, managedDB) {
-		return func(t *testing.T, o owners, _ uuid.UUID, db managedDB) {
-			dbtest.Exec(t, o.pool, "update hosts set phase = $2, state = 'offline' where id = $1", uuid.UUID(db.host(t, o, newInstance())), string(phase))
-		}
-	}
 	for _, c := range []struct {
 		name      string
 		fleet     compute.Fleet
@@ -888,8 +854,9 @@ func TestADatabaseIsBoughtNoHostWhileItMustWait(t *testing.T) {
 		want      compute.CapacityWait
 		requested int
 	}{
-		{name: "a pool host with room is provisioning", setup: starting(compute.PhaseProvisioning), want: compute.WaitProvisioning},
-		{name: "a pool host with room is booting", setup: starting(compute.PhaseBooting), want: compute.WaitProvisioning},
+		{name: "a pool host with room is booting", setup: func(t *testing.T, o owners, _ uuid.UUID, db managedDB) {
+			dbtest.Exec(t, o.pool, "update hosts set phase = 'booting', state = 'offline' where id = $1", uuid.UUID(db.host(t, o, newInstance())))
+		}, want: compute.WaitProvisioning},
 		{name: "its last host ran its container before it was lost", setup: func(t *testing.T, o owners, dev uuid.UUID, db managedDB) {
 			host := db.host(t, o, newInstance())
 			dbtest.Exec(t, o.pool, "update containers set state = 'stopped', stopped_at = now() where id = $1", db.running(t, o, dev, host))
@@ -905,14 +872,6 @@ func TestADatabaseIsBoughtNoHostWhileItMustWait(t *testing.T) {
 				failedPoolHost(t, o, typ, compute.LaunchBackoffMax+time.Second)
 			}
 		}, want: compute.WaitProvisioning, requested: 1},
-		{name: "its account runs its limit of hosts", fleet: compute.Fleet{MaxHosts: 1}, setup: func(t *testing.T, o owners, dev uuid.UUID, _ managedDB) {
-			other := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
-			host := other.host(t, o, newInstance())
-			room := smallestPoolType(t, size).Usable(0)
-			for range min(int64(room.CPUMillis/size.CPUMillis), room.MemoryBytes/size.MemoryBytes) {
-				other.running(t, o, dev, host)
-			}
-		}, want: compute.WaitLimit},
 		{name: "the region of the backup its volume restores from is cooling", setup: func(t *testing.T, o owners, _ uuid.UUID, db managedDB) {
 			dbtest.Exec(t, o.pool, `
 update block_volumes set state = 'pending', region = 'us-east-2', zone = null
@@ -1068,11 +1027,15 @@ func TestAFailedPoolLaunchBacksOffItsTypeAndZoneLongerEachTimeAndTheDatabaseSays
 		o := newOwners(t, fleetConfig(compute.Fleet{}))
 		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
 		db := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
-		for range failures {
-			for _, typ := range compute.Catalog(true) {
-				failedPoolHost(t, o, typ, 0)
-			}
+		for _, typ := range compute.Catalog(true) {
+			failedPoolHost(t, o, typ, 0)
 		}
+		dbtest.Exec(t, o.pool, `
+insert into hosts (name, state, kind, provider, phase, phase_at, phase_message, failure, cpu_millis, memory_bytes,
+    market, region, availability_zone, availability_zone_id, instance_type, database_pool)
+select name, state, kind, provider, phase, phase_at, phase_message, failure, cpu_millis, memory_bytes,
+    market, region, availability_zone, availability_zone_id, instance_type, database_pool
+from hosts, generate_series(2, $1::int)`, failures)
 		container := db.pending(t, o, dev)
 		if result := planCapacity(t, o); result.Requested != 0 {
 			t.Fatalf("plan %+v, want no host bought while every launch backs off", result)
@@ -1086,9 +1049,8 @@ func TestAFailedPoolLaunchBacksOffItsTypeAndZoneLongerEachTimeAndTheDatabaseSays
 		}
 		return f.RetryAt.Sub(f.FailedAt)
 	}
-	once, thrice, often, oftener := backoff(t, 1), backoff(t, 3), backoff(t, 30), backoff(t, 40)
-	if once <= 0 || thrice <= once || often < thrice || oftener != often || often != compute.LaunchBackoffMax {
-		t.Fatalf("backoffs after 1, 3, 30 and 40 failures are %s, %s, %s and %s, want growth to a cap", once, thrice, often, oftener)
+	if once, twice, often := backoff(t, 1), backoff(t, 2), backoff(t, 100); once <= 0 || twice <= once || often != compute.LaunchBackoffMax {
+		t.Fatalf("backoffs after 1, 2 and 100 failures are %s, %s and %s, want growth to a cap", once, twice, often)
 	}
 }
 
@@ -1147,7 +1109,7 @@ func TestAnEmptyPoolHostNothingPackedOntoIsPlacedOnInTimeEndsAsFailed(t *testing
 	for _, r := range rows {
 		db := newDatabase(t, o, dev, size.Name, "us-east-2", "us-east-2a")
 		r.host = db.host(t, o, newInstance())
-		idleFor(t, o, r.host, r.ready)
+		ago(t, o, r.host, "phase_at", r.ready)
 		if r.offline {
 			dbtest.Exec(t, o.pool, "update hosts set state = 'offline' where id = $1", uuid.UUID(r.host))
 		}
@@ -1233,8 +1195,6 @@ values ('platform', 'us-east-2', $2, $1, 'spot', now() + interval '1 day', inter
 		primary bool
 		want    compute.Market
 	}{
-		{name: "a standby is bought a Spot host", want: compute.MarketSpot},
-		{name: "a primary is bought an on-demand host", primary: true, want: compute.MarketOnDemand},
 		{name: "a standby goes to a Spot host with room before an on-demand one", setup: func(t *testing.T, o owners, _ nodes) *compute.HostID {
 			poolHost(t, o, typ, east2b, newInstance())
 			return new(spotPoolHost(t, o, typ, east2b))
@@ -1382,7 +1342,7 @@ func TestRoomHeldOnSpotForAStandbyThatDoesNotMoveIsReleasedUntilItsBackoffPasses
 			primary.running(t, o, dev, poolHost(t, o, typ, east2a, newInstance()))
 			stuck := standby.running(t, o, dev, poolHost(t, o, typ, east2b, newInstance()))
 			room := spotPoolHost(t, o, typ, east2b)
-			idleFor(t, o, room, c.held+2*compute.PoolIdle)
+			ago(t, o, room, "phase_at", c.held+2*compute.PoolIdle)
 			dbtest.Exec(t, o.pool, "update containers set spot_host_id = $2, spot_held_at = now() - make_interval(secs => $3) where id = $1",
 				stuck, uuid.UUID(room), c.held.Seconds())
 

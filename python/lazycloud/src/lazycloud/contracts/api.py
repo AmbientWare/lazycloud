@@ -320,6 +320,10 @@ class SourceUploadRequest(APIModel):
         str, Field(description="Lowercase hex SHA-256 digest", pattern="^[0-9a-f]{64}$")
     ]
     size_bytes: Annotated[int, Field(ge=1, le=536870912)]
+    files: Annotated[int, Field(description="How many entries the archive holds.", ge=0)]
+    unpacked_bytes: Annotated[
+        int, Field(description="The total size of the archive's files once unpacked.", ge=0)
+    ]
 
 
 class UploadTarget(APIModel):
@@ -1165,7 +1169,14 @@ class CreateArtifactRequest(APIModel):
     filename: Annotated[
         str, Field(description="A base name without `/`.", pattern="^[^/\\x00-\\x1f\\x7f]{1,255}$")
     ]
-    content_type: Annotated[str, Field(max_length=255, min_length=1)] = "application/octet-stream"
+    content_type: Annotated[
+        str | None,
+        Field(
+            description="Told from the filename's extension when absent.",
+            max_length=255,
+            min_length=1,
+        ),
+    ] = None
     size_bytes: Annotated[int, Field(ge=0, le=5497558138880)]
 
 
@@ -1442,6 +1453,7 @@ class Secret1(RootModel[str]):
 
 class ImageStepKind(StrEnum):
     shell = "shell"
+    docker = "docker"
     pip = "pip"
     micromamba = "micromamba"
     uv_project = "uv_project"
@@ -1645,16 +1657,22 @@ class Preview(APIModel):
     ]
     stop_reason: Annotated[
         StopReason | None,
-        Field(description="Why the preview stopped on its own, such as load_error."),
+        Field(
+            description="Why a preview that has not ended starts no container before new changes."
+        ),
     ] = None
     error: str | None = None
-    expires_at: AwareDatetime | None = None
+    expires_at: Annotated[
+        AwareDatetime | None,
+        Field(description="When the preview ends unless it is renewed; absent once it ended."),
+    ] = None
     created_at: AwareDatetime
 
 
-class PreviewSync(APIModel):
-    written: int
-    removed: int
+class PreviewChanges(APIModel):
+    source: Annotated[
+        str, Field(description="Lowercase hex SHA-256 digest", pattern="^[0-9a-f]{64}$")
+    ]
 
 
 class HttpRequest(APIModel):
@@ -3069,7 +3087,7 @@ class CreateInstanceRequest(APIModel):
     timeout_seconds: Annotated[
         int | None,
         Field(
-            description="Seconds the instance stays up without connections or calls.",
+            description="Idle seconds before the instance stops; -1 never. 0 is refused.",
             ge=-1,
             le=604800,
         ),
@@ -3089,9 +3107,10 @@ class Instance(APIModel):
     url: Annotated[
         str | None, Field(description="The first port's URL, when the instance has ports.")
     ] = None
-    timeout_seconds: Annotated[int | None, Field(description="The idle lifetime; -1 is none.")] = (
-        None
-    )
+    timeout_seconds: Annotated[
+        int,
+        Field(description="The idle seconds it stops after; -1 keeps it up until it is stopped."),
+    ]
     expires_at: Annotated[
         AwareDatetime | None,
         Field(description="When the instance stops unless something keeps it up."),
@@ -3228,7 +3247,14 @@ class NetworkPolicy(APIModel):
 
 
 class TtlRequest(APIModel):
-    ttl: Annotated[int, Field(ge=-1, le=604800)]
+    ttl: Annotated[
+        int,
+        Field(
+            description="Seconds above 0, or -1 to keep the instance up until it is stopped.",
+            ge=-1,
+            le=604800,
+        ),
+    ]
 
 
 class Ttl(APIModel):
@@ -3480,6 +3506,7 @@ class LifecycleHooks(APIModel):
     on_retry: Annotated[list[HookReference] | None, Field(max_length=16)] = None
     on_failure: Annotated[list[HookReference] | None, Field(max_length=16)] = None
     on_finish: Annotated[list[HookReference] | None, Field(max_length=16)] = None
+    on_stop: Annotated[list[HookReference] | None, Field(max_length=16)] = None
 
 
 class WorkloadRef(APIModel):
@@ -3635,7 +3662,10 @@ class Workload(APIModel):
     ] = None
     role: PodRole | None = None
     scaling: Scaling | None = None
-    url: Annotated[str | None, Field(description="Where a pod or HTTP workload answers.")] = None
+    url: Annotated[
+        str | None,
+        Field(description="Where a function, endpoint, web app or pod with a port answers."),
+    ] = None
 
 
 class WorkloadPage(APIModel):
@@ -4238,7 +4268,9 @@ class WorkloadSpec(APIModel):
     keep_warm_seconds: Annotated[
         int | None,
         Field(
-            description="Idle seconds before a container above the minimum stops.", ge=-1, le=86400
+            description="Idle seconds before a container stops; -1 never. Pods refuse 0.",
+            ge=-1,
+            le=86400,
         ),
     ] = None
     autoscaler: Autoscaler | None = None

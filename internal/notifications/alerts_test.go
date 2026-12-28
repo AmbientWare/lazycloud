@@ -24,11 +24,7 @@ func TestSpendAlertsSendOncePerCrossing(t *testing.T) {
 	}
 	sent := func() int {
 		t.Helper()
-		var count int
-		if err := pool.QueryRow(t.Context(), "select count(*) from email_outbox where recipient = 'ops@example.com'").Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
+		return dbtest.One[int](t, pool, "select count(*) from email_outbox where recipient = 'ops@example.com'")
 	}
 	for _, step := range []struct {
 		hourly int64

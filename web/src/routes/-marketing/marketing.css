@@ -2,6 +2,7 @@
   --marketing-gutter: 1.5rem;
   --marketing-header-height: calc(4.5rem + env(safe-area-inset-top));
   line-height: 1.5;
+  tab-size: 2;
 }
 
 .marketing-header {

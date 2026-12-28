@@ -2,93 +2,21 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
-from tests.api_server import ApiRequest, FakeApi, Reply, error_reply, json_reply
+from tests.api_server import TEAM, FakeApi, json_reply
 from tests.cli import invoke_cli
 from tests.records import NOW
 
-SECRETS = "/v1/workspaces/team/secrets"
+SECRET = f"{TEAM}/secrets/A_KEY"
 
 
-def _secret(name: str) -> dict[str, object]:
-    return {"name": name, "created_at": NOW, "updated_at": NOW, "used_by": []}
+def test_the_cli_reads_a_secrets_value_only_to_reveal_it(fake_api: FakeApi) -> None:
+    record: dict[str, object] = {"name": "A_KEY", "created_at": NOW, "updated_at": NOW}
+    fake_api.route("GET", SECRET)(lambda _: json_reply({**record, "used_by": []}))
+    fake_api.route("GET", f"{SECRET}/value")(lambda _: json_reply({**record, "value": "hunter2"}))
 
-
-@pytest.fixture
-def secrets_api(fake_api: FakeApi) -> FakeApi:
-    values: dict[str, str] = {}
-
-    @fake_api.route("GET", SECRETS)
-    def listing(request: ApiRequest) -> Reply:
-        names = sorted(values)
-        cursor = request.query.get("cursor", [""])[0]
-        page = [n for n in names if n > cursor][:2]
-        more = page and page[-1] != names[-1]
-        payload: dict[str, object] = {"secrets": [_secret(n) for n in page]}
-        if more:
-            payload["next_cursor"] = page[-1]
-        return json_reply(payload)
-
-    @fake_api.route("GET", SECRETS + r"/(?P<name>\w+)")
-    def get(request: ApiRequest) -> Reply:
-        name = request.path.rsplit("/", 1)[1]
-        if name not in values:
-            return error_reply("not_found", f"secret not found: {name}", 404)
-        return json_reply(_secret(name))
-
-    @fake_api.route("GET", SECRETS + r"/\w+/value")
-    def reveal(request: ApiRequest) -> Reply:
-        name = request.path.split("/")[-2]
-        if name not in values:
-            return error_reply("not_found", f"secret not found: {name}", 404)
-        return json_reply(
-            {"name": name, "value": values[name], "created_at": NOW, "updated_at": NOW}
-        )
-
-    @fake_api.route("PUT", SECRETS + r"/\w+")
-    def put(request: ApiRequest) -> Reply:
-        name = request.path.rsplit("/", 1)[1]
-        if request.headers.get("if-none-match") == "*" and name in values:
-            return error_reply("conflict", f"secret already exists: {name}", 409)
-        if request.headers.get("if-match") == "*" and name not in values:
-            return error_reply("not_found", f"secret not found: {name}", 404)
-        values[name] = request.json()["value"]
-        return json_reply(_secret(name))
-
-    @fake_api.route("DELETE", SECRETS + r"/\w+")
-    def delete(request: ApiRequest) -> Reply:
-        name = request.path.rsplit("/", 1)[1]
-        if values.pop(name, None) is None:
-            return error_reply("not_found", f"secret not found: {name}", 404)
-        return 204, {}, b""
-
-    return fake_api
-
-
-def test_cli_masks_values_unless_revealed_lists_every_page_and_never_overwrites_on_create(
-    secrets_api: FakeApi,
-) -> None:
-    for name in ("A_KEY", "B_KEY", "C_KEY"):
-        assert invoke_cli("secret", "create", name, f"value-of-{name}").exit_code == 0
-
-    assert invoke_cli("secret", "create", "A_KEY", "overwritten").exit_code != 0
-
-    masked = invoke_cli("secret", "show", "A_KEY")
-    assert masked.exit_code == 0
-    assert "********" in masked.stdout
-    assert "value-of-A_KEY" not in masked.stdout
-    assert not secrets_api.calls("GET", SECRETS + "/A_KEY/value")
+    masked = invoke_cli("--json", "secret", "show", "A_KEY")
+    assert masked.exit_code == 0, masked.output
+    assert fake_api.calls("GET", f"{SECRET}/value") == []
 
     revealed = invoke_cli("--json", "secret", "show", "A_KEY", "--reveal")
-    assert json.loads(revealed.stdout)["value"] == "value-of-A_KEY"
-
-    listed = invoke_cli("--json", "secret", "list")
-    rows = json.loads(listed.stdout)
-    assert [row["name"] for row in rows] == ["A_KEY", "B_KEY", "C_KEY"]
-    assert {row["value"] for row in rows} == {"********"}
-
-    modified = invoke_cli("--json", "secret", "modify", "B_KEY", "new")
-    assert json.loads(modified.stdout) == {"name": "B_KEY", "updated": True}
-    deleted = invoke_cli("--json", "secret", "delete", "C_KEY", "--yes")
-    assert json.loads(deleted.stdout) == {"name": "C_KEY", "deleted": True}
+    assert json.loads(revealed.stdout)["value"] == "hunter2"

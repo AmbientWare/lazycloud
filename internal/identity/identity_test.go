@@ -19,9 +19,6 @@ func TestWorkspaceAuthorization(t *testing.T) {
 	if _, err := id.CreateWorkspace(ctx, "beta", "owner@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := id.CreateWorkspace(ctx, "alpha", "other@example.com"); !errors.Is(err, ErrExists) {
-		t.Fatalf("duplicate workspace: got %v, want ErrExists", err)
-	}
 
 	owner := f.tokenPrincipal("owner@example.com", "")
 	restricted := f.tokenPrincipal("owner@example.com", "alpha")

@@ -56,19 +56,20 @@ func (q *Queries) DevboxContainer(ctx context.Context, workloadID uuid.UUID) (De
 const devboxWorkload = `-- name: DevboxWorkload :one
 select w.id, w.name, w.kind, w.desired_state, a.name as app_name, a.state as app_state, a.id as app_id,
        w.active_release_id, coalesce(r.spec, 'null')::jsonb as spec, coalesce(r.start_failures, 0)::int as start_failures,
-       (r.load_error is not null)::bool as load_failed,
+       coalesce(gave_up(r, $1), false)::bool as gave_up,
        (select count(*) from workloads o join apps oa on oa.id = o.app_id
         where oa.workspace_id = a.workspace_id and o.kind = 'pod' and o.name = w.name
           and o.desired_state <> 'deleted' and oa.state <> 'deleted')::int as same_name
 from workloads w
 join apps a on a.id = w.app_id
 left join releases r on r.id = w.active_release_id
-where w.id = $1 and a.workspace_id = $2 and w.desired_state <> 'deleted'
+where w.id = $2 and a.workspace_id = $3 and w.desired_state <> 'deleted'
 `
 
 type DevboxWorkloadParams struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
+	StartFailureLimit int32
+	ID                uuid.UUID
+	WorkspaceID       uuid.UUID
 }
 
 type DevboxWorkloadRow struct {
@@ -82,12 +83,12 @@ type DevboxWorkloadRow struct {
 	ActiveReleaseID *uuid.UUID
 	Spec            []byte
 	StartFailures   int32
-	LoadFailed      bool
+	GaveUp          bool
 	SameName        int32
 }
 
 func (q *Queries) DevboxWorkload(ctx context.Context, arg DevboxWorkloadParams) (DevboxWorkloadRow, error) {
-	row := q.db.QueryRow(ctx, devboxWorkload, arg.ID, arg.WorkspaceID)
+	row := q.db.QueryRow(ctx, devboxWorkload, arg.StartFailureLimit, arg.ID, arg.WorkspaceID)
 	var i DevboxWorkloadRow
 	err := row.Scan(
 		&i.ID,
@@ -100,7 +101,7 @@ func (q *Queries) DevboxWorkload(ctx context.Context, arg DevboxWorkloadParams) 
 		&i.ActiveReleaseID,
 		&i.Spec,
 		&i.StartFailures,
-		&i.LoadFailed,
+		&i.GaveUp,
 		&i.SameName,
 	)
 	return i, err

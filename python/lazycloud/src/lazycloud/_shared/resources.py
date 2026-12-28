@@ -1,6 +1,15 @@
 from __future__ import annotations
 
 
+def binary_size(size_bytes: int) -> str:
+    size, unit = float(size_bytes), "B"
+    for larger in ("KiB", "MiB", "GiB", "TiB"):
+        if size < 1024:
+            break
+        size, unit = size / 1024, larger
+    return f"{size:.1f}".removesuffix(".0") + f" {unit}"
+
+
 def parse_memory_mib(value: str | int | float | None) -> int | None:
     if value is None or value == "":
         return None

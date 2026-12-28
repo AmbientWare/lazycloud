@@ -6,6 +6,8 @@ from pathlib import Path, PurePosixPath
 
 import typer
 
+from lazycloud._shared.paths import path_within
+from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.cards import notice_card, result_card
 from lazycloud._terminal.formatting import timestamp
 from lazycloud._terminal.streams import console
@@ -16,7 +18,6 @@ from lazycloud.cli.components.output import emit, json_output_enabled, print_pay
 from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import workspace_storage
 from lazycloud.clients.api import pages
-from lazycloud.terminal import humanize_bytes
 
 VOLUME_SCHEME = "lazycloud://"
 
@@ -35,7 +36,12 @@ def volume_list(
         for item in page.volumes
     ]
     rows = [
-        [item.name, humanize_bytes(item.size_bytes), timestamp(item.created_at)] for item in volumes
+        [
+            item.name,
+            binary_size(item.size_bytes) if item.size_measured_at else "not measured yet",
+            timestamp(item.created_at),
+        ]
+        for item in volumes
     ]
     emit(
         ctx,
@@ -96,16 +102,17 @@ def volume_ls(
     rows = [
         [
             PurePosixPath(item.path).name + ("/" if item.is_dir else ""),
-            "" if item.is_dir else humanize_bytes(item.size),
+            "" if item.is_dir else binary_size(item.size),
             timestamp(item.modified_at) if item.modified_at is not None else "",
         ]
         for item in entries
     ]
+    plural = "" if len(entries) == 1 else "s"
     output = table(
         "files",
         ["name", "size", "modified"],
         rows,
-        title=f"{selected.full_path}, {len(entries)} items, {humanize_bytes(total_size)}",
+        title=f"{selected.full_path}, {len(entries)} item{plural}, {binary_size(total_size)}",
         empty=f"No files at {selected.full_path}.",
     )
     console.print(output)
@@ -280,10 +287,10 @@ def _download_destination(source: RemoteVolumePath, destination: str) -> Path:
 
 
 def _safe_relative_path(value: str) -> str:
-    path = PurePosixPath(value or ".")
-    if path.is_absolute() or ".." in path.parts:
+    path = path_within(value)
+    if path is None:
         raise typer.BadParameter(f"unsafe volume path: {value}")
-    return path.as_posix()
+    return path
 
 
 __all__ = [

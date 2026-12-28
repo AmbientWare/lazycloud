@@ -33,11 +33,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-const (
-	maxSourceBytes    = 1 << 30
-	maxWorkspaceBytes = 4 << 30
-	maxWorkspaceFiles = 100_000
-)
+const maxSourceBytes = 1 << 30
 
 type sourceCache struct {
 	dir   string
@@ -177,80 +173,126 @@ func downloadFile(ctx context.Context, client *http.Client, url, digest string, 
 }
 
 func extractWorkspace(archive, dir string) error {
+	source, err := openSource(archive)
+	if err != nil {
+		return err
+	}
+	defer source.close()
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("clear workspace: %w", err)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create workspace: %w", err)
 	}
-	reader, err := zip.OpenReader(archive)
-	if err != nil {
-		return fmt.Errorf("open source archive: %w", err)
-	}
-	defer func() { _ = reader.Close() }()
-	if len(reader.File) > maxWorkspaceFiles {
-		return fmt.Errorf("source archive has more than %d entries", maxWorkspaceFiles)
-	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return fmt.Errorf("open workspace: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	var total int64
-	for _, entry := range reader.File {
-		name := filepath.FromSlash(entry.Name)
-		if !filepath.IsLocal(name) {
-			return fmt.Errorf("source archive entry %q escapes the workspace", entry.Name)
-		}
-		mode := entry.Mode()
-		switch {
-		case mode.IsDir():
-			if err := root.MkdirAll(name, 0o755); err != nil {
-				return fmt.Errorf("extract %s: %w", entry.Name, err)
-			}
-			continue
-		case !mode.IsRegular():
-			return fmt.Errorf("source archive entry %q is not a regular file", entry.Name)
-		}
-		if parent := filepath.Dir(name); parent != "." {
-			if err := root.MkdirAll(parent, 0o755); err != nil {
-				return fmt.Errorf("extract %s: %w", entry.Name, err)
+	for _, name := range source.names {
+		if entry := source.entries[name]; entry.Comment != removedComment {
+			if err := extract(root, name, entry, writeNew); err != nil {
+				return err
 			}
 		}
-		written, err := extractFile(root, name, entry, maxWorkspaceBytes-total)
-		if err != nil {
-			return fmt.Errorf("extract %s: %w", entry.Name, err)
-		}
-		total += written
 	}
 	return nil
 }
 
-func extractFile(root *os.Root, name string, entry *zip.File, budget int64) (int64, error) {
+type sourceArchive struct {
+	reader  *zip.ReadCloser
+	names   []string
+	entries map[string]*zip.File
+}
+
+func (s *sourceArchive) close() { _ = s.reader.Close() }
+
+func (s *sourceCache) open(ctx context.Context, src *hostproto.Source) (*sourceArchive, error) {
+	archive, err := s.fetch(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	return openSource(archive)
+}
+
+func openSource(archive string) (*sourceArchive, error) {
+	reader, err := zip.OpenReader(archive)
+	if err != nil {
+		return nil, fmt.Errorf("open source archive: %w", err)
+	}
+	s := &sourceArchive{reader: reader, entries: make(map[string]*zip.File, len(reader.File))}
+	if err := s.index(); err != nil {
+		s.close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// index checks the sizes the entries state; the zip reader refuses an entry
+// that holds more.
+func (s *sourceArchive) index() error {
+	var unpacked uint64
+	for _, entry := range s.reader.File {
+		unpacked += min(entry.UncompressedSize64, hostproto.MaxUnpackedSource+1)
+	}
+	if why := hostproto.RefuseSource(len(s.reader.File), unpacked); why != "" {
+		return tell(relayed(why), nil)
+	}
+	for _, entry := range s.reader.File {
+		name := filepath.Clean(filepath.FromSlash(entry.Name))
+		switch mode := entry.Mode(); {
+		case !filepath.IsLocal(name):
+			return fmt.Errorf("source archive entry %q escapes the workspace", entry.Name)
+		case !mode.IsDir() && !mode.IsRegular():
+			return fmt.Errorf("source archive entry %q is not a regular file", entry.Name)
+		case s.entries[name] != nil:
+			return fmt.Errorf("source archive holds %q twice", entry.Name)
+		}
+		s.names, s.entries[name] = append(s.names, name), entry
+	}
+	return nil
+}
+
+func extract(root *os.Root, name string, entry *zip.File, write func(*os.Root, string, fs.FileMode, io.Reader) error) error {
+	if entry.Mode().IsDir() {
+		if err := root.MkdirAll(name, 0o755); err != nil {
+			return fmt.Errorf("extract %s: %w", name, err)
+		}
+		return nil
+	}
 	perm := fs.FileMode(0o644)
 	if entry.Mode()&0o111 != 0 {
 		perm = 0o755
 	}
-	src, err := entry.Open()
+	content, err := entry.Open()
 	if err != nil {
-		return 0, err //nolint:wrapcheck // extractWorkspace adds the entry name
+		return fmt.Errorf("extract %s: %w", name, err)
 	}
-	defer func() { _ = src.Close() }()
-	dst, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	defer func() { _ = content.Close() }()
+	if err := write(root, name, perm, content); err != nil {
+		return fmt.Errorf("extract %s: %w", name, err)
+	}
+	return nil
+}
+
+func writeNew(root *os.Root, name string, perm fs.FileMode, content io.Reader) error {
+	if parent := filepath.Dir(name); parent != "." {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
+			return fmt.Errorf("create directory: %w", err)
+		}
+	}
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
-		return 0, err //nolint:wrapcheck // extractWorkspace adds the entry name
+		return fmt.Errorf("create: %w", err)
 	}
-	n, err := io.Copy(dst, io.LimitReader(src, budget+1))
-	if closeErr := dst.Close(); err == nil {
-		err = closeErr
+	if _, err := io.Copy(file, content); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("copy: %w", err)
 	}
-	if err != nil {
-		return n, err
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close: %w", err)
 	}
-	if n > budget {
-		return n, fmt.Errorf("workspace exceeds %d bytes", maxWorkspaceBytes)
-	}
-	return n, nil
+	return nil
 }
 
 type imageCache struct {

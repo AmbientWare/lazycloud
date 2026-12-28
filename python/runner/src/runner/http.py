@@ -6,7 +6,6 @@ import contextvars
 import inspect
 import json
 import os
-import re
 import socket
 import sys
 import traceback
@@ -16,9 +15,9 @@ from typing import Any, Protocol, TypeGuard, cast
 from urllib.parse import parse_qs
 
 import uvicorn
+from lazycloud._shared.arguments import QueryValue, parse_json
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.serialization import is_tuple, to_json_value
-from pydantic import JsonValue, TypeAdapter
 
 from runner import routed_output
 from runner.invocation import call_handler
@@ -40,9 +39,6 @@ Message = dict[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
-
-_JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
-_JSON_NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
 
 class _FrameConnection(Protocol):
@@ -137,7 +133,8 @@ def request_output(app: ASGIApp, connection: _FrameConnection) -> ASGIApp:
         if not request_id:
             await app(scope, receive, send)
             return
-        with routed_output.attempt_output(request_id, send_output):
+        # uvicorn reports an application's failure in this task, after the application returned.
+        with routed_output.task_output(request_id, send_output):
             await app(scope, receive, send)
 
     return wrapped
@@ -153,6 +150,10 @@ def asgi_application(handler: Any) -> ASGIApp:
             await result
 
     return app
+
+
+_WITHOUT_BODY = frozenset({204, 304})
+_BODY_HEADERS = frozenset({b"content-length", b"content-type"})
 
 
 class EndpointApp:
@@ -193,7 +194,9 @@ class EndpointApp:
             status, headers, body = endpoint_response(result)
         except InvalidInputError as exc:
             return error_response(400, str(exc))
-        except Exception as exc:
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            raise
+        except BaseException as exc:
             print(traceback.format_exc(), file=sys.stderr, end="", flush=True)
             return error_response(500, f"{type(exc).__name__}: {exc}")
         if status < 200:
@@ -202,6 +205,9 @@ class EndpointApp:
             )
         if status > 599:
             return error_response(500, f"endpoint returned the invalid status {status}")
+        if status in _WITHOUT_BODY:
+            headers = [item for item in headers if item[0] not in _BODY_HEADERS]
+            return status, headers, b""
         return status, headers, body
 
 
@@ -247,9 +253,7 @@ def http_arguments(
             kwargs = dict(cast("dict[str, Any]", raw_kwargs))
         elif payload:
             kwargs = dict(payload)
-    for key, values in query.items():
-        coerced = [_query_value(value) for value in values]
-        kwargs[key] = coerced[0] if len(coerced) == 1 else coerced
+    kwargs.update((key, QueryValue(tuple(values))) for key, values in query.items())
     return tuple(args), kwargs
 
 
@@ -257,21 +261,12 @@ def _json_object(body: bytes) -> dict[str, Any]:
     if not body:
         return {}
     try:
-        payload = _JSON_VALUE.validate_json(body)
+        payload = parse_json(body)
     except ValueError:
         raise ValueError("invalid request payload") from None
     if not isinstance(payload, dict):
         raise ValueError("request payload must be a JSON object")
-    return payload
-
-
-def _query_value(value: str) -> float | str:
-    if not _JSON_NUMBER.fullmatch(value.strip()):
-        return value
-    try:
-        return json.loads(value)
-    except ValueError:
-        return value
+    return cast("dict[str, Any]", payload)
 
 
 Headers = list[tuple[bytes, bytes]]

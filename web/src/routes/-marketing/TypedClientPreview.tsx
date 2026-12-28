@@ -1,195 +1,132 @@
-import type { ReactNode } from "react";
+import { Fragment, useMemo } from "react";
+
+import { highlight } from "@/components/ui/code-syntax";
+import type { Language } from "@/lib/languages/language";
 
 import { MarketingCard, StatusDot } from "./MarketingPrimitives";
+import type { TypedClientSample } from "./samples/sample";
 import { usePreviewClock } from "./usePreviewActivity";
 
 const TICK_MS = 90;
 const CHARS_PER_TICK = 3;
 
-function typingTicks(count: number): number {
-  return Math.ceil(count / CHARS_PER_TICK);
-}
-
-type Tone = "kw" | "id" | "attr" | "num" | "type" | "punc" | "note";
-
-const TONE: Record<Tone, string> = {
-  kw: "text-brand",
-  id: "text-foreground",
-  attr: "text-muted-foreground",
-  num: "text-warning",
-  type: "text-positive",
-  punc: "text-muted-foreground",
-  note: "text-muted-foreground",
-};
-
-type Seg = [Tone, string];
-
-function segmentLength(segments: Seg[]): number {
-  return segments.reduce((total, [, text]) => total + text.length, 0);
-}
-
-const GENERATE_COMMAND = "lazycloud app export review_app";
-
-const IMPORT_LINE: Seg[] = [
-  ["kw", "from"],
-  ["id", " lazycloud_clients "],
-  ["kw", "import"],
-  ["id", " review_app"],
-];
-
-const CALL_TRIGGER_SEGMENTS: Seg[] = [
-  ["id", "review"],
-  ["punc", " = "],
-  ["id", "review_app"],
-  ["punc", "."],
-  ["id", "review_patch"],
-  ["punc", "."],
-];
-
-const CALL_ACCEPTED_SEGMENTS: Seg[] = [
-  ["id", "request"],
-  ["punc", "("],
-  ["attr", "diff"],
-  ["punc", "="],
-  ["id", "patch"],
-  ["punc", ")"],
-];
-
-const CALL_LINE: Seg[] = [...CALL_TRIGGER_SEGMENTS, ...CALL_ACCEPTED_SEGMENTS];
-
-const ACCESSED_FIELD = "risks";
-
-const FIELD_LINE: Seg[] = [
-  ["id", "risks"],
-  ["punc", " = "],
-  ["id", "review"],
-  ["punc", "."],
-  ["attr", ACCESSED_FIELD],
-];
-
-const CHECKS_LINE: Seg[] = [
-  ["id", "checks"],
-  ["punc", " = "],
-  ["id", "review_app"],
-  ["punc", "."],
-  ["id", "run_checks"],
-  ["punc", "."],
-  ["id", "remote"],
-  ["punc", "("],
-  ["attr", "commit_sha"],
-  ["punc", "="],
-  ["id", "sha"],
-  ["punc", ")"],
-];
-
-const VALUE_LINE: Seg[] = [
-  ["id", "passed"],
-  ["punc", " = "],
-  ["id", "all"],
-  ["punc", "("],
-  ["id", "checks"],
-  ["punc", "."],
-  ["id", "values"],
-  ["punc", "())"],
-];
-
-const CALL_TRIGGER_CHARS = segmentLength(CALL_TRIGGER_SEGMENTS);
-const CALL_ACCEPTED_CHARS = segmentLength(CALL_ACCEPTED_SEGMENTS);
-
 const BEAT = 3;
 const HANDOFF = 5;
-
 const POPUP_READ_TICKS = 20;
+const LOOP_HOLD = 22;
+const GENERATE_START = 10;
 
-const DEFINE_START = 0;
-const GENERATE_START = DEFINE_START + 10;
-
-const COMMAND_AT = GENERATE_START;
-const COMMAND_DONE_AT = COMMAND_AT + typingTicks(GENERATE_COMMAND.length);
-const VERSION_AT = COMMAND_DONE_AT + 4;
-const FILES_AT = [VERSION_AT + 4, VERSION_AT + 7, VERSION_AT + 10];
-const SYMBOLS_AT = [FILES_AT[2] + 4, FILES_AT[2] + 9, FILES_AT[2] + 14, FILES_AT[2] + 19];
-const GENERATE_DONE_AT = SYMBOLS_AT[3] + 2;
-
-const IMPORT_START = GENERATE_DONE_AT + HANDOFF;
-const IMPORT_LINE_AT = IMPORT_START;
-const IMPORT_LINE_DONE_AT = IMPORT_LINE_AT + typingTicks(segmentLength(IMPORT_LINE));
-const CALL_LINE_AT = IMPORT_LINE_DONE_AT + 1;
-
-const POPUP_OPEN_AT = CALL_LINE_AT + typingTicks(CALL_TRIGGER_CHARS);
-
-const POPUP_CLOSE_AT = POPUP_OPEN_AT + POPUP_READ_TICKS;
-const CALL_DONE_AT = POPUP_CLOSE_AT + typingTicks(CALL_ACCEPTED_CHARS);
-
-const RETURN_TYPE_AT = CALL_DONE_AT + BEAT;
-
-const FIELD_LINE_AT = RETURN_TYPE_AT + BEAT;
-const FIELD_LINE_DONE_AT = FIELD_LINE_AT + typingTicks(segmentLength(FIELD_LINE));
-const CHECKS_LINE_AT = FIELD_LINE_DONE_AT + BEAT;
-const CHECKS_LINE_DONE_AT = CHECKS_LINE_AT + typingTicks(segmentLength(CHECKS_LINE));
-
-const VALUE_LINE_AT = CHECKS_LINE_DONE_AT + BEAT;
-const VALUE_LINE_DONE_AT = VALUE_LINE_AT + typingTicks(segmentLength(VALUE_LINE));
-
-const TIMELINE = {
-  defineStart: DEFINE_START,
-  generateStart: GENERATE_START,
-  commandAt: COMMAND_AT,
-  commandDoneAt: COMMAND_DONE_AT,
-  versionAt: VERSION_AT,
-  filesAt: FILES_AT,
-  symbolsAt: SYMBOLS_AT,
-  generateDoneAt: GENERATE_DONE_AT,
-  importStart: IMPORT_START,
-  importLineAt: IMPORT_LINE_AT,
-  importLineDoneAt: IMPORT_LINE_DONE_AT,
-  callLineAt: CALL_LINE_AT,
-  popupOpenAt: POPUP_OPEN_AT,
-  popupCloseAt: POPUP_CLOSE_AT,
-  callDoneAt: CALL_DONE_AT,
-  returnTypeAt: RETURN_TYPE_AT,
-  fieldLineAt: FIELD_LINE_AT,
-  fieldLineDoneAt: FIELD_LINE_DONE_AT,
-  checksLineAt: CHECKS_LINE_AT,
-  checksLineDoneAt: CHECKS_LINE_DONE_AT,
-  valueLineAt: VALUE_LINE_AT,
-  valueLineDoneAt: VALUE_LINE_DONE_AT,
-
-  total: VALUE_LINE_DONE_AT + 2,
-  hold: 22,
-} as const;
-
-export type TypedClientPhase = "define" | "generate" | "import";
-
-export function typedClientPhase(clock: number): TypedClientPhase {
-  if (clock >= TIMELINE.importStart) return "import";
-  if (clock >= TIMELINE.generateStart) return "generate";
-  return "define";
+function typingTicks(text: string): number {
+  return Math.ceil(text.length / CHARS_PER_TICK);
 }
 
-export function useTypedClientClock(active: boolean): number {
-  return usePreviewClock({
+type EditorLine = {
+  at: number;
+  text: string;
+  hold?: { chars: number; until: number };
+};
+
+type Timeline = {
+  versionAt: number;
+  filesAt: number[];
+  symbolsAt: number[];
+  generateDoneAt: number;
+  importStart: number;
+  popupOpenAt: number;
+  popupCloseAt: number;
+  returnTypeAt: number;
+  fieldReadAt: number;
+  editorLines: EditorLine[];
+  doneAt: number;
+};
+
+type TypedClient = { sample: TypedClientSample; language: Language };
+
+function exportCommand({ exportOptions }: Language): string {
+  return ["lazycloud app export review_app", ...exportOptions].join(" ");
+}
+
+function useTimeline({ sample, language }: TypedClient): Timeline {
+  return useMemo(() => typedClientTimeline({ sample, language }), [sample, language]);
+}
+
+function typedClientTimeline({
+  sample: { files, symbols, caller },
+  language,
+}: TypedClient): Timeline {
+  const versionAt = GENERATE_START + typingTicks(exportCommand(language)) + 4;
+  const filesAt = files.map((_, index) => versionAt + 4 + index * 3);
+  const filesDoneAt = versionAt + 1 + files.length * 3;
+  const symbolsAt = symbols.map((_, index) => filesDoneAt + 4 + index * 5);
+  const generateDoneAt = filesDoneAt + 1 + symbols.length * 5;
+  const importStart = generateDoneAt + HANDOFF;
+
+  const { before, call, between, readsField, after } = caller.lines;
+  const editorLines: EditorLine[] = [];
+  let at = importStart;
+  const type = (text: string) => {
+    editorLines.push({ at, text });
+    at += typingTicks(text);
+    const typedAt = at;
+    at += BEAT;
+    return typedAt;
+  };
+
+  before.forEach(type);
+  const popupOpenAt = at + typingTicks(call.typed);
+  const popupCloseAt = popupOpenAt + POPUP_READ_TICKS;
+  editorLines.push({
+    at,
+    text: call.typed + call.accepted,
+    hold: { chars: call.typed.length, until: popupCloseAt },
+  });
+  const returnTypeAt = popupCloseAt + typingTicks(call.accepted) + BEAT;
+  at = returnTypeAt + BEAT;
+  between.forEach(type);
+  const fieldReadAt = type(readsField);
+  after.forEach(type);
+
+  return {
+    versionAt,
+    filesAt,
+    symbolsAt,
+    generateDoneAt,
+    importStart,
+    popupOpenAt,
+    popupCloseAt,
+    returnTypeAt,
+    fieldReadAt,
+    editorLines,
+    doneAt: at - BEAT,
+  };
+}
+
+type TypedClientPhase = "define" | "generate" | "import";
+
+export function useTypedClientClock(
+  active: boolean,
+  typedClient: TypedClient,
+): { clock: number; phase: TypedClientPhase } {
+  const { importStart, doneAt } = useTimeline(typedClient);
+  const settled = doneAt + 2;
+  const clock = usePreviewClock({
     active,
     tickMs: TICK_MS,
-    loopAfter: TIMELINE.total + TIMELINE.hold,
-    settled: TIMELINE.total,
+    loopAfter: settled + LOOP_HOLD,
+    settled,
   });
+  if (clock >= importStart) return { clock, phase: "import" };
+  return { clock, phase: clock >= GENERATE_START ? "generate" : "define" };
 }
 
-function Segments({ segments, shown }: { segments: Seg[]; shown: number }) {
-  const parts: ReactNode[] = [];
-  let used = 0;
-  segments.forEach(([tone, text], index) => {
-    const remaining = shown - used;
-    used += text.length;
-    if (remaining <= 0) return;
-    parts.push(
-      <span className={TONE[tone]} key={index}>
-        {text.slice(0, remaining)}
-      </span>,
-    );
-  });
-  return <>{parts}</>;
+/** Wraps between arguments only; a browser also breaks after the hyphens of an option. */
+function Command({ children }: { children: string }) {
+  return children.split(" ").map((word, index) => (
+    <Fragment key={index}>
+      {index > 0 && " "}
+      <span className="whitespace-nowrap">{word}</span>
+    </Fragment>
+  ));
 }
 
 function Caret() {
@@ -197,7 +134,7 @@ function Caret() {
 }
 
 function panelState(active: boolean): string {
-  return `marketing-typed-visual flex min-w-0 flex-col font-mono text-card-foreground transition-colors duration-500 motion-reduce:transition-none ${
+  return `marketing-typed-visual flex min-w-0 flex-1 flex-col font-mono text-card-foreground transition-colors duration-500 motion-reduce:transition-none ${
     active ? "border-brand/45" : "border-input"
   }`;
 }
@@ -215,71 +152,16 @@ function typedFrom(clock: number, at: number): number {
   return Math.max(0, Math.floor((clock - at) * CHARS_PER_TICK));
 }
 
-type GeneratedSymbol = {
-  symbol: string;
-  kind: string;
-  signature: Seg[];
-};
+type PanelProps = TypedClient & { clock: number; active: boolean };
 
-const GENERATED_SYMBOLS: GeneratedSymbol[] = [
-  {
-    symbol: "review_patch.Review",
-    kind: "model",
-    signature: [
-      ["attr", "summary: "],
-      ["type", "str"],
-      ["punc", " · "],
-      ["attr", "risks: "],
-      ["type", "list[str]"],
-    ],
-  },
-  {
-    symbol: "review_patch.request",
-    kind: "endpoint",
-    signature: [
-      ["punc", "("],
-      ["attr", "diff: "],
-      ["type", "str"],
-      ["punc", ") -> "],
-      ["type", "Review"],
-    ],
-  },
-  {
-    symbol: "review_patch.async_request",
-    kind: "endpoint",
-    signature: [
-      ["punc", "("],
-      ["attr", "diff: "],
-      ["type", "str"],
-      ["punc", ") -> "],
-      ["type", "Review"],
-    ],
-  },
-  {
-    symbol: "run_checks.remote",
-    kind: "function",
-    signature: [
-      ["punc", "("],
-      ["attr", "commit_sha: "],
-      ["type", "str"],
-      ["punc", ") -> "],
-      ["type", "dict[str, bool]"],
-    ],
-  },
-];
-
-const GENERATED_FILES = [
-  { name: "v_84bd1a7c20f3/", note: "content hash" },
-  { name: "py.typed", note: "typed marker" },
-  { name: "lazycloud-clients.lock.json", note: "pinned" },
-];
-
-export function GeneratedPackagePanel({ clock, active }: { clock: number; active: boolean }) {
-  const shown = typedFrom(clock, TIMELINE.commandAt);
-  const command = GENERATE_COMMAND.slice(0, shown);
-  const typing = shown > 0 && shown < GENERATE_COMMAND.length;
-  const versionReady = clock >= TIMELINE.versionAt;
-  const done = clock >= TIMELINE.generateDoneAt;
+export function GeneratedPackagePanel({ clock, active, sample, language }: PanelProps) {
+  const timeline = useTimeline({ sample, language });
+  const generate = exportCommand(language);
+  const shown = typedFrom(clock, GENERATE_START);
+  const command = generate.slice(0, shown);
+  const typing = shown > 0 && shown < generate.length;
+  const versionReady = clock >= timeline.versionAt;
+  const done = clock >= timeline.generateDoneAt;
 
   return (
     <MarketingCard surface="frame" className={panelState(active)}>
@@ -287,10 +169,10 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
         <span className="text-brand">$</span>
         <span className="relative min-w-32 flex-1 break-words text-foreground [overflow-wrap:anywhere]">
           <span aria-hidden="true" className="invisible">
-            {GENERATE_COMMAND}▍
+            <Command>{generate}</Command>▍
           </span>
           <span className="absolute inset-0">
-            {command}
+            <Command>{command}</Command>
             {typing ? <Caret /> : null}
           </span>
         </span>
@@ -303,7 +185,7 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
       <div className="flex min-w-0 flex-1 flex-col gap-4 p-4 sm:p-5">
         <div className="typed-package-heading flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <span className="typed-package-path min-w-0 truncate text-xs text-foreground">
-            lazycloud_clients/review_app
+            {sample.path}
           </span>
           <span
             className={
@@ -317,7 +199,7 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
             </span>
             <span className="grid">
               <span className={`col-start-1 row-start-1 ${versionReady ? "" : "invisible"}`}>
-                v_84bd1a7c20f3
+                {sample.version}
               </span>
               <span className={`col-start-1 row-start-1 ${versionReady ? "invisible" : ""}`}>
                 hashing manifest
@@ -327,10 +209,10 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
         </div>
 
         <MarketingCard surface="inset" className="grid gap-1 p-3">
-          {GENERATED_FILES.map((file, index) => {
-            const ready = clock >= TIMELINE.filesAt[index];
+          {sample.files.map((file, index) => {
+            const ready = clock >= timeline.filesAt[index];
             return (
-              <div className="flex min-h-6.5 min-w-0 items-center gap-2 px-1 py-1" key={file.name}>
+              <div className="flex min-h-6.5 min-w-0 items-center gap-2 px-1 py-1" key={file}>
                 <i
                   aria-hidden="true"
                   className={`size-1 shrink-0 rounded-full ${
@@ -342,9 +224,8 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
                 </span>
                 <span
                   className={`min-w-0 truncate text-3xs text-foreground ${ready ? "" : "hidden"}`}
-                  title={file.note}
                 >
-                  {file.name}
+                  {file}
                 </span>
               </div>
             );
@@ -354,15 +235,17 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
         <div className="flex min-w-0 flex-col">
           <div className="mb-1.5 flex items-center justify-between text-3xs tracking-widest text-muted-foreground">
             <span>Methods and models</span>
-            <span className="uppercase">{done ? "4 symbols" : "generating"}</span>
+            <span className="uppercase">
+              {done ? `${sample.symbols.length} symbols` : "generating"}
+            </span>
           </div>
           <MarketingCard surface="raised" className="flex min-w-0 flex-col px-3 py-1">
-            {GENERATED_SYMBOLS.map((item, index) => {
-              const ready = clock >= TIMELINE.symbolsAt[index];
+            {sample.symbols.map((item, index) => {
+              const ready = clock >= timeline.symbolsAt[index];
               return (
                 <div
                   className="typed-symbol-row relative flex min-h-7 min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 py-3"
-                  key={item.symbol}
+                  key={item.name}
                 >
                   <span
                     className={`absolute inset-x-0 top-1/2 -translate-y-1/2 ${ready ? "hidden" : ""}`}
@@ -372,12 +255,12 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
                   <span
                     className={`typed-symbol-name shrink-0 text-2xs text-foreground ${ready ? "" : "invisible"}`}
                   >
-                    {item.symbol}
+                    {item.name}
                   </span>
                   <span
-                    className={`typed-symbol-signature min-w-0 flex-1 truncate text-2xs ${ready ? "" : "invisible"}`}
+                    className={`typed-symbol-signature min-w-0 flex-1 truncate text-2xs text-muted-foreground ${ready ? "" : "invisible"}`}
                   >
-                    <Segments segments={item.signature} shown={segmentLength(item.signature)} />
+                    {highlight(item.signature, language.syntax)}
                   </span>
                   <span
                     className={`shrink-0 text-3xs tracking-widest text-muted-foreground uppercase max-[520px]:hidden ${
@@ -396,96 +279,44 @@ export function GeneratedPackagePanel({ clock, active }: { clock: number; active
   );
 }
 
-type EditorLine = {
-  at: number;
-  segments: Seg[];
-  holdChars?: number;
-  holdUntil?: number;
-};
-
-const EDITOR_LINES: EditorLine[] = [
-  { at: TIMELINE.importLineAt, segments: IMPORT_LINE },
-  {
-    at: TIMELINE.callLineAt,
-    segments: CALL_LINE,
-    holdChars: CALL_TRIGGER_CHARS,
-    holdUntil: TIMELINE.popupCloseAt,
-  },
-  { at: TIMELINE.fieldLineAt, segments: FIELD_LINE },
-  { at: TIMELINE.checksLineAt, segments: CHECKS_LINE },
-  { at: TIMELINE.valueLineAt, segments: VALUE_LINE },
-];
-
-type Member = {
-  name: string;
-  badge: string;
-  detail: Seg[];
-};
-
-const MEMBERS: Member[] = [
-  {
-    name: "request",
-    badge: "def",
-    detail: [
-      ["punc", "("],
-      ["attr", "diff: "],
-      ["type", "str"],
-      ["punc", ") -> "],
-      ["type", "Review"],
-    ],
-  },
-  {
-    name: "async_request",
-    badge: "async",
-    detail: [
-      ["punc", "("],
-      ["attr", "diff: "],
-      ["type", "str"],
-      ["punc", ") -> "],
-      ["type", "Review"],
-    ],
-  },
-];
-
-const REVIEW_FIELDS: { name: string; annotation: Seg[] }[] = [
-  { name: "summary", annotation: [["type", "str"]] },
-  { name: "risks", annotation: [["type", "list[str]"]] },
-];
-
 function typedChars(clock: number, line: EditorLine): number {
-  const raw = typedFrom(clock, line.at);
-  if (raw <= 0) return 0;
-  if (line.holdChars !== undefined && line.holdUntil !== undefined) {
-    if (clock < line.holdUntil) return Math.min(raw, line.holdChars);
-    return line.holdChars + typedFrom(clock, line.holdUntil);
-  }
-  return raw;
+  const typed = typedFrom(clock, line.at);
+  if (!line.hold) return typed;
+  const { chars, until } = line.hold;
+  return clock < until ? Math.min(typed, chars) : chars + typedFrom(clock, until);
 }
 
-export function TypedImportPanel({ clock, active }: { clock: number; active: boolean }) {
-  const popupOpen = clock >= TIMELINE.popupOpenAt && clock < TIMELINE.popupCloseAt;
-  const returnReady = clock >= TIMELINE.returnTypeAt && clock >= TIMELINE.callDoneAt;
-  const fieldRead = clock >= TIMELINE.fieldLineDoneAt;
-  const settled = clock >= TIMELINE.valueLineDoneAt;
+export function TypedImportPanel({ clock, active, sample, language }: PanelProps) {
+  const timeline = useTimeline({ sample, language });
+  const { file, manifest, toolchain, completion, returned } = sample.caller;
+  const popupOpen = clock >= timeline.popupOpenAt && clock < timeline.popupCloseAt;
+  const returnReady = clock >= timeline.returnTypeAt;
+  const fieldRead = clock >= timeline.fieldReadAt;
+  const settled = clock >= timeline.doneAt;
 
   return (
     <MarketingCard surface="frame" className={panelState(active)}>
       <div className="typed-editor-tabs flex min-h-9 items-center gap-1 border-b border-border px-2.5 text-3xs">
         <span className="rounded-md border border-border bg-background/60 px-2 py-0.5 text-foreground">
-          release.py
+          {file}
         </span>
-        <span className="px-2 py-0.5 text-muted-foreground">pyproject.toml</span>
+        <span className="px-2 py-0.5 text-muted-foreground">{manifest}</span>
         <span className="ml-auto shrink-0 truncate text-3xs tracking-widest text-muted-foreground uppercase">
           your codebase
         </span>
       </div>
 
       <div className="flex min-w-0 flex-1 flex-col gap-4 p-4 sm:p-5">
-        <MarketingCard surface="inset" className="flex min-w-0 flex-col p-3">
-          {EDITOR_LINES.map((line, index) => {
+        <MarketingCard
+          surface="inset"
+          className="flex min-w-0 flex-col p-3 max-sm:overflow-x-auto"
+          tabIndex={0}
+          role="region"
+          aria-label="Code example"
+        >
+          {timeline.editorLines.map((line, index) => {
             const shown = typedChars(clock, line);
-            const total = segmentLength(line.segments);
-            const caret = shown > 0 && (shown < total || (popupOpen && index === 1));
+            const caret = shown > 0 && shown < line.text.length;
             return (
               <div
                 className="typed-code-line flex min-w-0 gap-2.5 text-2xs leading-relaxed"
@@ -494,12 +325,12 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
                 <span className="w-4 shrink-0 text-right text-muted-foreground/50">
                   {index + 1}
                 </span>
-                <span className="relative min-w-0 break-words whitespace-normal [overflow-wrap:anywhere]">
+                <span className="relative min-w-0 break-words whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere] max-sm:whitespace-pre">
                   <span aria-hidden="true" className="invisible">
-                    <Segments segments={line.segments} shown={total} />▍
+                    {highlight(line.text, language.syntax)}▍
                   </span>
                   <span className="absolute inset-0">
-                    {shown > 0 ? <Segments segments={line.segments} shown={shown} /> : " "}
+                    {highlight(line.text.slice(0, shown), language.syntax)}
                     {caret ? <Caret /> : null}
                   </span>
                 </span>
@@ -516,10 +347,10 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
               key="popup"
             >
               <div className="flex items-center justify-between border-b border-border px-2 py-1 text-3xs tracking-widest text-muted-foreground uppercase">
-                <span className="truncate">review_app.review_patch</span>
-                <span className="shrink-0">{MEMBERS.length} members</span>
+                <span className="truncate">{completion.owner}</span>
+                <span className="shrink-0">members</span>
               </div>
-              {MEMBERS.map((member, index) => (
+              {completion.members.map((member, index) => (
                 <div
                   className={`flex min-w-0 items-baseline gap-2 px-2 py-1 ${
                     index === 0 ? "bg-brand/15" : ""
@@ -536,8 +367,8 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
                   >
                     {member.name}
                   </span>
-                  <span className="min-w-0 truncate text-3xs">
-                    <Segments segments={member.detail} shown={segmentLength(member.detail)} />
+                  <span className="min-w-0 truncate text-3xs text-muted-foreground">
+                    {highlight(member.signature, language.syntax)}
                   </span>
                 </div>
               ))}
@@ -550,16 +381,14 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
             >
               <div className="flex min-w-0 items-baseline justify-between gap-2 border-b border-border px-2 py-1">
                 <span className="min-w-0 truncate text-2xs">
-                  <span className={TONE.id}>review</span>
-                  <span className={TONE.punc}>: </span>
-                  <span className={TONE.type}>Review</span>
+                  {highlight(returned.declaration, language.syntax)}
                 </span>
                 <span className="shrink-0 text-3xs tracking-widest text-muted-foreground uppercase">
                   returned
                 </span>
               </div>
-              {REVIEW_FIELDS.map((field) => {
-                const read = fieldRead && field.name === ACCESSED_FIELD;
+              {returned.fields.map((field) => {
+                const read = fieldRead && field.name === returned.read;
                 return (
                   <div
                     className={`flex min-w-0 items-baseline gap-2 px-2 py-0.5 ${
@@ -567,15 +396,12 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
                     }`}
                     key={field.name}
                   >
-                    <span className="min-w-0 truncate text-3xs">
-                      <span className={read ? "text-foreground" : "text-muted-foreground"}>
-                        {field.name}
-                      </span>
-                      <span className={TONE.punc}>: </span>
-                      <Segments
-                        segments={field.annotation}
-                        shown={segmentLength(field.annotation)}
-                      />
+                    <span
+                      className={`min-w-0 truncate text-3xs ${
+                        read ? "text-foreground" : "text-muted-foreground"
+                      }`}
+                    >
+                      {highlight(field.signature, language.syntax)}
                     </span>
                     {read ? (
                       <span className="ml-auto shrink-0 text-3xs tracking-widest text-brand uppercase">
@@ -597,7 +423,7 @@ export function TypedImportPanel({ clock, active }: { clock: number; active: boo
           >
             {settled ? <StatusDot /> : null} 0 problems
           </span>
-          <span className="ml-auto shrink-0 truncate">python 3.12 · fully typed</span>
+          <span className="ml-auto shrink-0 truncate">{toolchain} · fully typed</span>
         </div>
       </div>
     </MarketingCard>

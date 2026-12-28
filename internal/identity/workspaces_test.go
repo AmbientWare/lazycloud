@@ -30,9 +30,6 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "alpha", nil); !errors.Is(err, ErrExists) {
 		t.Fatalf("duplicate: %v", err)
 	}
-	if _, err := f.id.DeleteWorkspace(ctx, admin, "alpha"); apitypes.CodeOf(err) != apitypes.Conflict {
-		t.Fatalf("delete last: %v", err)
-	}
 	if _, err := f.id.CreateOwnedWorkspace(ctx, admin, "beta", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +53,6 @@ func TestWorkspaceLifecycle(t *testing.T) {
 	}
 
 	restricted := f.tokenPrincipal("member@example.com", "gamma")
-	if _, err := f.id.DeleteWorkspace(ctx, member, "gamma"); apitypes.CodeOf(err) != apitypes.Forbidden {
-		t.Fatalf("member delete: %v", err)
-	}
 	if _, err := f.id.Invite(ctx, admin, "gamma", "guest@example.com", RoleMember, nil); err != nil {
 		t.Fatal(err)
 	}

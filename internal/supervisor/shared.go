@@ -23,53 +23,52 @@ type sharedProcess struct {
 	readErr error
 }
 
-func (s *Supervisor) runShared(ctx context.Context, cfg *hostproto.Configure, slots []*slot, runs <-chan *hostproto.RunAttempt) error {
+func (s *Supervisor) runShared(ctx context.Context, cfg *hostproto.Configure, slots []*slot) error {
 	process := &slot{sup: s, buf: make([]byte, readChunk), soleAttempt: func() (string, bool) { return soleAttempt(slots) }}
 	for {
-		p, err := process.start(ctx, cfg)
+		from := s.heldSource()
+		p, err := process.start(ctx, cfg, from)
 		if err != nil {
-			s.loadFailed(&hostproto.RunnerError{Type: "RunnerStartError", Message: err.Error()})
+			s.loadFailed(&hostproto.RunnerError{Type: "RunnerStartError", Message: err.Error()}, from)
 			return ErrLoadFailed
 		}
-		restart, err := s.serveShared(ctx, cfg, p, slots, runs)
+		restart, err := s.serveShared(ctx, cfg, p, slots)
 		process.stop(p)
 		if !restart || s.isDraining() {
 			return err
 		}
 		s.log.Info("restarting shared runner", "exit", describeExit(p.waitErr))
-		if !hostproto.Sleep(ctx, time.Second) {
-			return fmt.Errorf("restart shared runner: %w", ctx.Err())
-		}
 	}
 }
 
-func (s *Supervisor) serveShared(ctx context.Context, cfg *hostproto.Configure, p *runnerProcess, slots []*slot, runs <-chan *hostproto.RunAttempt) (bool, error) {
+func (s *Supervisor) serveShared(ctx context.Context, cfg *hostproto.Configure, p *runnerProcess, slots []*slot) (bool, error) {
 	stop := context.AfterFunc(ctx, p.terminate)
 	defer stop()
 	if loadErr := p.load(cfg, len(slots)); loadErr != nil {
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("load handler: %w", ctx.Err())
 		}
-		s.loadFailed(loadErr)
+		s.loadFailed(loadErr, p.source)
 		return false, ErrLoadFailed
 	}
 	shared := &sharedProcess{p: p, waiting: map[string]chan runnerproto.Frame{}, dead: make(chan struct{})}
 	var reader sync.WaitGroup
 	reader.Go(func() { shared.read(ctx, s) })
 	defer reader.Wait()
-	defer p.terminate()
+	defer func() { _ = p.conn.Close() }()
 
 	for _, sl := range slots {
 		sl.outMu.Lock()
 		sl.proc, sl.shared = p, true
 		sl.outMu.Unlock()
-		s.slotLoaded(sl)
+		s.slotLoaded(sl, p)
 	}
+	loaded := time.Now()
 	g, gctx := errgroup.WithContext(ctx)
 	restart := make(chan struct{}, len(slots))
 	for _, sl := range slots {
 		g.Go(func() error {
-			again, err := sl.serveThread(gctx, shared, runs)
+			again, err := sl.serveThread(gctx, shared)
 			if again {
 				restart <- struct{}{}
 			}
@@ -85,28 +84,24 @@ func (s *Supervisor) serveShared(ctx context.Context, cfg *hostproto.Configure, 
 	if err != nil {
 		return false, fmt.Errorf("serve shared slots: %w", err)
 	}
+	select {
+	case <-shared.dead:
+		if !hostproto.Sleep(ctx, time.Second-time.Since(loaded)) {
+			return false, fmt.Errorf("restart shared runner: %w", ctx.Err())
+		}
+	default:
+	}
 	return len(restart) > 0, nil
 }
 
-func (sl *slot) serveThread(ctx context.Context, shared *sharedProcess, runs <-chan *hostproto.RunAttempt) (bool, error) {
+func (sl *slot) serveThread(ctx context.Context, shared *sharedProcess) (bool, error) {
 	for {
-		select {
-		case <-ctx.Done():
-			return false, fmt.Errorf("serve attempts: %w", ctx.Err())
-		case <-shared.dead:
+		run, restart, err := sl.await(ctx, shared.p, shared.dead)
+		if run == nil {
+			return restart, err
+		}
+		if !sl.finish(shared.call(run)) {
 			return true, nil
-		case run, ok := <-runs:
-			if !ok {
-				return false, nil
-			}
-			if !sl.sup.begin(sl, run.GetAttemptId()) {
-				continue
-			}
-			finished, alive := shared.call(run)
-			sl.finish(finished)
-			if !alive {
-				return true, nil
-			}
 		}
 	}
 }

@@ -17,7 +17,7 @@ import (
 
 func TestSessionsSendPlatformImagesOnceConverted(t *testing.T) {
 	t.Parallel()
-	h := start(t, grantsLasting(refreshedLifetime))
+	h := start(t, refreshing)
 	_, ctx := h.enroll()
 	ready, failing := platformimages.Builder, platformimages.Mount
 	readyMirror, failingMirror, oldMirror := reference("builder-copy"), reference("mount-copy"), reference("old-mount-copy")
