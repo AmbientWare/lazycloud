@@ -2,13 +2,22 @@ import type { Edge, Node } from "@xyflow/react";
 
 import type { Schemas } from "@/lib/api/client";
 
-export type MapDepth = 1 | 2 | 3;
+import {
+  LINK_EDGE,
+  LINK_HANDLE,
+  place,
+  SIZES,
+  type ColumnStarts,
+  type Layout,
+  type Tree,
+} from "./layout";
 
 export type WorkspaceContents = {
   workspace: Schemas["Workspace"];
   workloads: Schemas["Workload"][];
   containers: Schemas["Container"][];
   resources: Resource[];
+  failedTasks: ReadonlyMap<string, number>;
 };
 
 export type Resource =
@@ -23,17 +32,40 @@ export type ResourceKind = Resource["kind"];
 
 const RESOURCE_ORDER: ResourceKind[] = ["database", "volume", "disk", "secret", "map", "queue"];
 
-const SHOWN_PER_KIND = 5;
+const FIRST_ROWS = 8;
+const MORE_ROWS = 25;
 
-export type WorkspaceNode = Node<{ name: string; apps: number; running: number }, "workspace">;
+export type OpenCards = ReadonlyMap<string, number>;
+
+export function opened(open: OpenCards, id: string): OpenCards {
+  return new Map(open).set(id, FIRST_ROWS);
+}
+
+export function closed(open: OpenCards, id: string): OpenCards {
+  const next = new Map(open);
+  next.delete(id);
+  return next;
+}
+
+export function extended(open: OpenCards, id: string): OpenCards {
+  return new Map(open).set(id, (open.get(id) ?? 0) + MORE_ROWS);
+}
+
+export type Counts = { running: number; starting: number; failed: number };
+
+export function liveCount({ running, starting }: Counts): number {
+  return running + starting;
+}
+
+export type WorkspaceNode = Node<{ name: string; apps: number; counts: Counts }, "workspace">;
 
 export type AppNode = Node<
-  { workspace: string; name: string; paused: boolean; running: number },
+  { workspace: string; name: string; paused: boolean; counts: Counts; open: boolean },
   "app"
 >;
 
 export type WorkloadNode = Node<
-  { workspace: string; workload: Schemas["Workload"]; containers: Schemas["Container"][] },
+  { workspace: string; workload: Schemas["Workload"]; counts: Counts; open?: boolean },
   "workload"
 >;
 
@@ -42,114 +74,60 @@ export type ContainerNode = Node<
   "container"
 >;
 
-export type GroupNode = Node<
-  { workspace: string; workload: Schemas["Workload"]; containers: Schemas["Container"][] },
-  "containers"
+export type IdleNode = Node<{ count: number; open: boolean }, "idle">;
+
+export type DataNode = Node<
+  { resources: number; counts: Counts; linked?: number; open: boolean },
+  "data"
 >;
 
-export type IdleNode = Node<{ workspace: string; app: string; count: number }, "idle">;
-
-export type DataNode = Node<{ resources: number; linked?: number }, "data">;
-
-type KindData = { workspace: string; kind: ResourceKind; count: number; linked?: number };
-
-export type KindNode = Node<KindData, "kind">;
+export type KindNode = Node<
+  {
+    workspace: string;
+    kind: ResourceKind;
+    count: number;
+    counts: Counts;
+    linked?: number;
+    open: boolean;
+  },
+  "kind"
+>;
 
 export type ResourceNode = Node<{ workspace: string; resource: Resource }, "resource">;
 
-export type MoreNode = Node<KindData, "more">;
+export type MoreNode = Node<{ owner: string; label: string; linked?: number }, "more">;
 
 export type MapNode =
   | WorkspaceNode
   | AppNode
   | WorkloadNode
   | ContainerNode
-  | GroupNode
   | IdleNode
   | DataNode
   | KindNode
   | ResourceNode
   | MoreNode;
 
-export type Size = { width: number; height: number };
+export type LinkData = { resources: string[] };
 
-type Tree = {
-  id: string;
-  size: Size;
-  type: NonNullable<MapNode["type"]>;
-  data: MapNode["data"];
-  children: Tree[];
-};
-
-const SIZES = {
-  workspace: { width: 232, height: 40 },
-  app: { width: 232, height: 40 },
-  workload: { width: 248, height: 36 },
-  container: { width: 216, height: 32 },
-  containers: { width: 216, height: 28 },
-  idle: { width: 248, height: 28 },
-  data: { width: 232, height: 40 },
-  kind: { width: 248, height: 36 },
-  resource: { width: 224, height: 32 },
-  more: { width: 224, height: 28 },
-} satisfies Record<NonNullable<MapNode["type"]>, Size>;
-
-const SEPARATE_CONTAINERS = 4;
-
-const LEVEL_GAP = 64;
-const SIBLING_GAP = 40;
-const FEWER_COLUMNS_MIN_GAIN = 1.15;
-const APP_GAP = 32;
-const STACK_GAP = 6;
-const STACK_INDENT = 24;
-
-export const STACK_HANDLE = "stack";
-export const STACK_SPINE = STACK_INDENT / 2;
-
-const APPS_ONLY_SCALE = 1.8;
-
-export const DEPTH_ZOOM: Record<Exclude<MapDepth, 1>, number> = { 2: 0.7, 3: 1.15 };
-
-export const MAX_FRAMED_ZOOM: Record<MapDepth, number> = {
-  1: DEPTH_ZOOM[2] - 0.05,
-  2: DEPTH_ZOOM[3] - 0.05,
-  3: 1.5,
-};
-
-export const FRAME_PADDING = 48;
-
-export const TRUNK_EDGE = "trunk";
-export const LINK_EDGE = "link";
-export const LINK_HANDLE = "link";
-
-export function depthForZoom(zoom: number): MapDepth {
-  if (zoom >= DEPTH_ZOOM[3]) return 3;
-  return zoom >= DEPTH_ZOOM[2] ? 2 : 1;
-}
-
-export function workspaceNodeId(workspace: Schemas["Workspace"]): string {
-  return `workspace:${workspace.id}`;
-}
-
-export function fitZoom(canvas: Size, width: number, height: number): number {
-  return Math.min(
-    (canvas.width - FRAME_PADDING * 2) / width,
-    (canvas.height - FRAME_PADDING * 2) / height,
-  );
-}
+export type MapGraph = Layout & { edges: Edge[] };
 
 export function buildMapGraph(
   contents: WorkspaceContents,
-  depth: MapDepth,
-  canvas: Size,
-): { nodes: MapNode[]; edges: Edge[] } {
-  const nodes: MapNode[] = [];
-  const edges: Edge[] = [];
-  const scale = depth === 1 ? APPS_ONLY_SCALE : 1;
-  const tree = workspaceTree(contents, depth);
-  placeWorkspace(tree, scale, bestColumns(tree, scale, depth, canvas), nodes, edges);
-  edges.push(...links(contents, nodes));
-  return { nodes, edges };
+  open: OpenCards,
+  columns: ColumnStarts,
+): MapGraph {
+  const { tree, foldedInto } = workspaceTree(contents, open);
+  const layout = place(tree, columns);
+  return { ...layout, edges: [...layout.edges, ...links(contents, layout.nodes, foldedInto)] };
+}
+
+export function mapTree(contents: WorkspaceContents, open: OpenCards): Tree {
+  return workspaceTree(contents, open).tree;
+}
+
+function workspaceNodeId(workspace: Schemas["Workspace"]): string {
+  return `workspace:${workspace.id}`;
 }
 
 function appNodeId(workspace: Schemas["Workspace"], app: string): string {
@@ -160,11 +138,7 @@ function workloadNodeId(appId: string, workload: Schemas["Workload"]): string {
   return `${appId}/workload:${workload.id}`;
 }
 
-function idleNodeId(appId: string): string {
-  return `${appId}/idle`;
-}
-
-function dataNodeId(workspace: Schemas["Workspace"]): string {
+export function dataNodeId(workspace: Schemas["Workspace"]): string {
   return `${workspaceNodeId(workspace)}/data`;
 }
 
@@ -175,12 +149,6 @@ function kindNodeId(workspace: Schemas["Workspace"], kind: ResourceKind): string
 function resourceNodeId(workspace: Schemas["Workspace"], resource: Resource): string {
   return `${kindNodeId(workspace, resource.kind)}/${resource.kind}:${resource.name}`;
 }
-
-function moreNodeId(workspace: Schemas["Workspace"], kind: ResourceKind): string {
-  return `${kindNodeId(workspace, kind)}/more`;
-}
-
-export type LinkData = { resources: string[] };
 
 function usersOf(resource: Resource): Schemas["WorkloadRef"][] {
   switch (resource.kind) {
@@ -202,26 +170,27 @@ export function resourceUnused(resource: Resource): boolean {
   );
 }
 
-function links(contents: WorkspaceContents, nodes: MapNode[]): Edge[] {
+function links(
+  contents: WorkspaceContents,
+  nodes: MapNode[],
+  foldedInto: ReadonlyMap<string, string>,
+): Edge[] {
   const { workspace } = contents;
   const shown = new Set(nodes.map((node) => node.id));
+  const visible = (id: string): string | undefined => {
+    let at: string | undefined = id;
+    while (at !== undefined && !shown.has(at)) at = foldedInto.get(at);
+    return at;
+  };
   const byRef = new Map(contents.workloads.map((workload) => [workloadKey(workload), workload]));
   const edges = new Map<string, Edge<LinkData>>();
   for (const resource of contents.resources) {
-    const target = [
-      resourceNodeId(workspace, resource),
-      moreNodeId(workspace, resource.kind),
-      kindNodeId(workspace, resource.kind),
-      dataNodeId(workspace),
-    ].find((id) => shown.has(id));
+    const target = visible(resourceNodeId(workspace, resource));
     if (!target) continue;
     for (const ref of usersOf(resource)) {
       const workload = byRef.get(workloadKey(ref));
       if (!workload) continue;
-      const appId = appNodeId(workspace, workload.app);
-      const source = [workloadNodeId(appId, workload), idleNodeId(appId), appId].find((id) =>
-        shown.has(id),
-      );
+      const source = visible(workloadNodeId(appNodeId(workspace, workload.app), workload));
       if (!source) continue;
       const id = `${source}~${target}`;
       const key = `${resource.kind}:${resource.name}`;
@@ -255,342 +224,240 @@ function groupBy<Item>(items: Item[], key: (item: Item) => string): Map<string, 
   return groups;
 }
 
-function workspaceTree(contents: WorkspaceContents, depth: MapDepth): Tree {
+function workspaceTree(
+  contents: WorkspaceContents,
+  open: OpenCards,
+): { tree: Tree; foldedInto: ReadonlyMap<string, string> } {
   const { workspace, workloads } = contents;
-  const id = workspaceNodeId(workspace);
-  const byApp = groupBy(workloads, (workload) => workload.app);
-  const containers = groupBy(
-    contents.containers,
-    (container) => `${container.app}/${container.name}`,
-  );
+  const containers = groupBy(contents.containers, containerKey);
+  const foldedInto = new Map<string, string>();
 
-  const apps = [...byApp.entries()]
+  const rows = (owner: string, plural: string, children: Tree[]): Tree[] => {
+    for (const child of children) foldedInto.set(child.id, owner);
+    const limit = open.get(owner);
+    if (limit === undefined) return [];
+    if (children.length <= limit + 1) return children;
+    const more = `${owner}/more`;
+    const folded = children.slice(limit);
+    for (const child of folded) foldedInto.set(child.id, more);
+    return [
+      ...children.slice(0, limit),
+      {
+        id: more,
+        size: children[0].size,
+        type: "more",
+        data: { owner, label: `${folded.length.toLocaleString()} more ${plural}` },
+        children: [],
+      },
+    ];
+  };
+
+  const workloadTree = (appId: string, workload: Schemas["Workload"], size: Tree["size"]): Tree => {
+    const id = workloadNodeId(appId, workload);
+    const own = containersOf(workload, containers);
+    return {
+      id,
+      size,
+      type: "workload",
+      data: {
+        workspace: workspace.name,
+        workload,
+        counts: workloadCounts(workload, own),
+        open: own.length > 0 ? open.has(id) : undefined,
+      },
+      children: rows(
+        id,
+        "containers",
+        own.map((container) => ({
+          id: `${id}/container:${container.id}`,
+          size: SIZES.nested,
+          type: "container",
+          data: { workspace: workspace.name, workload, container },
+          children: [],
+        })),
+      ),
+    };
+  };
+
+  const appTree = (name: string, own: Schemas["Workload"][]): Tree => {
+    const id = appNodeId(workspace, name);
+    const idleId = `${id}/idle`;
+    const byName = [...own].sort((left, right) => left.name.localeCompare(right.name));
+    const live = byName.filter((workload) => isLive(workload, containers));
+    const idle = byName.filter((workload) => !isLive(workload, containers));
+    const idleRows = rows(
+      idleId,
+      "idle workloads",
+      idle.map((workload) => workloadTree(id, workload, SIZES.nested)),
+    );
+    const liveRows = rows(
+      id,
+      "workloads",
+      live.map((workload) => workloadTree(id, workload, SIZES.row)),
+    );
+    const isOpen = open.has(id);
+    foldedInto.set(idleId, id);
+    const counts = total(
+      own.map((workload) => workloadCounts(workload, containersOf(workload, containers))),
+    );
+    return {
+      id,
+      size: SIZES.head,
+      type: "app",
+      data: {
+        workspace: workspace.name,
+        name,
+        paused: own.some((workload) => workload.app_state === "paused"),
+        counts: { ...counts, failed: contents.failedTasks.get(name) ?? 0 },
+        open: isOpen,
+      },
+      children:
+        isOpen && idle.length > 0
+          ? [
+              ...liveRows,
+              {
+                id: idleId,
+                size: SIZES.row,
+                type: "idle",
+                data: { count: idle.length, open: open.has(idleId) },
+                children: idleRows,
+              },
+            ]
+          : liveRows,
+    };
+  };
+
+  const kindTree = (kind: ResourceKind, resources: Resource[]): Tree => {
+    const id = kindNodeId(workspace, kind);
+    const ordered = [...resources].sort(
+      (left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name),
+    );
+    return {
+      id,
+      size: SIZES.row,
+      type: "kind",
+      data: {
+        workspace: workspace.name,
+        kind,
+        count: resources.length,
+        counts: total(resources.map(resourceCounts)),
+        open: open.has(id),
+      },
+      children: rows(
+        id,
+        `${kind}s`,
+        ordered.map((resource) => ({
+          id: resourceNodeId(workspace, resource),
+          size: SIZES.nested,
+          type: "resource",
+          data: { workspace: workspace.name, resource },
+          children: [],
+        })),
+      ),
+    };
+  };
+
+  const apps = [...groupBy(workloads, (workload) => workload.app)]
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([name, appWorkloads]): Tree => {
-      const appId = appNodeId(workspace, name);
-      return {
-        id: appId,
-        size: SIZES.app,
-        type: "app",
-        data: {
-          workspace: workspace.name,
-          name,
-          paused: appWorkloads.some((workload) => workload.app_state === "paused"),
-          running: running(appWorkloads),
-        },
-        children:
-          depth === 1
-            ? []
-            : appChildren(appId, workspace.name, name, appWorkloads, containers, depth === 3),
-      };
-    });
-
+    .map(([name, own]) => appTree(name, own));
   const children = [...apps];
   if (contents.resources.length > 0) {
+    const id = dataNodeId(workspace);
+    const byKind = groupBy(contents.resources, (resource) => resource.kind);
     children.push({
-      id: dataNodeId(workspace),
-      size: SIZES.data,
+      id,
+      size: SIZES.head,
       type: "data",
-      data: { resources: contents.resources.length },
-      children: depth === 1 ? [] : kindTrees(contents, depth === 3),
+      data: {
+        resources: contents.resources.length,
+        counts: total(contents.resources.map(resourceCounts)),
+        open: open.has(id),
+      },
+      children: rows(
+        id,
+        "kinds",
+        RESOURCE_ORDER.flatMap((kind) => {
+          const resources = byKind.get(kind);
+          return resources ? [kindTree(kind, resources)] : [];
+        }),
+      ),
     });
   }
 
   return {
-    id,
-    size: SIZES.workspace,
-    type: "workspace",
-    data: {
-      name: workspace.name,
-      apps: apps.length,
-      running: running(workloads),
+    foldedInto,
+    tree: {
+      id: workspaceNodeId(workspace),
+      size: SIZES.head,
+      type: "workspace",
+      data: {
+        name: workspace.name,
+        apps: apps.length,
+        counts: total(apps.map((app) => (app.data as AppNode["data"]).counts)),
+      },
+      children,
     },
-    children,
   };
 }
 
-function kindTrees(contents: WorkspaceContents, expanded: boolean): Tree[] {
-  const { workspace } = contents;
-  const byKind = groupBy(contents.resources, (resource) => resource.kind);
-  return RESOURCE_ORDER.flatMap((kind): Tree[] => {
-    const resources = byKind.get(kind);
-    if (!resources) return [];
-    const kindId = kindNodeId(workspace, kind);
-    const limit = resources.length <= SHOWN_PER_KIND + 1 ? resources.length : SHOWN_PER_KIND;
-    const ordered = [...resources].sort(
-      (left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name),
-    );
-    const items: Tree[] = ordered.slice(0, limit).map((resource) => ({
-      id: resourceNodeId(workspace, resource),
-      size: SIZES.resource,
-      type: "resource",
-      data: { workspace: workspace.name, resource },
-      children: [],
-    }));
-    if (ordered.length > limit) {
-      items.push({
-        id: moreNodeId(workspace, kind),
-        size: SIZES.more,
-        type: "more",
-        data: { workspace: workspace.name, kind, count: ordered.length - limit },
-        children: [],
-      });
-    }
-    return [
-      {
-        id: kindId,
-        size: SIZES.kind,
-        type: "kind",
-        data: { workspace: workspace.name, kind, count: resources.length },
-        children: expanded ? items : [],
-      },
-    ];
-  });
+function total(counts: Counts[]): Counts {
+  return counts.reduce(
+    (sum, item) => ({
+      running: sum.running + item.running,
+      starting: sum.starting + item.starting,
+      failed: sum.failed + item.failed,
+    }),
+    { running: 0, starting: 0, failed: 0 },
+  );
+}
+
+function containerKey({ app, name }: { app: string; name: string }): string {
+  return `${app}/${name}`;
+}
+
+function containersOf(
+  workload: Schemas["Workload"],
+  containers: ReadonlyMap<string, Schemas["Container"][]>,
+): Schemas["Container"][] {
+  return (containers.get(containerKey(workload)) ?? []).filter(
+    (container) => container.kind === undefined || container.kind === workload.kind,
+  );
+}
+
+function isLive(
+  workload: Schemas["Workload"],
+  containers: ReadonlyMap<string, Schemas["Container"][]>,
+): boolean {
+  return workload.running_containers > 0 || containersOf(workload, containers).length > 0;
+}
+
+function workloadCounts(workload: Schemas["Workload"], own: Schemas["Container"][]): Counts {
+  return {
+    running: workload.running_containers,
+    starting: own.filter(({ state }) => state === "pending" || state === "starting").length,
+    failed: 0,
+  };
+}
+
+export function resourceFailed(resource: Resource): boolean {
+  if (resource.kind === "database") return resource.database.status.phase === "failed";
+  return resource.kind === "disk" && resource.disk.failure !== undefined;
+}
+
+function resourceCounts(resource: Resource): Counts {
+  const phase = resource.kind === "database" ? resource.database.status.phase : undefined;
+  return {
+    running: 0,
+    starting: phase === "creating" || phase === "starting" ? 1 : 0,
+    failed: resourceFailed(resource) ? 1 : 0,
+  };
 }
 
 function rank(resource: Resource): number {
-  if (resource.kind === "database") return resource.database.status.phase === "failed" ? -1 : 0;
-  const users = usersOf(resource).length;
-  return resourceUnused(resource) ? Number.MAX_SAFE_INTEGER : -users;
-}
-
-function appChildren(
-  appId: string,
-  workspace: string,
-  app: string,
-  workloads: Schemas["Workload"][],
-  containers: Map<string, Schemas["Container"][]>,
-  expanded: boolean,
-): Tree[] {
-  const live: Tree[] = [];
-  for (const workload of [...workloads].sort((left, right) =>
-    left.name.localeCompare(right.name),
-  )) {
-    const own = (containers.get(`${workload.app}/${workload.name}`) ?? []).filter(
-      (container) => container.kind === undefined || container.kind === workload.kind,
-    );
-    if (own.length === 0 && workload.running_containers === 0) continue;
-    const id = workloadNodeId(appId, workload);
-    live.push({
-      id,
-      size: SIZES.workload,
-      type: "workload",
-      data: { workspace, workload, containers: own },
-      children: expanded ? containerTrees(id, workspace, workload, own) : [],
-    });
-  }
-  if (live.length < workloads.length) {
-    live.push({
-      id: idleNodeId(appId),
-      size: SIZES.idle,
-      type: "idle",
-      data: { workspace, app, count: workloads.length - live.length },
-      children: [],
-    });
-  }
-  return live;
-}
-
-function containerTrees(
-  workloadId: string,
-  workspace: string,
-  workload: Schemas["Workload"],
-  containers: Schemas["Container"][],
-): Tree[] {
-  const trees = containers.slice(0, SEPARATE_CONTAINERS).map((container): Tree => ({
-    id: `${workloadId}/container:${container.id}`,
-    size: SIZES.container,
-    type: "container",
-    data: { workspace, workload, container },
-    children: [],
-  }));
-  const rest = containers.slice(SEPARATE_CONTAINERS);
-  if (rest.length > 0) {
-    trees.push({
-      id: `${workloadId}/containers`,
-      size: SIZES.containers,
-      type: "containers",
-      data: { workspace, workload, containers: rest },
-      children: [],
-    });
-  }
-  return trees;
+  if (resourceFailed(resource)) return Number.MIN_SAFE_INTEGER;
+  return resourceUnused(resource) ? Number.MAX_SAFE_INTEGER : -usersOf(resource).length;
 }
 
 function workloadKey({ app, kind, name }: Schemas["WorkloadRef"]): string {
   return `${app}/${kind}/${name}`;
-}
-
-function running(workloads: Schemas["Workload"][]): number {
-  return workloads.reduce((total, workload) => total + workload.running_containers, 0);
-}
-
-function blockWidth(tree: Tree): number {
-  return tree.children.length > 0 ? STACK_INDENT + SIZES.workload.width : tree.size.width;
-}
-
-function blockHeight(tree: Tree): number {
-  return tree.children.reduce(
-    (total, child) => total + STACK_GAP + blockHeight(child),
-    tree.size.height,
-  );
-}
-
-type Columns = { apps: Tree[][]; columnWidth: number; width: number; height: number };
-
-function appsOf(tree: Tree): Tree[] {
-  return tree.children.filter((child) => child.type === "app");
-}
-
-function evenColumnsInNameOrder(tree: Tree, count: number): Columns {
-  const apps = appsOf(tree);
-  const each = Math.max(1, Math.ceil(apps.length / count));
-  const columns: Tree[][] = [];
-  for (let start = 0; start < apps.length; start += each) {
-    columns.push(apps.slice(start, start + each));
-  }
-  const data = tree.children.find((child) => child.type === "data");
-  if (data) columns.push([data]);
-  const columnWidth = tree.children.reduce(
-    (widest, child) => Math.max(widest, blockWidth(child)),
-    0,
-  );
-  return {
-    apps: columns,
-    columnWidth,
-    width: columns.length * columnWidth + Math.max(0, columns.length - 1) * SIBLING_GAP,
-    height: columns.reduce(
-      (tallest, column) =>
-        Math.max(
-          tallest,
-          column.reduce((total, app) => total + APP_GAP + blockHeight(app), -APP_GAP),
-        ),
-      0,
-    ),
-  };
-}
-
-function bestColumns(tree: Tree, scale: number, depth: MapDepth, canvas: Size): Columns {
-  const apps = appsOf(tree).length;
-  const dataColumns = tree.children.length - apps;
-  let best = evenColumnsInNameOrder(tree, Math.max(1, apps));
-  let bestFit = 0;
-  for (let count = Math.max(1, apps); count >= 1; count--) {
-    const candidate = evenColumnsInNameOrder(tree, count);
-    if (candidate.apps.length !== Math.min(count, apps) + dataColumns) continue;
-    const width = Math.max(tree.size.width, candidate.width) * scale;
-    const height = (tree.size.height + LEVEL_GAP + candidate.height) * scale;
-    const fit = Math.min(MAX_FRAMED_ZOOM[depth], fitZoom(canvas, width, height));
-    if (fit > bestFit * FEWER_COLUMNS_MIN_GAIN) {
-      best = candidate;
-      bestFit = fit;
-    }
-  }
-  return best;
-}
-
-function placeWorkspace(
-  tree: Tree,
-  scale: number,
-  layout: Columns,
-  nodes: MapNode[],
-  edges: Edge[],
-): void {
-  const block = Math.max(tree.size.width, layout.width);
-  const at = (x: number) => x * scale;
-  const gridLeft = (block - layout.width) / 2;
-  const lastColumnLeft =
-    gridLeft + Math.max(0, layout.apps.length - 1) * (layout.columnWidth + SIBLING_GAP);
-  const center = (gridLeft + lastColumnLeft + SIZES.app.width) / 2;
-  nodes.push(node(tree, at(center - tree.size.width / 2), 0, scale));
-
-  const appsHangOffColumnSpine = layout.apps.some((column) => column.length > 1);
-  const bus = tree.size.height + LEVEL_GAP / 2;
-  layout.apps.forEach((column, index) => {
-    const columnLeft = gridLeft + index * (layout.columnWidth + SIBLING_GAP);
-    const spine = columnLeft - SIBLING_GAP / 2;
-    let top = tree.size.height + LEVEL_GAP;
-    for (const child of column) {
-      const entry = columnLeft + child.size.width / 2;
-      const middle = top + child.size.height / 2;
-      const points: [number, number][] = appsHangOffColumnSpine
-        ? [
-            [center, tree.size.height],
-            [center, bus],
-            [spine, bus],
-            [spine, middle],
-            [columnLeft, middle],
-          ]
-        : [
-            [center, tree.size.height],
-            [center, bus],
-            [entry, bus],
-            [entry, top],
-            [entry, top],
-          ];
-      edges.push({
-        id: `${tree.id}>${child.id}`,
-        source: tree.id,
-        target: child.id,
-        type: TRUNK_EDGE,
-        data: { points: points.map(([x, y]) => [at(x), y * scale]) },
-      });
-      nodes.push(node(child, at(columnLeft), top * scale, scale));
-      stack(
-        child,
-        at(columnLeft + STACK_INDENT),
-        (top + child.size.height + STACK_GAP) * scale,
-        scale,
-        nodes,
-        edges,
-      );
-      top += blockHeight(child) + APP_GAP;
-    }
-  });
-}
-
-function stack(
-  parent: Tree,
-  left: number,
-  top: number,
-  scale: number,
-  nodes: MapNode[],
-  edges: Edge[],
-): number {
-  let next = top;
-  const spine = left - (STACK_INDENT - STACK_SPINE) * scale;
-  for (const child of parent.children) {
-    const middle = next + (child.size.height / 2) * scale;
-    edges.push({
-      id: `${parent.id}>${child.id}`,
-      source: parent.id,
-      sourceHandle: STACK_HANDLE,
-      target: child.id,
-      type: TRUNK_EDGE,
-      data: {
-        points: [
-          [spine, top - STACK_GAP * scale],
-          [spine, middle],
-          [left, middle],
-        ],
-      },
-    });
-    nodes.push(node(child, left, next, scale));
-    next += (child.size.height + STACK_GAP) * scale;
-    next = stack(child, left + STACK_INDENT * scale, next, scale, nodes, edges);
-  }
-  return next;
-}
-
-function node(tree: Tree, x: number, y: number, scale: number): MapNode {
-  const size = tree.size;
-  return {
-    id: tree.id,
-    type: tree.type,
-    data: tree.data,
-    position: { x, y },
-    width: size.width * scale,
-    height: size.height * scale,
-    style: { "--map-scale": scale },
-  } as MapNode;
 }

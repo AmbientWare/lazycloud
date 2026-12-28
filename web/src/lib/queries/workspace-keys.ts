@@ -164,6 +164,8 @@ export const workspaceQueryKeys = {
     secrets: (workspace: string) => [...workspaceRoot(workspace), "storage", "secrets"] as const,
     volumes: (workspace: string) => [...workspaceRoot(workspace), "storage", "volumes"] as const,
     disks: (workspace: string) => [...workspaceRoot(workspace), "storage", "disks"] as const,
+    allDisks: (workspace: string) =>
+      [...workspaceRoot(workspace), "storage", "disks", "all"] as const,
     images: (workspace: string) => [...workspaceRoot(workspace), "storage", "images"] as const,
     volumePath: (workspace: string, volume: string, path?: string) =>
       [

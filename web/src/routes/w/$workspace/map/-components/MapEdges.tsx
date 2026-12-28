@@ -1,6 +1,6 @@
 import { BaseEdge, getBezierPath, type Edge, type EdgeProps, type EdgeTypes } from "@xyflow/react";
 
-import { LINK_EDGE, TRUNK_EDGE } from "./graph";
+import { LINK_EDGE, TRUNK_EDGE } from "./layout";
 
 type TrunkEdge = Edge<{ points: [number, number][] }, typeof TRUNK_EDGE>;
 

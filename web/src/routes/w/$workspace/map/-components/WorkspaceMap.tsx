@@ -1,61 +1,77 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from "react";
 import {
   Background,
   BackgroundVariant,
+  ControlButton,
   Controls,
   MiniMap,
   ReactFlow,
+  type Dimensions,
   type Edge,
   type ReactFlowInstance,
+  type Rect,
   type Viewport,
   type XYPosition,
 } from "@xyflow/react";
+import { ChevronsDownUp, Maximize } from "lucide-react";
 
 import "@xyflow/react/dist/style.css";
 import "../map.css";
 
+import { prefersReducedMotion } from "@/hooks/use-media-query";
 import { cn, isEditableTarget } from "@/lib/utils";
 
-import { MapFocusContext } from "./focus";
+import { MapActionsContext, type MapActions } from "./actions";
 import {
   buildMapGraph,
-  depthForZoom,
-  MAX_FRAMED_ZOOM,
-  DEPTH_ZOOM,
-  fitZoom,
-  FRAME_PADDING,
-  LINK_EDGE,
-  workspaceNodeId,
+  closed,
+  extended,
+  opened,
   type LinkData,
-  type MapDepth,
+  type MapGraph,
   type MapNode,
-  type Size,
+  type OpenCards,
   type WorkspaceContents,
 } from "./graph";
+import { LINK_EDGE } from "./layout";
 import { mapEdgeTypes } from "./MapEdges";
 import { mapNodeTypes } from "./MapNodes";
+import {
+  clearlyLarger,
+  fitMap,
+  legible,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  onScreen,
+  openWhileReadable,
+  panTo,
+  readable,
+  refit,
+  worthOpening,
+} from "./view";
 
-const MIN_ZOOM = 0.25;
-const MAX_ZOOM = 2;
-const GLIDE_MS = 600;
-const REFIT_QUIET_MS = 500;
-const VISIBLE_MARGIN = 16;
-const CLICK_SLOP_PX = 4;
+const GLIDE_MS = 250;
+const MOVED_PX = 4;
+const POINTER_STILL_MS = 1500;
 const OVERLAY_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"]';
-const MAX_OFF_CENTER_SHARE = 0.2;
+const MINIMAP_SELECTOR = ".react-flow__minimap";
+const NOTHING_OPEN: OpenCards = new Map();
 
-function glide(): { duration: number } {
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  return { duration: reduced ? 0 : GLIDE_MS };
-}
+type Placed = { contents: WorkspaceContents; graph: MapGraph; size: Dimensions };
 
-export function WorkspaceMap(props: {
-  contents: WorkspaceContents;
-  depth: MapDepth;
-  onDepthChange: (depth: MapDepth) => void;
-}) {
+type Opened = { ownerId: string; fromId: string };
+
+export function WorkspaceMap({ contents }: { contents: WorkspaceContents }) {
   const panel = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState<Size | null>(null);
+  const [size, setSize] = useState<Dimensions | null>(null);
   useLayoutEffect(() => {
     const element = panel.current;
     if (!element) return;
@@ -73,151 +89,199 @@ export function WorkspaceMap(props: {
   }, []);
   return (
     <div ref={panel} className="size-full">
-      {size ? <MeasuredMap {...props} size={size} /> : null}
+      {size ? <MeasuredMap contents={contents} size={size} /> : null}
     </div>
   );
 }
 
-function MeasuredMap({
-  contents,
-  depth,
-  onDepthChange,
-  size,
-}: {
-  contents: WorkspaceContents;
-  depth: MapDepth;
-  onDepthChange: (depth: MapDepth) => void;
-  size: Size;
-}) {
+function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Dimensions }) {
   const [flow, setFlow] = useState<ReactFlowInstance<MapNode, Edge> | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
-  const workspaceId = workspaceNodeId(contents.workspace);
-  const [opening] = useState(() => framed(contents, workspaceId, size));
-  useLayoutEffect(() => {
-    if (opening) onDepthChange(opening.depth);
-  }, [opening, onDepthChange]);
-  const graph = useMemo(() => buildMapGraph(contents, depth, size), [contents, depth, size]);
-  const pointer = useRef<XYPosition | null>(null);
-  const placed = useRef<Map<string, XYPosition> | null>(null);
-  const framing = useRef<{ rootId: string; viewport: Viewport } | null>(null);
-  const levelGlide = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const placedDepth = useRef(depth);
-  const framedRoot = useRef<string | null>(null);
-  const [dimOutside, setDimOutside] = useState<string | null>(null);
-  const setFramedRoot = useCallback((rootId: string | null) => {
-    framedRoot.current = rootId;
-    setDimOutside(rootId);
-  }, []);
-  const moveStart = useRef<Viewport | null>(null);
-  const hovered = useRef<string | null>(null);
-  const holding = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [opening] = useState(() => {
+    const ids = worthOpening(contents);
+    const cards = openWhileReadable(contents, new Map(), ids, size);
+    return { ids, open: cards, ...fitMap(contents, cards, size) };
+  });
+  const [open, setOpen] = useState(opening.open);
+  const [columns, setColumns] = useState(opening.columns);
+  const graph = useMemo(() => buildMapGraph(contents, open, columns), [contents, open, columns]);
 
-  const frame = useCallback(
-    (rootId: string) => {
-      const bounds = canvas.current?.getBoundingClientRect();
-      if (!flow || !bounds) return;
-      const target = framed(contents, rootId, bounds);
-      if (!target) return;
-      setFramedRoot(rootId);
-      if (target.depth === depth) {
-        void flow.setViewport(target.viewport, glide());
-        return;
-      }
-      framing.current = { rootId, viewport: target.viewport };
-      onDepthChange(target.depth);
+  const placed = useRef<Placed>({ contents, graph, size });
+  const justOpened = useRef<Opened | null>(null);
+  const lastOpened = useRef<string | null>(null);
+  const wasWorthOpening = useRef<ReadonlySet<string>>(new Set(opening.ids));
+  const toOpen = useRef<string[]>([]);
+  const closedByPerson = useRef<ReadonlySet<string>>(new Set());
+  const hovered = useRef<string | null>(null);
+  const [pointed, setPointed] = useState<string | null>(null);
+
+  const ownView = useRef<Viewport | null>(opening.viewport);
+  const personMoveStart = useRef<Viewport | null>(null);
+  const holding = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(holding.current), []);
+
+  const move = useCallback(
+    (viewport: Viewport, { glide }: { glide: boolean }) => {
+      if (!flow) return;
+      const duration = glide && !prefersReducedMotion() ? GLIDE_MS : 0;
+      canvas.current?.toggleAttribute("data-glide", glide);
+      if (ownView.current !== null) ownView.current = viewport;
+      void flow.setViewport(viewport, { duration, interpolate: "linear" });
     },
-    [contents, depth, flow, onDepthChange, setFramedRoot],
+    [flow],
   );
 
-  const settle = useCallback(() => {
-    const root = framedRoot.current;
-    const bounds = canvas.current?.getBoundingClientRect();
-    if (root === null || !flow || !bounds) return;
-    const box = boxOf(graph.nodes, root);
-    if (
-      box &&
-      framed(contents, root, bounds)?.depth === depth &&
-      settled(box, flow.getViewport(), bounds)
-    ) {
+  const fit = useCallback(
+    (cards: OpenCards) => {
+      const target = fitMap(contents, cards, size);
+      ownView.current = target.viewport;
+      lastOpened.current = null;
+      setOpen(cards);
+      setColumns(target.columns);
+      move(target.viewport, { glide: true });
+    },
+    [contents, size, move],
+  );
+
+  const reveal = useCallback(
+    (box: Rect, options: { glide: boolean }) => {
+      if (!flow) return;
+      const view = ownView.current ?? flow.getViewport();
+      move(panTo(box, legible(view, box), size), options);
+    },
+    [flow, size, move],
+  );
+
+  const follow = useCallback(() => {
+    const fresh = toOpen.current;
+    toOpen.current = [];
+    const own = ownView.current;
+    if (own === null) return;
+    const cards = openWhileReadable(contents, open, fresh, size);
+    const next = refit(contents, cards, size, columns);
+    if (cards === open && onScreen(graph.bounds, own, size) && !clearlyLarger(next.viewport, own)) {
       return;
     }
-    frame(box ? root : "");
-  }, [contents, depth, flow, frame, graph]);
+    if (lastOpened.current !== null && !readable(next)) return;
+    setOpen(cards);
+    setColumns(next.columns);
+    move(next.viewport, { glide: true });
+  }, [contents, open, columns, graph, size, move]);
 
-  const [pointed, setPointed] = useState<string | null>(null);
-  const [pointedGraph, setPointedGraph] = useState(graph);
-  if (pointedGraph !== graph) {
-    setPointedGraph(graph);
-    if (pointed !== null && !graph.nodes.some((node) => node.id === pointed)) setPointed(null);
-  }
-  const shown = useMemo(() => {
-    const dim = dimOutside !== null && dimOutside !== workspaceId ? dimOutside : null;
-    const lit = new Set<string>();
-    const linkedResources = new Map<string, Set<string>>();
-    const edges = graph.edges.map((edge) => {
-      const linked =
-        edge.type === LINK_EDGE &&
-        pointed !== null &&
-        (edge.source === pointed || edge.target === pointed);
-      if (linked) {
-        lit.add(edge.source);
-        lit.add(edge.target);
-        const names = linkedResources.get(edge.target) ?? new Set<string>();
-        for (const name of (edge.data as LinkData).resources) names.add(name);
-        linkedResources.set(edge.target, names);
-      }
-      return {
-        ...edge,
-        className: cn(
-          edge.className,
-          linked && "map-lit",
-          dim !== null && !within(edge.target, dim) && "map-dim",
-        ),
-      };
-    });
-    return {
-      edges,
-      nodes: graph.nodes.map((node): MapNode => {
-        const className = cn(
-          lit.has(node.id) && "map-lit",
-          dim !== null && !within(node.id, dim) && "map-dim",
-        );
-        const linked = linkedResources.get(node.id)?.size;
-        if (linked && (node.type === "data" || node.type === "kind" || node.type === "more")) {
-          return { ...node, className, data: { ...node.data, linked } } as MapNode;
-        }
-        return className ? { ...node, className } : node;
-      }),
-    };
-  }, [workspaceId, dimOutside, graph, pointed]);
+  const leaveToPerson = () => {
+    ownView.current = null;
+  };
+  const leaveIfOnMinimap = ({ target }: SyntheticEvent) => {
+    if (target instanceof Element && target.closest(MINIMAP_SELECTOR)) leaveToPerson();
+  };
 
-  const latestSettle = useRef(settle);
-  const refit = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    latestSettle.current = settle;
-  }, [settle]);
-  useEffect(
-    () => () => {
-      clearTimeout(refit.current);
-      clearTimeout(levelGlide.current);
-      clearTimeout(holding.current);
-    },
-    [],
-  );
-  const latestDepth = useRef(depth);
+  const latestFollow = useRef(follow);
   useLayoutEffect(() => {
-    latestDepth.current = depth;
-  });
-  const glideViewportWithNodes = useCallback(() => {
-    const element = canvas.current;
-    element?.toggleAttribute("data-hold", true);
-    clearTimeout(holding.current);
-    holding.current = setTimeout(() => element?.removeAttribute("data-hold"), GLIDE_MS + 100);
+    latestFollow.current = follow;
+  }, [follow]);
+  const pointerMovedAt = useRef(-Infinity);
+  const followLater = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(followLater.current), []);
+  const followWhenPointerStill = useCallback(() => {
+    clearTimeout(followLater.current);
+    followLater.current = setTimeout(() => {
+      followLater.current = undefined;
+      latestFollow.current();
+    }, POINTER_STILL_MS);
   }, []);
-  const refitWhenQuiet = useCallback(() => {
-    clearTimeout(refit.current);
-    refit.current = setTimeout(() => latestSettle.current(), REFIT_QUIET_MS);
-  }, []);
+
+  const actions = useMemo((): MapActions => {
+    const show = (ownerId: string, fromId: string, next: OpenCards) => {
+      justOpened.current = { ownerId, fromId };
+      lastOpened.current = ownerId;
+      setOpen(next);
+    };
+    return {
+      fit: () => fit(open),
+      closeAll: () => {
+        closedByPerson.current = new Set(graph.blocks.keys());
+        fit(NOTHING_OPEN);
+      },
+      toggle: (id) => {
+        const byPerson = new Set(closedByPerson.current);
+        if (!open.has(id)) {
+          byPerson.delete(id);
+          closedByPerson.current = byPerson;
+          show(id, id, opened(open, id));
+          return;
+        }
+        closedByPerson.current = byPerson.add(id);
+        canvas.current?.toggleAttribute("data-glide", true);
+        if (lastOpened.current === id) lastOpened.current = null;
+        setOpen(closed(open, id));
+      },
+      showMore: (ownerId, moreId) => show(ownerId, moreId, extended(open, ownerId)),
+    };
+  }, [fit, graph, open]);
+
+  useLayoutEffect(() => {
+    if (!flow) return;
+    const before = placed.current;
+    placed.current = { contents, graph, size };
+
+    if (before.size !== size) {
+      if (ownView.current === null) return;
+      const whole = fitMap(contents, open, size);
+      const block = lastOpened.current ? graph.blocks.get(lastOpened.current) : undefined;
+      if (block && !readable(whole)) {
+        reveal(block, { glide: false });
+        return;
+      }
+      setColumns(whole.columns);
+      move(whole.viewport, { glide: false });
+      return;
+    }
+
+    const shown = justOpened.current;
+    if (shown) {
+      justOpened.current = null;
+      const block = graph.blocks.get(shown.ownerId);
+      const from = positionOf(before.graph, shown.fromId);
+      if (!block || !from) return;
+      const box = { ...block, y: from.y, height: block.y + block.height - from.y };
+      reveal(box, { glide: true });
+      if (!positionOf(graph, shown.fromId)) focusRowAt(canvas.current, graph, from);
+      return;
+    }
+
+    if (before.contents === contents) return;
+    const ids = worthOpening(contents);
+    toOpen.current = ids.filter(
+      (id) =>
+        toOpen.current.includes(id) ||
+        (!wasWorthOpening.current.has(id) && !closedByPerson.current.has(id)),
+    );
+    wasWorthOpening.current = new Set(ids);
+    canvas.current?.toggleAttribute("data-glide", true);
+    const pointing = performance.now() - pointerMovedAt.current < POINTER_STILL_MS;
+    const under = pointing ? hovered.current : null;
+    const from = under ? positionOf(before.graph, under) : undefined;
+    const to = under ? positionOf(graph, under) : undefined;
+    const { width, height } = before.graph.bounds;
+    const sameSize = graph.bounds.width === width && graph.bounds.height === height;
+    const settled = lastOpened.current !== null && sameSize && toOpen.current.length === 0;
+    if (from && to) {
+      if (!settled && followLater.current === undefined) followWhenPointerStill();
+      if (from.x === to.x && from.y === to.y) return;
+      const { x, y, zoom } = ownView.current ?? flow.getViewport();
+      const element = canvas.current;
+      element?.toggleAttribute("data-hold", true);
+      clearTimeout(holding.current);
+      holding.current = setTimeout(() => element?.removeAttribute("data-hold"), GLIDE_MS);
+      move(
+        { x: x + (from.x - to.x) * zoom, y: y + (from.y - to.y) * zoom, zoom },
+        { glide: false },
+      );
+      element?.toggleAttribute("data-glide", true);
+      return;
+    }
+    if (!settled) follow();
+  }, [flow, contents, graph, open, size, move, reveal, follow, followWhenPointerStill]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -231,108 +295,47 @@ function MeasuredMap({
       if (event.defaultPrevented || isEditableTarget(event.target)) return;
       if (event.target instanceof Element && event.target.closest(OVERLAY_SELECTOR)) return;
       event.preventDefault();
-      frame("");
+      actions.fit();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [frame]);
+  }, [actions]);
 
-  useLayoutEffect(() => {
-    const bounds = canvas.current?.getBoundingClientRect();
-    if (!flow || !bounds) return;
-    const depth = latestDepth.current;
-    const previous = placed.current;
-    const next = new Map(graph.nodes.map((node) => [node.id, node.position]));
-    placed.current = next;
-    const sameLevel = placedDepth.current === depth;
-    placedDepth.current = depth;
-    canvas.current?.toggleAttribute("data-glide", sameLevel);
-    const keepOnScreen = (nodeId: string): boolean => {
-      const from = previous?.get(nodeId);
-      const to = next.get(nodeId);
-      if (!from || !to) return false;
-      if (from.x !== to.x || from.y !== to.y) {
-        const viewport = flow.getViewport();
-        void flow.setViewport({
-          x: viewport.x + (from.x - to.x) * viewport.zoom,
-          y: viewport.y + (from.y - to.y) * viewport.zoom,
-          zoom: viewport.zoom,
-        });
-      }
-      return true;
-    };
-
-    if (framing.current) {
-      const { rootId, viewport: target } = framing.current;
-      framing.current = null;
-      if (!keepOnScreen(rootId || workspaceId)) {
-        void flow.setViewport(target);
-        return;
-      }
-      clearTimeout(levelGlide.current);
-      levelGlide.current = setTimeout(() => {
-        levelGlide.current = undefined;
-      }, GLIDE_MS + 100);
-      void flow.setViewport(target, glide());
-      return;
-    }
-    if (!previous) {
-      setFramedRoot(workspaceId);
-      return;
-    }
-    if (sameLevel) {
-      const hoveredId = hovered.current;
-      if (hoveredId && previous.has(hoveredId) && next.has(hoveredId)) {
-        clearTimeout(refit.current);
-        glideViewportWithNodes();
-        keepOnScreen(hoveredId);
-        return;
-      }
-      refitWhenQuiet();
-      return;
-    }
-
-    const pointerAt = flow.screenToFlowPosition(
-      pointer.current ?? { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 },
-    );
-    let nearestId: string | null = null;
-    let nearest = Infinity;
-    for (const [id, from] of previous) {
-      if (!next.has(id)) continue;
-      const distance = Math.hypot(from.x - pointerAt.x, from.y - pointerAt.y);
-      if (distance < nearest) {
-        nearest = distance;
-        nearestId = id;
-      }
-    }
-    if (nearestId) keepOnScreen(nearestId);
-  }, [flow, graph, workspaceId, glideViewportWithNodes, refitWhenQuiet, setFramedRoot]);
+  const lit = useMemo(() => withLinksLit(graph, pointed), [graph, pointed]);
 
   return (
-    <MapFocusContext.Provider value={frame}>
+    <MapActionsContext.Provider value={actions}>
       <div
         ref={canvas}
         className="size-full"
-        onPointerMove={(event) => {
-          pointer.current = { x: event.clientX, y: event.clientY };
+        onPointerMove={() => {
+          pointerMovedAt.current = performance.now();
+          if (followLater.current !== undefined) followWhenPointerStill();
         }}
-        onPointerLeave={() => {
-          pointer.current = null;
+        onPointerDownCapture={leaveIfOnMinimap}
+        onWheelCapture={leaveIfOnMinimap}
+        onPointerUpCapture={() => {
+          const own = ownView.current;
+          if (own && flow && !sameView(own, flow.getViewport())) move(own, { glide: true });
         }}
         onFocus={(event) => {
-          const node = event.target.closest(".react-flow__node");
-          setPointed(node?.getAttribute("data-id") ?? null);
+          const id = event.target.closest(".react-flow__node")?.getAttribute("data-id") ?? null;
+          setPointed(id);
+          const node = graph.nodes.find((candidate) => candidate.id === id);
+          if (!node || !event.target.matches(":focus-visible")) return;
+          const { width = 0, height = 0 } = node;
+          reveal({ ...node.position, width, height }, { glide: true });
         }}
         onBlur={() => setPointed(null)}
       >
         <ReactFlow
           className="workspace-map"
           forceColorMode="dark"
-          nodes={shown.nodes}
-          edges={shown.edges}
+          nodes={lit.nodes}
+          edges={lit.edges}
           nodeTypes={mapNodeTypes}
           edgeTypes={mapEdgeTypes}
-          defaultViewport={opening?.viewport}
+          defaultViewport={opening.viewport}
           onInit={setFlow}
           onNodeMouseEnter={(_, node) => {
             hovered.current = node.id;
@@ -341,24 +344,15 @@ function MeasuredMap({
           onNodeMouseLeave={() => {
             hovered.current = null;
             setPointed(null);
-            refitWhenQuiet();
           }}
-          onPaneClick={() => frame("")}
-          onMoveStart={(_, viewport) => {
-            moveStart.current = viewport;
+          onMoveStart={(event, viewport) => {
+            if (event === null) return;
+            personMoveStart.current = viewport;
+            canvas.current?.removeAttribute("data-hold");
           }}
           onMove={(event, viewport) => {
-            const movedByPerson = event !== null;
-            if (movedByPerson && movedPastAClick(moveStart.current, viewport)) {
-              setFramedRoot(null);
-            }
-            if (movedByPerson) {
-              canvas.current?.removeAttribute("data-hold");
-              clearTimeout(levelGlide.current);
-              levelGlide.current = undefined;
-            }
-            const glidingBetweenLevels = levelGlide.current !== undefined;
-            if (!glidingBetweenLevels) onDepthChange(depthForZoom(viewport.zoom));
+            const start = personMoveStart.current;
+            if (event !== null && start && !sameView(start, viewport)) ownView.current = null;
           }}
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
@@ -367,96 +361,85 @@ function MeasuredMap({
           nodesFocusable={false}
           edgesFocusable={false}
           elementsSelectable={false}
-          onlyRenderVisibleElements
+          zoomOnDoubleClick={false}
           proOptions={{ hideAttribution: true }}
-          ariaLabelConfig={{ "controls.fitView.ariaLabel": "Fit view (F)" }}
           aria-label="Workspace map of apps, workloads, containers and data"
         >
           <Background variant={BackgroundVariant.Dots} gap={24} />
           <Controls
             showInteractive={false}
-            onFitView={() => frame("")}
+            showFitView={false}
+            onZoomIn={leaveToPerson}
+            onZoomOut={leaveToPerson}
             aria-label="Map controls. Press F to fit."
-          />
+          >
+            <ControlButton onClick={actions.fit} title="Fit view (F)" aria-label="Fit view (F)">
+              <Maximize className="fill-none!" aria-hidden="true" />
+            </ControlButton>
+            <ControlButton
+              onClick={actions.closeAll}
+              disabled={open.size === 0}
+              title="Close all"
+              aria-label="Close all"
+            >
+              <ChevronsDownUp className="fill-none!" aria-hidden="true" />
+            </ControlButton>
+          </Controls>
           <MiniMap pannable zoomable className="max-md:hidden" style={{ width: 112, height: 80 }} />
         </ReactFlow>
       </div>
-    </MapFocusContext.Provider>
+    </MapActionsContext.Provider>
   );
 }
 
-function movedPastAClick(start: Viewport | null, viewport: Viewport): boolean {
-  return (
-    start !== null &&
-    (viewport.zoom !== start.zoom ||
-      Math.hypot(viewport.x - start.x, viewport.y - start.y) > CLICK_SLOP_PX)
-  );
+function positionOf(graph: MapGraph, id: string): XYPosition | undefined {
+  return graph.nodes.find((node) => node.id === id)?.position;
 }
 
-type Box = { x: number; y: number; width: number; height: number };
-
-function framed(
-  contents: WorkspaceContents,
-  rootId: string,
-  canvas: Size,
-): { depth: MapDepth; viewport: Viewport } | null {
-  const levels: { depth: MapDepth; floor: number }[] = [
-    { depth: 3, floor: DEPTH_ZOOM[3] },
-    { depth: 2, floor: DEPTH_ZOOM[2] },
-    { depth: 1, floor: MIN_ZOOM },
-  ];
-  for (const { depth, floor } of levels) {
-    const box = boxOf(buildMapGraph(contents, depth, canvas).nodes, rootId);
-    if (!box) return null;
-    const fit = fitZoom(canvas, box.width, box.height);
-    if (fit < floor && depth !== 1) continue;
-    const zoom = Math.min(Math.max(fit, floor), MAX_FRAMED_ZOOM[depth]);
-    const height = box.height * zoom;
-    return {
-      depth,
-      viewport: {
-        x: canvas.width / 2 - (box.x + box.width / 2) * zoom,
-        y:
-          height > canvas.height - FRAME_PADDING * 2
-            ? FRAME_PADDING - box.y * zoom
-            : (canvas.height - height) / 2 - box.y * zoom,
-        zoom,
-      },
-    };
-  }
-  return null;
+function sameView(left: Viewport, right: Viewport): boolean {
+  return left.zoom === right.zoom && Math.hypot(left.x - right.x, left.y - right.y) <= MOVED_PX;
 }
 
-function settled(box: Box, viewport: Viewport, canvas: Size): boolean {
-  const left = box.x * viewport.zoom + viewport.x;
-  const top = box.y * viewport.zoom + viewport.y;
-  const width = box.width * viewport.zoom;
-  const height = box.height * viewport.zoom;
-  return (
-    left >= VISIBLE_MARGIN &&
-    top >= VISIBLE_MARGIN &&
-    left + width <= canvas.width - VISIBLE_MARGIN &&
-    top + height <= canvas.height - VISIBLE_MARGIN &&
-    Math.abs(left + width / 2 - canvas.width / 2) <= canvas.width * MAX_OFF_CENTER_SHARE &&
-    Math.abs(top + height / 2 - canvas.height / 2) <= canvas.height * MAX_OFF_CENTER_SHARE
-  );
+function focusRowAt(canvas: HTMLElement | null, graph: MapGraph, at: XYPosition): void {
+  const row = graph.nodes.find(({ position }) => position.x === at.x && position.y === at.y);
+  if (!row) return;
+  requestAnimationFrame(() => {
+    canvas
+      ?.querySelector<HTMLElement>(`[data-id="${CSS.escape(row.id)}"] :is(button, a)`)
+      ?.focus({ preventScroll: true });
+  });
 }
 
-function within(nodeId: string, rootId: string): boolean {
-  return rootId === "" || nodeId === rootId || nodeId.startsWith(`${rootId}/`);
-}
-
-function boxOf(nodes: MapNode[], rootId: string): Box | null {
-  let left = Infinity;
-  let top = Infinity;
-  let right = -Infinity;
-  let bottom = -Infinity;
-  for (const node of nodes) {
-    if (!within(node.id, rootId)) continue;
-    left = Math.min(left, node.position.x);
-    top = Math.min(top, node.position.y);
-    right = Math.max(right, node.position.x + (node.width ?? 0));
-    bottom = Math.max(bottom, node.position.y + (node.height ?? 0));
-  }
-  return left === Infinity ? null : { x: left, y: top, width: right - left, height: bottom - top };
+function withLinksLit(
+  graph: MapGraph,
+  pointed: string | null,
+): { nodes: MapNode[]; edges: Edge[] } {
+  const lit = new Set<string>();
+  const linked = new Map<string, Set<string>>();
+  const edges = graph.edges.map((edge) => {
+    if (
+      edge.type !== LINK_EDGE ||
+      pointed === null ||
+      (edge.source !== pointed && edge.target !== pointed)
+    ) {
+      return edge;
+    }
+    lit.add(edge.source);
+    lit.add(edge.target);
+    const names = linked.get(edge.target) ?? new Set<string>();
+    for (const name of (edge.data as LinkData).resources) names.add(name);
+    linked.set(edge.target, names);
+    return { ...edge, className: cn(edge.className, "map-lit") };
+  });
+  if (lit.size === 0) return graph;
+  const nodes = graph.nodes.map((node): MapNode => {
+    if (!lit.has(node.id)) return node;
+    const count = linked.get(node.id)?.size;
+    const data =
+      count && (node.type === "data" || node.type === "kind" || node.type === "more")
+        ? { ...node.data, linked: count }
+        : node.data;
+    return { ...node, className: "map-lit", data } as MapNode;
+  });
+  return { nodes, edges };
 }

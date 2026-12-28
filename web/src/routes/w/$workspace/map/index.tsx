@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
@@ -7,16 +7,21 @@ import { Notice } from "@/components/shared/Notice";
 import { PanelError } from "@/components/shared/PanelError";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { Schemas } from "@/lib/api/client";
+import { workspaceActivityQueryOptions } from "@/lib/queries/apps";
 import { mapsQueryOptions, queuesQueryOptions } from "@/lib/queries/collections";
 import { liveContainersQueryOptions } from "@/lib/queries/containers";
 import { databasesQueryOptions } from "@/lib/queries/databases";
 import { workloadsQueryOptions } from "@/lib/queries/deployments";
-import { selectInfiniteList } from "@/lib/queries/infinite-list";
-import { disksQueryOptions, secretsQueryOptions, volumesQueryOptions } from "@/lib/queries/storage";
+import {
+  allDisksQueryOptions,
+  secretsQueryOptions,
+  volumesQueryOptions,
+} from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { useLingeringContainers } from "./-components/lingering";
-import type { MapDepth, Resource, WorkspaceContents } from "./-components/graph";
+import type { Resource, WorkspaceContents } from "./-components/graph";
 import { WorkspaceMap } from "./-components/WorkspaceMap";
 
 export const Route = createFileRoute("/w/$workspace/map/")({
@@ -26,11 +31,12 @@ export const Route = createFileRoute("/w/$workspace/map/")({
 
 function MapPage() {
   const { workspace } = useWorkspace();
-  const [depth, setDepth] = useState<MapDepth>(2);
   const workloads = useQuery(workloadsQueryOptions(workspace.name));
-  const live = useQuery(liveContainersQueryOptions(workspace.name, depth > 1));
+  const live = useQuery(liveContainersQueryOptions(workspace.name));
   const containers = useLingeringContainers(live.data);
   const resources = useResources(workspace.name);
+  const activity = useQuery(workspaceActivityQueryOptions(workspace.name));
+  const failedTasks = useMemo(() => failedByApp(activity.data), [activity.data]);
 
   const contents = useMemo(
     (): WorkspaceContents | undefined =>
@@ -41,10 +47,17 @@ function MapPage() {
         workloads: workloads.data,
         containers,
         resources: resources.data,
+        failedTasks,
       },
-    [workspace, workloads.data, containers, resources.data],
+    [workspace, workloads.data, containers, resources.data, failedTasks],
   );
-  const error = workloads.error ?? live.error;
+  const failed = [
+    ...(workloads.error ? ["workloads"] : []),
+    ...(live.error ? ["containers"] : []),
+    ...resources.failed,
+    ...(activity.isFetched && !activity.data ? ["failed tasks"] : []),
+  ];
+  const error = contents ? null : (workloads.error ?? live.error);
 
   return (
     <WorkspacePage title="Map" contentClassName="panel relative rounded-md">
@@ -53,14 +66,23 @@ function MapPage() {
       ) : contents === undefined ? (
         <MapSkeleton />
       ) : (
-        <WorkspaceMap contents={contents} depth={depth} onDepthChange={setDepth} />
+        <WorkspaceMap key={workspace.id} contents={contents} />
       )}
-      {contents && resources.failed.length > 0 ? (
+      {contents && failed.length > 0 ? (
         <Notice tone="danger" className="absolute top-3 left-3 text-xs">
-          Could not load {resources.failed.join(", ")}. Reload the page to try again.
+          Could not load {failed.join(", ")}. Reload the page to try again.
         </Notice>
       ) : null}
     </WorkspacePage>
+  );
+}
+
+function failedByApp(activity: Schemas["TaskActivity"] | undefined): ReadonlyMap<string, number> {
+  return new Map(
+    activity?.series.map((series) => [
+      series.app,
+      series.buckets.reduce((total, bucket) => total + bucket.status_counts.failed, 0),
+    ]),
   );
 }
 
@@ -69,24 +91,15 @@ type Resources = { data?: Resource[]; failed: string[] };
 function useResources(workspace: string): Resources {
   const databases = useQuery(databasesQueryOptions(workspace));
   const volumes = useQuery(volumesQueryOptions(workspace));
-  const disks = useInfiniteQuery(disksQueryOptions(workspace));
+  const disks = useQuery(allDisksQueryOptions(workspace));
   const secrets = useQuery(secretsQueryOptions(workspace));
   const maps = useQuery(mapsQueryOptions(workspace));
   const queues = useQuery(queuesQueryOptions(workspace));
-  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = disks;
-  useEffect(() => {
-    if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
-  }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
-  const allDisks = useMemo(
-    () => (disks.data && !hasNextPage ? selectInfiniteList(disks.data, false).items : undefined),
-    [disks.data, hasNextPage],
-  );
-
   return useMemo((): Resources => {
     const lists = [
       {
         label: "databases",
-        error: databases.error,
+        settled: databases.isFetched,
         items: databases.data?.map((database): Resource => ({
           kind: "database",
           name: database.name,
@@ -95,7 +108,7 @@ function useResources(workspace: string): Resources {
       },
       {
         label: "volumes",
-        error: volumes.error,
+        settled: volumes.isFetched,
         items: volumes.data?.map((volume): Resource => ({
           kind: "volume",
           name: volume.name,
@@ -104,12 +117,12 @@ function useResources(workspace: string): Resources {
       },
       {
         label: "disks",
-        error: disks.error,
-        items: allDisks?.map((disk): Resource => ({ kind: "disk", name: disk.name, disk })),
+        settled: disks.isFetched,
+        items: disks.data?.map((disk): Resource => ({ kind: "disk", name: disk.name, disk })),
       },
       {
         label: "secrets",
-        error: secrets.error,
+        settled: secrets.isFetched,
         items: secrets.data?.map((secret): Resource => ({
           kind: "secret",
           name: secret.name,
@@ -118,31 +131,31 @@ function useResources(workspace: string): Resources {
       },
       {
         label: "maps",
-        error: maps.error,
+        settled: maps.isFetched,
         items: maps.data?.map((map): Resource => ({ kind: "map", name: map.name, map })),
       },
       {
         label: "queues",
-        error: queues.error,
+        settled: queues.isFetched,
         items: queues.data?.map((queue): Resource => ({ kind: "queue", name: queue.name, queue })),
       },
     ];
-    const failed = lists.filter((list) => !list.items && list.error).map((list) => list.label);
-    if (lists.some((list) => !list.items && !list.error)) return { failed };
+    const failed = lists.filter((list) => list.settled && !list.items).map((list) => list.label);
+    if (lists.some((list) => !list.settled)) return { failed };
     return { data: lists.flatMap((list) => list.items ?? []), failed };
   }, [
     databases.data,
-    databases.error,
+    databases.isFetched,
     volumes.data,
-    volumes.error,
-    allDisks,
-    disks.error,
+    volumes.isFetched,
+    disks.data,
+    disks.isFetched,
     secrets.data,
-    secrets.error,
+    secrets.isFetched,
     maps.data,
-    maps.error,
+    maps.isFetched,
     queues.data,
-    queues.error,
+    queues.isFetched,
   ]);
 }
 
