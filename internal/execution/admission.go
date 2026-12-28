@@ -126,14 +126,17 @@ func (e *Execution) SubmitInTx(ctx context.Context, tx pgx.Tx, req SubmitRequest
 	var tasks []Task
 	err := func() error {
 		q := e.queries.WithTx(tx)
-		fn, err := q.LockFunctionForSubmit(ctx, LockFunctionForSubmitParams{
+		if err := q.LockFunction(ctx, LockFunctionParams{WorkspaceID: uuid.UUID(req.Workspace), AppName: req.App, Name: req.Function}); err != nil {
+			return fmt.Errorf("lock function: %w", err)
+		}
+		fn, err := q.FunctionForSubmit(ctx, FunctionForSubmitParams{
 			WorkspaceID: uuid.UUID(req.Workspace), AppName: req.App, Name: req.Function, ReleaseID: req.Release,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("lock function: %w", err)
+			return fmt.Errorf("read function: %w", err)
 		}
 		kind := ReleaseDeployed
 		if req.Release != nil {
@@ -369,12 +372,19 @@ func (e *Execution) lockUpstreamInIDOrder(ctx context.Context, q *Queries, works
 	}
 	statuses := make(map[uuid.UUID]upstreamState, len(rows))
 	for _, row := range rows {
-		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status), hasResult: row.HasResult, resultBytes: row.ResultBytes}
+		statuses[row.ID] = upstreamState{status: TaskStatus(row.Status)}
 	}
 	for _, id := range upstream {
 		if _, ok := statuses[id]; !ok {
 			return nil, unknownTask("upstream", TaskID(id))
 		}
+	}
+	results, err := q.ResultSizes(ctx, upstream)
+	if err != nil {
+		return nil, fmt.Errorf("read upstream results: %w", err)
+	}
+	for _, result := range results {
+		statuses[result.TaskID] = upstreamState{status: statuses[result.TaskID].status, hasResult: true, resultBytes: result.Bytes}
 	}
 	return statuses, nil
 }

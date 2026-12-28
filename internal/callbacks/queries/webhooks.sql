@@ -1,10 +1,8 @@
--- name: LockWorkspaceWebhooks :one
--- Locks the workspace's webhooks for a create, which the limit counts, and
--- returns how many there are.
-select (select count(*) from webhooks h where h.workspace_id = w.id)::int as webhooks
-from workspaces w
-where w.id = @workspace_id
-for update of w;
+-- name: LockWorkspace :exec
+select 1 from workspaces where id = @id for update;
+
+-- name: CountWebhooks :one
+select count(*) from webhooks where workspace_id = @workspace_id;
 
 -- name: InsertWebhook :one
 insert into webhooks (workspace_id, apps, url, events, description, enabled)

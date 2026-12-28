@@ -88,14 +88,16 @@ where id = @id and automatic and state = 'available';
 select s.id, s.release_id, s.state from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id
 for share of s;
 
--- name: LockSnapshotForDelete :one
+-- name: LockSnapshot :exec
+select 1 from memory_snapshots where id = @id and workspace_id = @workspace_id for update;
+
+-- name: SnapshotForDelete :one
 select s.state, exists (
     select 1 from containers c
     where c.release_id = s.release_id and c.state in ('pending', 'starting')
       and (c.snapshot_id = s.id or (s.automatic and c.snapshot_id is null and c.purpose = 'serve'))
 ) as restoring
-from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id
-for update of s;
+from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id;
 
 -- name: SnapshotsOfDeletedWorkloads :many
 select s.id, s.workspace_id

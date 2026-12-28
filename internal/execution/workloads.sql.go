@@ -623,49 +623,6 @@ func (q *Queries) ListSandboxes(ctx context.Context, arg ListSandboxesParams) ([
 	return items, nil
 }
 
-const lockPodWorkload = `-- name: LockPodWorkload :one
-select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
-       (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
-       coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
-from workloads w
-join apps a on a.id = w.app_id
-left join releases r on r.id = w.active_release_id
-where w.id = $1 and a.workspace_id = $2
-for update of w
-`
-
-type LockPodWorkloadParams struct {
-	ID          uuid.UUID
-	WorkspaceID uuid.UUID
-}
-
-type LockPodWorkloadRow struct {
-	ID              uuid.UUID
-	Kind            string
-	DesiredState    string
-	AppName         string
-	AppState        string
-	ActiveReleaseID *uuid.UUID
-	HasDisks        bool
-	AlwaysOn        bool
-}
-
-func (q *Queries) LockPodWorkload(ctx context.Context, arg LockPodWorkloadParams) (LockPodWorkloadRow, error) {
-	row := q.db.QueryRow(ctx, lockPodWorkload, arg.ID, arg.WorkspaceID)
-	var i LockPodWorkloadRow
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.DesiredState,
-		&i.AppName,
-		&i.AppState,
-		&i.ActiveReleaseID,
-		&i.HasDisks,
-		&i.AlwaysOn,
-	)
-	return i, err
-}
-
 const lockShellContainers = `-- name: LockShellContainers :exec
 select id from containers
 where id = any($1::uuid[]) and purpose = 'shell'
@@ -675,6 +632,15 @@ for update
 
 func (q *Queries) LockShellContainers(ctx context.Context, containerIds []uuid.UUID) error {
 	_, err := q.db.Exec(ctx, lockShellContainers, containerIds)
+	return err
+}
+
+const lockWorkload = `-- name: LockWorkload :exec
+select 1 from workloads where id = $1 for update
+`
+
+func (q *Queries) LockWorkload(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockWorkload, id)
 	return err
 }
 
@@ -990,6 +956,48 @@ func (q *Queries) PodState(ctx context.Context, workloadID uuid.UUID) (PodStateR
 	row := q.db.QueryRow(ctx, podState, workloadID)
 	var i PodStateRow
 	err := row.Scan(&i.Replicas, &i.WokenAt, &i.Parked)
+	return i, err
+}
+
+const podWorkload = `-- name: PodWorkload :one
+select w.id, w.kind, w.desired_state, a.name as app_name, a.state as app_state, w.active_release_id,
+       (jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb)) > 0)::bool as has_disks,
+       coalesce((r.spec ->> 'keep_warm_seconds')::int = -1, false)::bool as always_on
+from workloads w
+join apps a on a.id = w.app_id
+left join releases r on r.id = w.active_release_id
+where w.id = $1 and a.workspace_id = $2
+`
+
+type PodWorkloadParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type PodWorkloadRow struct {
+	ID              uuid.UUID
+	Kind            string
+	DesiredState    string
+	AppName         string
+	AppState        string
+	ActiveReleaseID *uuid.UUID
+	HasDisks        bool
+	AlwaysOn        bool
+}
+
+func (q *Queries) PodWorkload(ctx context.Context, arg PodWorkloadParams) (PodWorkloadRow, error) {
+	row := q.db.QueryRow(ctx, podWorkload, arg.ID, arg.WorkspaceID)
+	var i PodWorkloadRow
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.DesiredState,
+		&i.AppName,
+		&i.AppState,
+		&i.ActiveReleaseID,
+		&i.HasDisks,
+		&i.AlwaysOn,
+	)
 	return i, err
 }
 

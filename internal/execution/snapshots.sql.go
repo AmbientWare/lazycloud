@@ -230,31 +230,18 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 	return i, err
 }
 
-const lockSnapshotForDelete = `-- name: LockSnapshotForDelete :one
-select s.state, exists (
-    select 1 from containers c
-    where c.release_id = s.release_id and c.state in ('pending', 'starting')
-      and (c.snapshot_id = s.id or (s.automatic and c.snapshot_id is null and c.purpose = 'serve'))
-) as restoring
-from memory_snapshots s where s.id = $1 and s.workspace_id = $2
-for update of s
+const lockSnapshot = `-- name: LockSnapshot :exec
+select 1 from memory_snapshots where id = $1 and workspace_id = $2 for update
 `
 
-type LockSnapshotForDeleteParams struct {
+type LockSnapshotParams struct {
 	ID          uuid.UUID
 	WorkspaceID uuid.UUID
 }
 
-type LockSnapshotForDeleteRow struct {
-	State     string
-	Restoring bool
-}
-
-func (q *Queries) LockSnapshotForDelete(ctx context.Context, arg LockSnapshotForDeleteParams) (LockSnapshotForDeleteRow, error) {
-	row := q.db.QueryRow(ctx, lockSnapshotForDelete, arg.ID, arg.WorkspaceID)
-	var i LockSnapshotForDeleteRow
-	err := row.Scan(&i.State, &i.Restoring)
-	return i, err
+func (q *Queries) LockSnapshot(ctx context.Context, arg LockSnapshotParams) error {
+	_, err := q.db.Exec(ctx, lockSnapshot, arg.ID, arg.WorkspaceID)
+	return err
 }
 
 const lockSnapshotSource = `-- name: LockSnapshotSource :one
@@ -429,6 +416,32 @@ func (q *Queries) RestoreSnapshot(ctx context.Context, containerID uuid.UUID) (R
 		&i.Automatic,
 		&i.WorkspaceID,
 	)
+	return i, err
+}
+
+const snapshotForDelete = `-- name: SnapshotForDelete :one
+select s.state, exists (
+    select 1 from containers c
+    where c.release_id = s.release_id and c.state in ('pending', 'starting')
+      and (c.snapshot_id = s.id or (s.automatic and c.snapshot_id is null and c.purpose = 'serve'))
+) as restoring
+from memory_snapshots s where s.id = $1 and s.workspace_id = $2
+`
+
+type SnapshotForDeleteParams struct {
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+}
+
+type SnapshotForDeleteRow struct {
+	State     string
+	Restoring bool
+}
+
+func (q *Queries) SnapshotForDelete(ctx context.Context, arg SnapshotForDeleteParams) (SnapshotForDeleteRow, error) {
+	row := q.db.QueryRow(ctx, snapshotForDelete, arg.ID, arg.WorkspaceID)
+	var i SnapshotForDeleteRow
+	err := row.Scan(&i.State, &i.Restoring)
 	return i, err
 }
 

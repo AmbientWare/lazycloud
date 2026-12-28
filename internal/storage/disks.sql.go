@@ -12,6 +12,53 @@ import (
 	"github.com/google/uuid"
 )
 
+const activeDisk = `-- name: ActiveDisk :one
+select d.id, d.size_bytes, d.generation, d.index_sha256, d.holder_container_id, d.lease_token,
+       c.state as holder_state, c.stop_reason as holder_stop_reason, h.state as holder_host_state, d.released_at
+from disks d
+left join containers c on c.id = d.holder_container_id
+left join hosts h on h.id = c.host_id
+where d.workspace_id = $1 and d.name = $2 and d.state = 'active'
+`
+
+type ActiveDiskParams struct {
+	WorkspaceID uuid.UUID
+	Name        string
+}
+
+type ActiveDiskRow struct {
+	ID                uuid.UUID
+	SizeBytes         int64
+	Generation        int64
+	IndexSha256       *string
+	HolderContainerID *uuid.UUID
+	LeaseToken        []byte
+	HolderState       *string
+	HolderStopReason  *string
+	HolderHostState   *string
+	ReleasedAt        *time.Time
+}
+
+// The disk with its holder's state: the holder keeps the disk until it is
+// released or its container stopped with its host lost.
+func (q *Queries) ActiveDisk(ctx context.Context, arg ActiveDiskParams) (ActiveDiskRow, error) {
+	row := q.db.QueryRow(ctx, activeDisk, arg.WorkspaceID, arg.Name)
+	var i ActiveDiskRow
+	err := row.Scan(
+		&i.ID,
+		&i.SizeBytes,
+		&i.Generation,
+		&i.IndexSha256,
+		&i.HolderContainerID,
+		&i.LeaseToken,
+		&i.HolderState,
+		&i.HolderStopReason,
+		&i.HolderHostState,
+		&i.ReleasedAt,
+	)
+	return i, err
+}
+
 const advanceDisk = `-- name: AdvanceDisk :exec
 update disks
 set generation = $1, index_sha256 = $2, stored_bytes = stored_bytes + $3,
@@ -268,52 +315,18 @@ func (q *Queries) ListDisks(ctx context.Context, arg ListDisksParams) ([]ListDis
 	return items, nil
 }
 
-const lockActiveDisk = `-- name: LockActiveDisk :one
-select d.id, d.size_bytes, d.generation, d.index_sha256, d.holder_container_id, d.lease_token,
-       c.state as holder_state, c.stop_reason as holder_stop_reason, h.state as holder_host_state, d.released_at
-from disks d
-left join containers c on c.id = d.holder_container_id
-left join hosts h on h.id = c.host_id
-where d.workspace_id = $1 and d.name = $2 and d.state = 'active'
-for update of d
+const lockDisk = `-- name: LockDisk :exec
+select 1 from disks where workspace_id = $1 and name = $2 and state = 'active' for update
 `
 
-type LockActiveDiskParams struct {
+type LockDiskParams struct {
 	WorkspaceID uuid.UUID
 	Name        string
 }
 
-type LockActiveDiskRow struct {
-	ID                uuid.UUID
-	SizeBytes         int64
-	Generation        int64
-	IndexSha256       *string
-	HolderContainerID *uuid.UUID
-	LeaseToken        []byte
-	HolderState       *string
-	HolderStopReason  *string
-	HolderHostState   *string
-	ReleasedAt        *time.Time
-}
-
-// The disk with its holder's state: the holder keeps the disk until it is
-// released or its container stopped with its host lost.
-func (q *Queries) LockActiveDisk(ctx context.Context, arg LockActiveDiskParams) (LockActiveDiskRow, error) {
-	row := q.db.QueryRow(ctx, lockActiveDisk, arg.WorkspaceID, arg.Name)
-	var i LockActiveDiskRow
-	err := row.Scan(
-		&i.ID,
-		&i.SizeBytes,
-		&i.Generation,
-		&i.IndexSha256,
-		&i.HolderContainerID,
-		&i.LeaseToken,
-		&i.HolderState,
-		&i.HolderStopReason,
-		&i.HolderHostState,
-		&i.ReleasedAt,
-	)
-	return i, err
+func (q *Queries) LockDisk(ctx context.Context, arg LockDiskParams) error {
+	_, err := q.db.Exec(ctx, lockDisk, arg.WorkspaceID, arg.Name)
+	return err
 }
 
 const lockLeasedDisk = `-- name: LockLeasedDisk :one

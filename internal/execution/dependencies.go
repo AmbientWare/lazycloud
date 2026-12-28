@@ -46,23 +46,7 @@ func (e *Execution) resolveDependents(ctx context.Context, tx pgx.Tx, upstream [
 	}
 	q := e.queries.WithTx(tx)
 	if outcome == upstreamUnsuccessful {
-		closure, err := q.LockDependentClosure(ctx, upstream)
-		if err != nil {
-			return fmt.Errorf("lock dependents: %w", err)
-		}
-		if len(closure) == 0 {
-			return nil
-		}
-		message := "an upstream task failed or was cancelled"
-		if len(upstream) == 1 {
-			message = fmt.Sprintf("upstream task %s failed or was cancelled", upstream[0])
-		}
-		ids := make([]uuid.UUID, len(closure))
-		releases := make([]uuid.UUID, len(closure))
-		for n, row := range closure {
-			ids[n], releases[n] = row.ID, row.ReleaseID
-		}
-		return e.failQueued(ctx, tx, ids, releases, Failure{Kind: FailureDependencyFailed, Message: message}, dependentsCovered)
+		return e.failDependents(ctx, tx, upstream)
 	}
 
 	dependents, err := q.LockQueuedDependents(ctx, upstream)
@@ -98,6 +82,34 @@ func (e *Execution) resolveDependents(ctx context.Context, tx pgx.Tx, upstream [
 		return err
 	}
 	return database.NotifyAll(ctx, tx, database.ChannelExecution, ready)
+}
+
+// failDependents fails every queued task that waits on upstream, directly or
+// through others. A task submitted onto one of them commits before its lock is
+// had here, and shows only to a statement that begins after, so the search
+// repeats until it finds none.
+func (e *Execution) failDependents(ctx context.Context, tx pgx.Tx, upstream []uuid.UUID) error {
+	message := "an upstream task failed or was cancelled"
+	if len(upstream) == 1 {
+		message = fmt.Sprintf("upstream task %s failed or was cancelled", upstream[0])
+	}
+	for {
+		closure, err := e.queries.WithTx(tx).LockDependentClosure(ctx, upstream)
+		if err != nil {
+			return fmt.Errorf("lock dependents: %w", err)
+		}
+		if len(closure) == 0 {
+			return nil
+		}
+		ids := make([]uuid.UUID, len(closure))
+		releases := make([]uuid.UUID, len(closure))
+		for n, row := range closure {
+			ids[n], releases[n] = row.ID, row.ReleaseID
+		}
+		if err := e.failQueued(ctx, tx, ids, releases, Failure{Kind: FailureDependencyFailed, Message: message}, dependentsCovered); err != nil {
+			return err
+		}
+	}
 }
 
 func (e *Execution) failQueued(ctx context.Context, tx pgx.Tx, ids, releases []uuid.UUID, failure Failure, cascade dependentCascade) error {

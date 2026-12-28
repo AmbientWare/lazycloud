@@ -55,7 +55,18 @@ func (h holder) status() apitypes.DiskStatus {
 	return apitypes.Attached
 }
 
-func lockedHolder(d LockActiveDiskRow) holder {
+func holdDisk(ctx context.Context, q *Queries, workspace uuid.UUID, name string) (ActiveDiskRow, error) {
+	if err := q.LockDisk(ctx, LockDiskParams{WorkspaceID: workspace, Name: name}); err != nil {
+		return ActiveDiskRow{}, fmt.Errorf("lock disk: %w", err)
+	}
+	disk, err := q.ActiveDisk(ctx, ActiveDiskParams{WorkspaceID: workspace, Name: name})
+	if err != nil {
+		return ActiveDiskRow{}, fmt.Errorf("read disk: %w", err)
+	}
+	return disk, nil
+}
+
+func lockedHolder(d ActiveDiskRow) holder {
 	return holder{d.HolderContainerID, d.HolderState, d.HolderStopReason, d.HolderHostState, d.ReleasedAt != nil}
 }
 
@@ -140,9 +151,9 @@ func (s *Storage) AcquireDisk(ctx context.Context, host compute.HostID, containe
 		if err := q.InsertDisk(ctx, InsertDiskParams{WorkspaceID: declared.WorkspaceID, Name: name, SizeBytes: declared.SizeBytes}); err != nil {
 			return fmt.Errorf("create disk: %w", err)
 		}
-		disk, err := q.LockActiveDisk(ctx, LockActiveDiskParams{WorkspaceID: declared.WorkspaceID, Name: name})
+		disk, err := holdDisk(ctx, q, declared.WorkspaceID, name)
 		if err != nil {
-			return fmt.Errorf("lock disk: %w", err)
+			return err
 		}
 		token := disk.LeaseToken
 		mine := disk.HolderContainerID != nil && *disk.HolderContainerID == container
@@ -411,12 +422,12 @@ func (s *Storage) GetDisk(ctx context.Context, workspace identity.WorkspaceID, n
 func (s *Storage) DeleteDisk(ctx context.Context, workspace identity.WorkspaceID, name string) error {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		disk, err := q.LockActiveDisk(ctx, LockActiveDiskParams{WorkspaceID: uuid.UUID(workspace), Name: name})
+		disk, err := holdDisk(ctx, q, uuid.UUID(workspace), name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
-			return fmt.Errorf("lock disk: %w", err)
+			return err
 		}
 		if lockedHolder(disk).held() {
 			return conflict("stop container %s before deleting disk %s", *disk.HolderContainerID, name)

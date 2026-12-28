@@ -8,7 +8,14 @@ select id::text from ordered
 where not hold_workspace_image(@workspace_id::uuid, id, nullif(ref, ''))
 limit 1;
 
--- name: LockFunctionForSubmit :one
+-- name: LockFunction :exec
+select 1 from workloads w
+join apps a on a.id = w.app_id
+where a.workspace_id = @workspace_id and a.name = @app_name
+  and w.kind = 'function' and w.name = @name and w.desired_state <> 'deleted'
+for update of w;
+
+-- name: FunctionForSubmit :one
 select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
        r.id as release_id, r.version, r.spec,
        (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live
@@ -17,8 +24,7 @@ join apps a on a.id = w.app_id
 join releases r on r.id = coalesce(sqlc.narg(release_id)::uuid, w.active_release_id) and r.workload_id = w.id
 left join previews p on p.release_id = r.id
 where a.workspace_id = @workspace_id and a.name = @app_name and a.state <> 'deleted'
-  and w.kind = 'function' and w.name = @name and w.desired_state <> 'deleted'
-for update of w;
+  and w.kind = 'function' and w.name = @name and w.desired_state <> 'deleted';
 
 -- name: CountQueuedTasks :one
 select count(*) from tasks where workload_id = @workload_id and status = 'queued';
@@ -30,13 +36,13 @@ select count(*)::int from containers where release_id = @release_id::uuid and st
 -- FOR SHARE holds each upstream's status until the submit commits, so an
 -- upstream either finished before and is read here, or finishes after and
 -- sees the new dependency rows.
-select t.id, t.status, (r.task_id is not null)::bool as has_result,
-       coalesce(octet_length(r.data), 0)::bigint as result_bytes
-from tasks t
-left join task_results r on r.task_id = t.id
-where t.id = any(@ids::uuid[]) and t.workspace_id = @workspace_id
-order by t.id
-for share of t;
+select id, status from tasks
+where id = any(@ids::uuid[]) and workspace_id = @workspace_id
+order by id
+for share;
+
+-- name: ResultSizes :many
+select task_id, octet_length(data)::bigint as bytes from task_results where task_id = any(@task_ids::uuid[]);
 
 -- name: ParentTask :one
 select t.id, t.root_task_id, r.submitted_by

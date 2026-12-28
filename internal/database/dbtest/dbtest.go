@@ -314,6 +314,27 @@ func WaitForLockWaitsOr(t testing.TB, pool *pgxpool.Pool, want int, done func() 
 	})
 }
 
+// DecideDuring runs decide while change is uncommitted, commits change once
+// decide waits on its locks, and returns decide's error.
+func DecideDuring(t testing.TB, pool *pgxpool.Pool, change func(pgx.Tx) error, decide func() error) error {
+	t.Helper()
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if err := change(tx); err != nil {
+		t.Fatal(err)
+	}
+	decided := make(chan error, 1)
+	go func() { decided <- decide() }()
+	WaitForLockWaits(t, pool, 1)
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return <-decided
+}
+
 // Exec runs sql in pool and fails t if it errs.
 func Exec(t testing.TB, pool *pgxpool.Pool, sql string, args ...any) {
 	t.Helper()

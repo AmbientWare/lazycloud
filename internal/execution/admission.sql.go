@@ -35,6 +35,61 @@ func (q *Queries) CountQueuedTasks(ctx context.Context, workloadID uuid.UUID) (i
 	return count, err
 }
 
+const functionForSubmit = `-- name: FunctionForSubmit :one
+select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
+       r.id as release_id, r.version, r.spec,
+       (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live
+from workloads w
+join apps a on a.id = w.app_id
+join releases r on r.id = coalesce($1::uuid, w.active_release_id) and r.workload_id = w.id
+left join previews p on p.release_id = r.id
+where a.workspace_id = $2 and a.name = $3 and a.state <> 'deleted'
+  and w.kind = 'function' and w.name = $4 and w.desired_state <> 'deleted'
+`
+
+type FunctionForSubmitParams struct {
+	ReleaseID   *uuid.UUID
+	WorkspaceID uuid.UUID
+	AppName     string
+	Name        string
+}
+
+type FunctionForSubmitRow struct {
+	ID           uuid.UUID
+	Name         string
+	DesiredState string
+	AppName      string
+	AppState     string
+	ReleaseID    uuid.UUID
+	Version      *int
+	Spec         apitypes.WorkloadSpec
+	Preview      bool
+	PreviewLive  bool
+}
+
+func (q *Queries) FunctionForSubmit(ctx context.Context, arg FunctionForSubmitParams) (FunctionForSubmitRow, error) {
+	row := q.db.QueryRow(ctx, functionForSubmit,
+		arg.ReleaseID,
+		arg.WorkspaceID,
+		arg.AppName,
+		arg.Name,
+	)
+	var i FunctionForSubmitRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.DesiredState,
+		&i.AppName,
+		&i.AppState,
+		&i.ReleaseID,
+		&i.Version,
+		&i.Spec,
+		&i.Preview,
+		&i.PreviewLive,
+	)
+	return i, err
+}
+
 const insertDependencies = `-- name: InsertDependencies :exec
 insert into task_dependencies (task_id, depends_on)
 select unnest($1::uuid[]), unnest($2::uuid[])
@@ -125,70 +180,30 @@ func (q *Queries) InsertTasks(ctx context.Context, arg InsertTasksParams) ([]Ins
 	return items, nil
 }
 
-const lockFunctionForSubmit = `-- name: LockFunctionForSubmit :one
-select w.id, w.name, w.desired_state, a.name as app_name, a.state as app_state,
-       r.id as release_id, r.version, r.spec,
-       (p.release_id is not null)::bool as preview, coalesce(preview_live(p), false)::bool as preview_live
-from workloads w
+const lockFunction = `-- name: LockFunction :exec
+select 1 from workloads w
 join apps a on a.id = w.app_id
-join releases r on r.id = coalesce($1::uuid, w.active_release_id) and r.workload_id = w.id
-left join previews p on p.release_id = r.id
-where a.workspace_id = $2 and a.name = $3 and a.state <> 'deleted'
-  and w.kind = 'function' and w.name = $4 and w.desired_state <> 'deleted'
+where a.workspace_id = $1 and a.name = $2
+  and w.kind = 'function' and w.name = $3 and w.desired_state <> 'deleted'
 for update of w
 `
 
-type LockFunctionForSubmitParams struct {
-	ReleaseID   *uuid.UUID
+type LockFunctionParams struct {
 	WorkspaceID uuid.UUID
 	AppName     string
 	Name        string
 }
 
-type LockFunctionForSubmitRow struct {
-	ID           uuid.UUID
-	Name         string
-	DesiredState string
-	AppName      string
-	AppState     string
-	ReleaseID    uuid.UUID
-	Version      *int
-	Spec         apitypes.WorkloadSpec
-	Preview      bool
-	PreviewLive  bool
-}
-
-func (q *Queries) LockFunctionForSubmit(ctx context.Context, arg LockFunctionForSubmitParams) (LockFunctionForSubmitRow, error) {
-	row := q.db.QueryRow(ctx, lockFunctionForSubmit,
-		arg.ReleaseID,
-		arg.WorkspaceID,
-		arg.AppName,
-		arg.Name,
-	)
-	var i LockFunctionForSubmitRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.DesiredState,
-		&i.AppName,
-		&i.AppState,
-		&i.ReleaseID,
-		&i.Version,
-		&i.Spec,
-		&i.Preview,
-		&i.PreviewLive,
-	)
-	return i, err
+func (q *Queries) LockFunction(ctx context.Context, arg LockFunctionParams) error {
+	_, err := q.db.Exec(ctx, lockFunction, arg.WorkspaceID, arg.AppName, arg.Name)
+	return err
 }
 
 const lockUpstreamTasks = `-- name: LockUpstreamTasks :many
-select t.id, t.status, (r.task_id is not null)::bool as has_result,
-       coalesce(octet_length(r.data), 0)::bigint as result_bytes
-from tasks t
-left join task_results r on r.task_id = t.id
-where t.id = any($1::uuid[]) and t.workspace_id = $2
-order by t.id
-for share of t
+select id, status from tasks
+where id = any($1::uuid[]) and workspace_id = $2
+order by id
+for share
 `
 
 type LockUpstreamTasksParams struct {
@@ -197,10 +212,8 @@ type LockUpstreamTasksParams struct {
 }
 
 type LockUpstreamTasksRow struct {
-	ID          uuid.UUID
-	Status      string
-	HasResult   bool
-	ResultBytes int64
+	ID     uuid.UUID
+	Status string
 }
 
 // FOR SHARE holds each upstream's status until the submit commits, so an
@@ -215,12 +228,7 @@ func (q *Queries) LockUpstreamTasks(ctx context.Context, arg LockUpstreamTasksPa
 	var items []LockUpstreamTasksRow
 	for rows.Next() {
 		var i LockUpstreamTasksRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Status,
-			&i.HasResult,
-			&i.ResultBytes,
-		); err != nil {
+		if err := rows.Scan(&i.ID, &i.Status); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -278,4 +286,33 @@ func (q *Queries) ParentTask(ctx context.Context, arg ParentTaskParams) (ParentT
 	var i ParentTaskRow
 	err := row.Scan(&i.ID, &i.RootTaskID, &i.SubmittedBy)
 	return i, err
+}
+
+const resultSizes = `-- name: ResultSizes :many
+select task_id, octet_length(data)::bigint as bytes from task_results where task_id = any($1::uuid[])
+`
+
+type ResultSizesRow struct {
+	TaskID uuid.UUID
+	Bytes  int64
+}
+
+func (q *Queries) ResultSizes(ctx context.Context, taskIds []uuid.UUID) ([]ResultSizesRow, error) {
+	rows, err := q.db.Query(ctx, resultSizes, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ResultSizesRow
+	for rows.Next() {
+		var i ResultSizesRow
+		if err := rows.Scan(&i.TaskID, &i.Bytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
