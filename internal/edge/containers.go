@@ -24,20 +24,16 @@ type workloadState struct {
 	servingLine      *time.Timer
 }
 
-// lineKey is what a request waits for: a release, by its own version or as
-// the latest, or one container. Requests alike in it wait in one line.
 type lineKey struct {
 	release, container uuid.UUID
 	latest             bool
 }
 
-// place is a waiting request's position. Numbers order the requests of a
-// workload, and one a container turned away keeps its own.
 type place struct {
-	target target
-	number uint64
-	served chan struct{}
-	lease  *lease
+	target  target
+	arrival uint64
+	served  chan struct{}
+	lease   *lease
 }
 
 type slot struct {
@@ -185,7 +181,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 	defer func() {
 		if mine != nil {
 			e.mu.Lock()
-			e.leaveLineLocked(ws, mine)
+			e.giveUpPlaceLocked(ws, mine)
 			e.mu.Unlock()
 		}
 	}()
@@ -202,7 +198,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 		}
 		if turnedAway != nil {
 			if turnedAway.place != nil {
-				mine = &place{target: t, number: turnedAway.place.number}
+				mine = &place{target: t, arrival: turnedAway.place.arrival}
 				load = e.joinLineLocked(ws, mine)
 			}
 			turnedAway.turnedAwayLocked()
@@ -233,8 +229,8 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 				e.mu.Unlock()
 				return nil, errTooManyWait
 			}
-			e.places++
-			mine = &place{target: t, number: e.places}
+			e.arrivals++
+			mine = &place{target: t, arrival: e.arrivals}
 			load = e.joinLineLocked(ws, mine)
 			e.serveLinesLocked(ws)
 		}
@@ -283,13 +279,12 @@ func (t target) line() lineKey {
 func (e *Edge) joinLineLocked(ws *workloadState, p *place) *releaseLoad {
 	p.served = make(chan struct{})
 	key := p.target.line()
-	at, _ := slices.BinarySearchFunc(ws.lines[key], p, func(a, b *place) int { return cmp.Compare(a.number, b.number) })
+	at, _ := slices.BinarySearchFunc(ws.lines[key], p, func(a, b *place) int { return cmp.Compare(a.arrival, b.arrival) })
 	ws.lines[key] = slices.Insert(ws.lines[key], at, p)
 	return e.countLocked(p.target.release, func(l *releaseLoad) { l.waiting++ })
 }
 
-// leaveLineLocked gives back the slot p was served, or its place in line.
-func (e *Edge) leaveLineLocked(ws *workloadState, p *place) {
+func (e *Edge) giveUpPlaceLocked(ws *workloadState, p *place) {
 	if p.lease != nil {
 		p.lease.endLocked()
 		return
@@ -312,17 +307,13 @@ func (e *Edge) takeLocked(ws *workloadState, s *slot, t target) *lease {
 	return &lease{e: e, ws: ws, slot: s, load: load}
 }
 
-// serveLinesLocked gives every free slot to the longest waiting request it
-// can serve, so after it a free slot is one no waiting request can take. It
-// wakes only the requests it serves, and runs again when a container that
-// turned a request away is offered requests again.
 func (e *Edge) serveLinesLocked(ws *workloadState) {
 	now := time.Now()
 	for {
 		var first *place
 		var free *slot
 		for _, line := range ws.lines {
-			if first != nil && line[0].number > first.number {
+			if first != nil && line[0].arrival > first.arrival {
 				continue
 			}
 			if s, _ := e.pickLocked(ws, line[0].target, now); s != nil {
@@ -337,7 +328,7 @@ func (e *Edge) serveLinesLocked(ws *workloadState) {
 		first.lease.place = first
 		close(first.served)
 	}
-	if until := avoidedUntilLocked(ws, now); len(ws.lines) > 0 && !until.IsZero() && ws.servingLine == nil {
+	if until := nextOfferedAtLocked(ws, now); len(ws.lines) > 0 && !until.IsZero() && ws.servingLine == nil {
 		ws.servingLine = time.AfterFunc(time.Until(until), func() {
 			e.mu.Lock()
 			defer e.mu.Unlock()
@@ -393,9 +384,7 @@ func servingPredecessorLocked(ws *workloadState, active *int) (int, bool) {
 	return newestOlder, newestOlder > 0
 }
 
-// avoidedUntilLocked is when the next container that turned a request away
-// is offered requests again.
-func avoidedUntilLocked(ws *workloadState, now time.Time) time.Time {
+func nextOfferedAtLocked(ws *workloadState, now time.Time) time.Time {
 	var until time.Time
 	for _, s := range ws.containers {
 		if s.busyUntil.After(now) && (until.IsZero() || s.busyUntil.Before(until)) {

@@ -96,14 +96,19 @@ func TestFollowLogsEndsWhenTaskFinishes(t *testing.T) {
 	line := func(data string) LogLine {
 		return LogLine{Attempt: attempt, Stream: LogStdout, Data: data, Time: time.Now()}
 	}
-	if err := e.AppendLogs(t.Context(), host, container, []LogLine{line("one\n"), line("two\x00\n")}); err != nil {
-		t.Fatal(err)
-	}
-
 	source := LogSource{Kind: LogsOfTask, ID: uuid.UUID(tasks[0].ID)}
 	following, stop := context.WithTimeout(t.Context(), testkit.WaitLimit)
 	defer stop()
 	beat, blanks := errors.New("a heartbeat"), 0
+	if err := e.StreamLogs(following, l, f.workspace, source, LogQuery{Follow: true, Heartbeat: untilWoken}, func([]LogEntry) error {
+		return beat
+	}); !errors.Is(err, beat) {
+		t.Fatalf("a followed stream of a silent task ended with %v, want an empty batch at once", err)
+	}
+	if err := e.AppendLogs(t.Context(), host, container, []LogLine{line("one\n"), line("two\x00\n")}); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := e.StreamLogs(following, l, f.workspace, source, LogQuery{Follow: true, Heartbeat: 10 * time.Millisecond}, func(batch []LogEntry) error {
 		if len(batch) == 0 {
 			blanks++

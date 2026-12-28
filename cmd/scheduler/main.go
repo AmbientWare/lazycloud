@@ -240,7 +240,6 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	group.Go(func() error { return p.watch(ctx, exec.HasLiveWork, liveWake, logger) })
 	group.Go(func() error { return tel.ServeMetrics(ctx, logger) })
 	var planRetryAt, hostWatchedAt time.Time
-	var fleetRerunAt, launchRerunAt *time.Time
 	loops := []loop{
 		{name: "metrics_rollup", cadence: cadence{every: t.rollup}, watch: tracked, pass: func(ctx context.Context) bool {
 			result, err := obs.RollUp(ctx)
@@ -306,33 +305,16 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 				hostWatchedAt = time.Now()
 				return pick.NilIfZero(result.Again), err
 			}),
-		{
-			name: "fleet_plan", watch: timedOnly, wake: capacityWake, also: capacityFleetWake,
-			cadence: cadence{every: t.fleet, rerun: func() *time.Time { return fleetRerunAt }},
-			pass: func(ctx context.Context) bool {
+		rerunning(loop{name: "fleet_plan", watch: timedOnly, wake: capacityWake, also: capacityFleetWake, cadence: cadence{every: t.fleet}},
+			logger, "fleet planning pass", func(ctx context.Context, logger *slog.Logger) (bool, *time.Time, error) {
 				result, err := comp.Plan(ctx, logger)
-				if err != nil {
-					logger.ErrorContext(ctx, "fleet planning pass", "error", err)
-				}
-				fleetRerunAt = nil
-				if result.BatchWait > 0 {
-					fleetRerunAt = new(time.Now().Add(result.BatchWait))
-				}
-				return result.Skipped
-			},
-		},
-		{
-			name: "fleet_launch", watch: timedOnly, wake: launchWake,
-			cadence: cadence{every: t.fleet, rerun: func() *time.Time { return launchRerunAt }},
-			pass: steps(logger, step{what: "launch pass", do: func(ctx context.Context, logger *slog.Logger) error {
+				return result.Skipped, after(result.BatchWait), err
+			}),
+		rerunning(loop{name: "fleet_launch", watch: timedOnly, wake: launchWake, cadence: cadence{every: t.fleet}},
+			logger, "launch pass", func(ctx context.Context, logger *slog.Logger) (bool, *time.Time, error) {
 				result, err := comp.Launch(ctx, logger)
-				launchRerunAt = nil
-				if result.RetryAfter > 0 {
-					launchRerunAt = new(time.Now().Add(result.RetryAfter))
-				}
-				return err
-			}}),
-		},
+				return false, after(result.RetryAfter), err
+			}),
 		{name: "fleet_hosts", cadence: cadence{every: t.fleet}, wake: fleetWake, watch: timedOnly, pass: steps(logger,
 			step{what: "reserve actuator pass", do: discard(comp.Actuate)},
 			step{what: "retire pass", do: comp.Retire},

@@ -280,7 +280,8 @@ type IDOrderedLines[E any] struct {
 // Stream passes the lines after query.After to emit in batches. Without
 // follow it ends once they are read; with follow it ends when the source
 // finished before a read that drained it, or when ctx ends, and emits an
-// empty batch whenever query.Heartbeat passes without one. Tail is not read.
+// empty batch at once while there are no lines and whenever query.Heartbeat
+// passes without one. Tail is not read.
 func (l IDOrderedLines[E]) Stream(ctx context.Context, listener *database.Listener, query LogQuery, emit func([]E) error) error {
 	query.Tail = 0
 	return streamLines(ctx, listener, 0, query, l.reader(), emit)

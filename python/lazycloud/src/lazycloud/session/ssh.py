@@ -130,8 +130,6 @@ class SshAccess:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
             )
-            # A command running beside this one may have made the key first;
-            # both then use that one.
             with suppress(FileExistsError):
                 self.paths.key.hardlink_to(staged)
         public_key = subprocess.run(

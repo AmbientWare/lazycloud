@@ -55,8 +55,7 @@ const (
 // capacity, quota or price cools the refused pool and moves the host to the
 // next pool that still holds what it was bought for, until one launches
 // or every such pool is cooling and the host fails. A rightsize tries only
-// its pool. EC2 limits how fast an account may launch in a region, so a
-// throttled launch gives up its claim and the next pass asks again.
+// its pool.
 func (c *Compute) Launch(ctx context.Context, logger *slog.Logger) (LaunchResult, error) {
 	if c.config.ServedRelease != "" {
 		release, err := c.TargetRelease(ctx)
@@ -514,7 +513,7 @@ func launchToken(h ClaimHostActionsRow, image string) string {
 }
 
 // launchRefusalFinal answers a launch's pool refusal or throttling at once
-// instead of retrying it; EC2 sends both as server faults. The next pool is
+// instead of retrying it; EC2 sends some as server faults. The next pool is
 // the retry of a refusal, and the next pass that of a throttled launch.
 type launchRefusalFinal struct{ aws.Retryer }
 

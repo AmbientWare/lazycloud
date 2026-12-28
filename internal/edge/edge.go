@@ -120,7 +120,7 @@ type routing struct {
 	versions  map[versionKey]uuid.UUID
 	workloads map[uuid.UUID]*workloadState
 	loads     map[uuid.UUID]*releaseLoad
-	places    uint64
+	arrivals  uint64
 	others    map[uuid.UUID]*otherEdges
 	misses    map[uuid.UUID]time.Time
 }
