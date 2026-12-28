@@ -26,7 +26,7 @@ from lazycloud.contracts.api import (
     WorkloadSpec,
 )
 from lazycloud.exceptions import ProgramError
-from lazycloud.programs import AppFunctions, BuiltProgram, WorkloadSource
+from lazycloud.programs import AppFunctions, BuiltProgram, WorkloadSource, located
 
 DESCRIBE_VARIABLE = "LAZYCLOUD_DESCRIBE"
 DESCRIBE_TIMEOUT_SECONDS = 60.0
@@ -87,6 +87,8 @@ class DescribedWorkload:
     _spec: WorkloadSpec = field(repr=False)
     _databases: tuple[DatabaseDeclaration, ...]
     _source: WorkloadSource
+    label: str
+    defined_at: str
 
     @property
     def workspace(self) -> None:
@@ -129,6 +131,7 @@ def _label(spec: Mapping[str, Any]) -> str:
 
 
 def _workload(app_name: str, declared: app.Workload, program: BuiltProgram) -> DescribedWorkload:
+    label, defined_at = _label(declared.spec), declared.defined_at or ""
     try:
         spec = WorkloadSpec.model_validate(
             {**declared.spec, "source": {"sha256": _NO_SOURCE}, "image": {}}
@@ -145,13 +148,12 @@ def _workload(app_name: str, declared: app.Workload, program: BuiltProgram) -> D
             for database in declared.databases or ()
         )
     except ValidationError as exc:
-        raise ProgramError(
-            f"{_label(declared.spec)} has invalid options: " + option_problems(exc)
-        ) from None
+        problem = f"{label} has invalid options: {option_problems(exc)}"
+        raise ProgramError(located(defined_at, problem)) from None
     source = WorkloadSource(
         tree=declared.sync_source, program=program if spec.handler is not None else None
     )
-    return DescribedWorkload(app_name, image, spec, databases, source)
+    return DescribedWorkload(app_name, image, spec, databases, source, label, defined_at)
 
 
 __all__ = ["DescribedWorkload", "describe_program"]

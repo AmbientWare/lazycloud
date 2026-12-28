@@ -68,6 +68,12 @@ class WorkloadDefinition(Protocol):
     @property
     def resource_name(self) -> str: ...
 
+    @property
+    def label(self) -> str: ...
+
+    @property
+    def defined_at(self) -> str: ...
+
     def client_contract(self) -> ClientContract | None: ...
 
     def source(self, root: Path) -> WorkloadSource: ...
@@ -75,6 +81,10 @@ class WorkloadDefinition(Protocol):
     def declared_databases(self) -> Sequence[DatabaseDeclaration]: ...
 
     def workload_spec(self, *, source_sha256: str, image: BuiltImage) -> WorkloadSpec: ...
+
+
+def located(place: str, message: str) -> str:
+    return f"{place}: {message}" if place else message
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +275,7 @@ __all__ = [
     "WorkloadSource",
     "deployed_apps",
     "load_program",
+    "located",
     "program_references",
     "project_path",
 ]

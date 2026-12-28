@@ -258,14 +258,18 @@ def _devbox_host(client: WorkloadsClient, name: str, app: str | None) -> SshHost
 
 
 def _wait_running(client: WorkloadsClient, host: SshHost, box: Devbox) -> Devbox:
-    earlier = box.failed_container_id if box.phase is DevboxPhase.failed else None
+    earlier = box.failed_container_id
     with Terminal().step("Starting", host.pod) as step:
         while box.state is not DevboxState.running:
-            if box.phase is DevboxPhase.failed and box.failed_container_id != earlier:
+            failed = box.failed_container_id
+            if box.phase is DevboxPhase.failed and (failed is None or failed != earlier):
                 raise ClientError(
                     f"{host.pod} failed to start: {box.phase_reason or 'see its start logs'}",
                     type="devbox_start_failed",
-                    hint=f"It retries; `lazycloud devbox stop {host.pod}` stops it.",
+                    hint=(
+                        "It stops trying after a few failed starts in a row; "
+                        f"`lazycloud devbox stop {host.pod}` stops it sooner."
+                    ),
                 )
             if box.phase is DevboxPhase.stopped:
                 raise ClientError(

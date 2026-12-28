@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +30,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/pick"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
@@ -104,11 +107,15 @@ func (i *Images) PlatformPulls(ctx context.Context, host compute.HostID, referen
 				return nil, err
 			}
 			out[n].Pull = &pull
-		case row.Failure != nil && row.FailedAt != nil && !*row.FailureTransient && time.Since(*row.FailedAt) < platformFailureRetry:
+		case failureStands(row.Failure, row.FailureTransient, row.FailedAt):
 			out[n].Failure, out[n].RetryAt = *row.Failure, row.FailedAt.Add(platformFailureRetry)
 		}
 	}
 	return out, nil
+}
+
+func failureStands(failure *string, transient *bool, at *time.Time) bool {
+	return failure != nil && at != nil && !*transient && time.Since(*at) < platformFailureRetry
 }
 
 // PlatformImagePull is how host pulls reference, a platform image the
@@ -151,6 +158,42 @@ func (i *Images) PlatformCopies(ctx context.Context, mirrors []string) ([]Platfo
 		}
 	}
 	return out, nil
+}
+
+func (i *Images) fromPlatformRegistry(ctx context.Context, dockerfile, architecture string) (string, []string, error) {
+	lines := strings.Split(dockerfile, "\n")
+	named := map[string][]int{}
+	for n, line := range lines {
+		for _, reference := range platformimages.Builds() {
+			if line == "FROM "+reference || strings.HasPrefix(line, "FROM "+reference+" ") || strings.HasPrefix(line, "COPY --from="+reference+" ") {
+				named[reference] = append(named[reference], n)
+			}
+		}
+	}
+	if len(named) == 0 {
+		return dockerfile, nil, nil
+	}
+	rows, err := i.queries.PlatformSources(ctx, PlatformSourcesParams{
+		Refs: slices.Sorted(maps.Keys(named)), Architecture: architecture,
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("read platform image copies: %w", err)
+	}
+	copies := make([]string, len(rows))
+	for n, row := range rows {
+		switch {
+		case row.Mirror != nil:
+		case failureStands(row.Failure, row.FailureTransient, row.FailedAt):
+			return "", nil, &ConversionError{Reason: *row.Failure}
+		default:
+			return "", nil, &PlatformWaitError{Reference: row.Reference, Architecture: architecture, Traceparent: pick.Value(row.Traceparent)}
+		}
+		copies[n] = *row.Mirror
+		for _, line := range named[row.Reference] {
+			lines[line] = strings.Replace(lines[line], row.Reference, *row.Mirror, 1)
+		}
+	}
+	return strings.Join(lines, "\n"), copies, nil
 }
 
 func (i *Images) platformSource(reference string) (name.Digest, error) {

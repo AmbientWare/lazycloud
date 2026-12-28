@@ -103,7 +103,7 @@ func (s *Storage) completeMultipart(ctx context.Context, b bucketClient, key, up
 	if errors.As(err, &apiErr) {
 		switch apiErr.ErrorCode() {
 		case "NoSuchUpload":
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "upload %s", uploadID)
 		case "InvalidPart", "InvalidPartOrder", "EntityTooSmall", "MalformedXML":
 			return apitypes.Invalid("the upload cannot complete: %s", apiErr.ErrorMessage())
 		}

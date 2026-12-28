@@ -80,7 +80,7 @@ a container took too long to start. `workers`, `concurrency`, and the autoscaler
 [Cold starts](/concepts/cold-starts).
 
 Two other answers come from the same line of waiting requests.
-`429 endpoint request buffer is full` means `max_pending_tasks` requests wait already.
+`429 too many requests are waiting for a container` means `max_pending_tasks` requests wait already.
 `503 every container is busy` is rare, mostly while a container is being replaced, and
 a retry usually succeeds.
 

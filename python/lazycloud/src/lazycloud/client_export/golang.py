@@ -66,7 +66,10 @@ _INITIALISMS = re.compile(
 )
 _WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[^\W\dA-Z_]+|\d+|[^\W_]+")
 _ZEROS: tuple[JsonValue, ...] = (0, "", False)
-_ZERO_TIME = "0001-01-01T00:00:00Z"
+_ZERO_TIMES = {
+    "date-time": "0001-01-01T00:00:00Z",
+    "date-time-local": "0001-01-01T00:00:00",
+}
 
 
 def write_package(output: Path, app: ExportedApp, apps: Sequence[str]) -> WrittenPackage:
@@ -301,7 +304,8 @@ class _Package:
                     case ScalarKind.text:
                         formats = {
                             "date": "lazycloud.Date",
-                            "date-time": "lazycloud.DateTime",
+                            "date-time": "time.Time",
+                            "date-time-local": "lazycloud.DateTime",
                             "uuid": "uuid.UUID",
                         }
                         return formats.get(format_name, "string")
@@ -402,8 +406,8 @@ def _http_fields(manifest: ResourceManifest) -> list[str]:
 
 
 def _is_zero(schema: SchemaType, default: JsonValue) -> bool:
-    if isinstance(schema, Scalar) and schema.format == "date-time":
-        return default == _ZERO_TIME
+    if isinstance(schema, Scalar) and schema.format in _ZERO_TIMES:
+        return default == _ZERO_TIMES[schema.format]
     return isinstance(schema, Scalar | Choice) and schema != ANY and default in _ZEROS
 
 

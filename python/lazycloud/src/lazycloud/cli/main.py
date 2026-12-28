@@ -204,7 +204,7 @@ def _public_cli_callback(
             notified = True
             error_console.print(
                 f"LazyCloud {current} is out of date; this server recommends {recommended}. "
-                f"Run `{upgrade_command()}` to upgrade.",
+                f"Run `{upgrade_command(recommended)}` to upgrade.",
                 markup=False,
                 soft_wrap=True,
             )

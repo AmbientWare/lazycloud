@@ -28,7 +28,10 @@ type outputPipe struct {
 	pending []byte
 	held    string
 	partial string
+	last    string
 }
+
+const lastOutputBytes = 2 << 10
 
 const partialWait = 50 * time.Millisecond
 
@@ -97,7 +100,11 @@ func (sl *slot) flushPipesLocked() {
 	if sl.proc == nil || sl.shared {
 		return
 	}
-	for _, pipe := range sl.proc.pipes {
+	sl.drainLocked(sl.proc)
+}
+
+func (sl *slot) drainLocked(p *runnerProcess) {
+	for _, pipe := range p.pipes {
 		_ = pipe.raw.Control(func(fd uintptr) {
 			for total := 0; total < drainLimit; {
 				n, err := unix.Read(int(fd), sl.buf)
@@ -144,7 +151,15 @@ func (sl *slot) pushLineLocked(pipe *outputPipe, line string) {
 			attempt = sole
 		}
 	}
+	pipe.last = lastBytes(pipe.last+line+"\n", lastOutputBytes)
 	sl.sup.out.push(outputMessage(attempt, pipe.stream, line))
+}
+
+func lastBytes(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	return strings.ToValidUTF8(text[len(text)-limit:], "")
 }
 
 func outputMessage(attempt string, stream hostproto.LogStream, text string) *hostproto.SupervisorMessage {

@@ -272,6 +272,14 @@ func TestVolumesMountThroughWorkspaceBucket(t *testing.T) {
 	if got := e.read(id, "/bucket/notes/hello.txt"); got != `"hello volume"` {
 		t.Fatalf("read through a cloud bucket mount: %s", got)
 	}
+	missing := store
+	missing.bucket = "no-bucket-" + uuid.NewString()
+	absent := cloudBucketStart(e, missing.bucketMount("/bucket", ""))
+	s.send(t, absent)
+	if exit := s.phase(t, absent.GetStart().GetContainerId(), exited).GetExit(); exit.GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
+		!strings.Contains(exit.GetMessage(), missing.bucket) {
+		t.Fatalf("the start with a bucket that does not exist: %v; want it to fail and name the bucket", exit)
+	}
 	keys, binds := filepath.Join(e.stateDir, "storage", "buckets", mounterName(id, 0)), filepath.Join(e.stateDir, "binds", mounterName(id, 0))
 	if _, err := os.Stat(keys); err != nil {
 		t.Fatalf("the bucket's keys: %v", err)

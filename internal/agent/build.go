@@ -255,7 +255,10 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 	defer claim.claimedByPush()
 	metadata := filepath.Join(c.dir, "out", "metadata.json")
 	manifest := ""
+	host, _, _ := strings.Cut(build.GetPushRepository(), "/")
+	registry := registryFailures{registry: host + "/", steps: map[string]string{}}
 	tail := c.a.followBuildOutput(ctx, c.dockerName(), logs, func(line string) {
+		registry.read(line)
 		if m := exportedManifest.FindStringSubmatch(line); m != nil {
 			manifest = m[1]
 			return
@@ -318,6 +321,11 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 		failure := failedBuild(c.id, exit.Message, lines)
 		failure.FailureTransient = true
 		return builderResult{report: failure, exit: exit}
+	case state.ExitCode != 0 && registry.endedBuild():
+		exit.Message = "the platform's image registry failed during the build; no step of the build did"
+		failure := failedBuild(c.id, exit.Message, lines)
+		failure.FailureTransient = true
+		return builderResult{report: failure, exit: exit}
 	case state.ExitCode != 0:
 		exit.Message = fmt.Sprintf("the build failed with exit code %d", state.ExitCode)
 		return builderResult{report: failedBuild(c.id, exit.Message, lines), exit: exit}
@@ -331,6 +339,52 @@ func (c *container) runBuilder(ctx context.Context, spec *hostproto.StartContain
 	logs.add(ctx, "pushed "+build.GetPushRepository()+"@"+digest)
 	exit.Message = "build finished"
 	return builderResult{report: pushedBuild(c.id, digest), exit: exit}
+}
+
+var (
+	imageStep   = regexp.MustCompile(`^#(\d+) (?:\[[^\]]*\] )?(?:load metadata for |FROM )(\S+)$`)
+	exportStep  = regexp.MustCompile(`^#(\d+) exporting to image$`)
+	stepFailure = regexp.MustCompile(`^#(\d+) (?:ERROR|[0-9.]+ error): (.+)$`)
+)
+
+const solveFailure = "error: failed to solve: "
+
+// registryFailures reads BuildKit's plain progress for a build that ended
+// because its registry did, and not a step or an image of the user's.
+// BuildKit fetches layers when a later step needs them, so the step that
+// fails is not always the one that fetched; the cause it reports is the same.
+// An export also fetches a base layer no step read, from the user's registry.
+type registryFailures struct {
+	registry string
+
+	mu     sync.Mutex
+	steps  map[string]string
+	causes []string
+	ended  string
+}
+
+func (f *registryFailures) read(line string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if m := imageStep.FindStringSubmatch(line); m != nil && strings.HasPrefix(m[2], f.registry) {
+		f.steps[m[1]] = ""
+	} else if m := exportStep.FindStringSubmatch(line); m != nil {
+		f.steps[m[1]] = "://" + f.registry
+	} else if m := stepFailure.FindStringSubmatch(line); m != nil {
+		if named, tracked := f.steps[m[1]]; tracked && strings.Contains(m[2], named) {
+			f.causes = append(f.causes, m[2])
+		}
+	} else if cause, ok := strings.CutPrefix(line, solveFailure); ok {
+		f.ended = cause
+	}
+}
+
+func (f *registryFailures) endedBuild() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ended != "" && slices.ContainsFunc(f.causes, func(cause string) bool {
+		return strings.HasSuffix(f.ended, cause) || strings.HasSuffix(cause, f.ended)
+	})
 }
 
 func (c *container) buildStartFailure(err error) *hostproto.ContainerExit {

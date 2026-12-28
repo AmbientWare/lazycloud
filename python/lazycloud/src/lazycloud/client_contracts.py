@@ -152,6 +152,11 @@ class _ValueSchema(GenerateJsonSchema):
             )
         return described
 
+    def datetime_schema(self, schema: core_schema.DatetimeSchema) -> dict[str, Any]:
+        if schema.get("tz_constraint") == "naive":
+            return {"type": "string", "format": "date-time-local"}
+        return super().datetime_schema(schema)
+
     def model_field_schema(self, schema: core_schema.ModelField) -> dict[str, Any]:
         sent = schema.get("serialization_alias")
         if sent != _accepted_name(schema.get("validation_alias")):

@@ -16,7 +16,15 @@ from image_studio.weights import COMPLETE_MARKER, WEIGHTS_DIR, WeightsMissingErr
 if TYPE_CHECKING:
     from diffusers import Flux2KleinPipeline
 
-gpu_image = Image.from_uv(".", groups=["gpu"])
+# Triton, which the text encoder's kernels use, compiles a small C launcher on first use.
+gpu_image = Image.from_uv(
+    ".",
+    groups=["gpu"],
+    commands=[
+        "apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev "
+        "&& rm -rf /var/lib/apt/lists/*"
+    ],
+)
 PROGRESS_TTL_SECONDS = 24 * 60 * 60
 
 

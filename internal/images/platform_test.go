@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,10 +18,14 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/google/uuid"
 
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs"
 	"github.com/AmbientWare/lazycloud/internal/images"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/scheduling"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -29,6 +34,58 @@ func (f fixture) replica(t *testing.T) *images.Images {
 		PlatformTransferBackoff: images.PlatformTransferBackoff,
 		Registry:                f.registry, Repository: "lazycloud", Insecure: true, ManagedBase: f.registry + "/library/python:{version}-slim",
 	})
+}
+
+func (f fixture) copyBuildImages(t *testing.T) {
+	t.Helper()
+	dbtest.Exec(t, f.pool, `insert into platform_images (reference, architecture, mirror)
+		select r, 'amd64', $2 || '/lazycloud/platform/' || r from unnest($1::text[]) r`, platformimages.Builds(), f.registry)
+}
+
+func TestABuildReadsThePlatformsImagesFromThePlatformRegistry(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	ws, host := f.workspace(t, "a"), f.host(t)
+	withTools := numpy()
+	withTools.Micromamba = new(true)
+	ids := map[uuid.UUID]string{}
+	for _, def := range []apitypes.ImageDefinition{withTools, {Commands: &[]string{"true"}}} {
+		r, err := f.images.Build(ctx, ws, def, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[r.Build.ID] = r.Image.ID
+	}
+	if _, err := scheduling.NewScheduling(f.pool, f.execution, slog.New(slog.DiscardHandler)).Place(ctx); err != nil {
+		t.Fatal(err)
+	}
+	starts, err := f.execution.BuildStarts(ctx, host)
+	if err != nil || len(starts) != len(ids) {
+		t.Fatalf("want both builds starting, got %v %v", starts, err)
+	}
+	for _, start := range starts {
+		var waiting *images.PlatformWaitError
+		if _, err := f.images.BuildCommandOf(ctx, host, start); !errors.As(err, &waiting) || !slices.Contains(platformimages.Builds(), waiting.Reference) {
+			t.Fatalf("a build started before the platform registry held its images: %v", err)
+		}
+	}
+	f.copyBuildImages(t)
+	for _, start := range starts {
+		command, err := f.images.BuildCommandOf(ctx, host, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.Lines(command.Dockerfile) {
+			source, reads := strings.CutPrefix(line, "FROM ")
+			if !reads {
+				source, reads = strings.CutPrefix(line, "COPY --from=")
+			}
+			if reads && !strings.HasPrefix(source, f.registry+"/") {
+				t.Errorf("build %s reads %s", ids[start.Build], source)
+			}
+		}
+	}
 }
 
 func TestPlatformImagesConvertOnceAcrossReplicas(t *testing.T) {

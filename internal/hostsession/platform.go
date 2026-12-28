@@ -69,6 +69,11 @@ func (s *Server) convertPlatform(reference, architecture, traceparent string) {
 	}
 }
 
+func (sess *session) awaitPlatform(cache *syncCache, reference, architecture, traceparent string) {
+	sess.server.convertPlatform(reference, architecture, traceparent)
+	cache.waits[images.PlatformConverted] = true
+}
+
 func (s *Server) ConvertAtStart(platform, architectures, database, databaseArchitectures []string) {
 	s.platform.wg.Go(func() {
 		references := slices.Clone(platform)
@@ -243,8 +248,7 @@ func (sess *session) syncPlatform(ctx context.Context, cache *syncCache) error {
 			layers, grant, err = sess.grantLayers(ctx, cache, pull.Pull.Reference)
 		}
 		if errors.Is(err, images.ErrNotConverted) {
-			sess.server.convertPlatform(pull.Reference, pull.Architecture, "") //nolint:contextcheck // Conversions run under the server's lifetime.
-			cache.waits[images.PlatformConverted] = true
+			sess.awaitPlatform(cache, pull.Reference, pull.Architecture, "") //nolint:contextcheck // Conversions run under the server's lifetime.
 			continue
 		}
 		if err != nil {

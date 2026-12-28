@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -48,6 +49,8 @@ func (i *Image) describe() (manifest.Image, error) {
 	}, nil
 }
 
+var pythonRelease = regexp.MustCompile(`^([0-9]+\.[0-9]+)(?:\.[0-9]+)?$`)
+
 func (i *Image) definition() (api.ImageDefinition, error) {
 	definition := api.ImageDefinition{BaseImage: unlessZero(i.Base)}
 	if i.Architecture != "" {
@@ -76,7 +79,13 @@ func (i *Image) definition() (api.ImageDefinition, error) {
 	if len(i.PythonPackages) > 0 && i.PythonVersion == "" {
 		return definition, errors.New("PythonPackages need a Python; set PythonVersion, such as 3.13")
 	}
-	definition.PythonVersion = unlessZero(i.PythonVersion)
+	if i.PythonVersion != "" {
+		release := pythonRelease.FindStringSubmatch(i.PythonVersion)
+		if release == nil || !api.ImageSpecPythonVersion(release[1]).Valid() {
+			return definition, fmt.Errorf("unsupported Python version: %q", i.PythonVersion)
+		}
+		definition.PythonVersion = &i.PythonVersion
+	}
 	if len(i.PythonPackages) > 0 {
 		definition.PythonPackages = &i.PythonPackages
 	}

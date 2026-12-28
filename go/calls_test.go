@@ -147,8 +147,7 @@ func TestInputsAreSubmittedInOrderedBatches(t *testing.T) {
 			for _, call := range calls {
 				ids = append(ids, call.ID())
 			}
-			var partial *MapSubmissionError
-			if errors.As(err, &partial) {
+			if partial, ok := errors.AsType[*MapSubmissionError](err); ok {
 				for _, task := range partial.Submitted {
 					ids = append(ids, task.ID())
 				}

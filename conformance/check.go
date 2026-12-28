@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -61,6 +62,8 @@ func Bounded(t *testing.T) context.Context {
 	return ctx
 }
 
+var definedAt = regexp.MustCompile(`\bapp\.[a-z]+:[0-9]+`)
+
 func Check(t *testing.T, p Platform, language Language, cases []Case) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
@@ -103,6 +106,9 @@ func Check(t *testing.T, p Platform, language Language, cases []Case) {
 						t.Parallel()
 						ran := p.API().Run(Bounded(t), filepath.Join(language.dir, "refused"), "env", "CONFORMANCE_REFUSED="+definition, "lazycloud", "deploy")
 						checkRefused(t, ran, mentions)
+						if !definedAt.Match(ran.Stderr) {
+							t.Errorf("the refusal does not name the definition's file and line:\n%s", ran.Stderr)
+						}
 					})
 				}
 			default:

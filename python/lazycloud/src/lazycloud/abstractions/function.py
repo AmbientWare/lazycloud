@@ -22,6 +22,7 @@ from lazycloud.abstractions.options import RetryPolicy
 from lazycloud.aio import to_thread
 from lazycloud.env import refuse_on_import
 from lazycloud.exceptions import ProgramError
+from lazycloud.programs import located
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.image import BuiltImage
@@ -61,7 +62,7 @@ class TypedHandler(DecoratedHandler, Generic[P, R]):
                 self._func, kind=kind, inputs=self.inputs, outputs=self.outputs
             )
         except ProgramError as exc:
-            raise ProgramError(f"{self._defined_at}{exc}", hint=exc.hint) from exc
+            raise ProgramError(located(self._defined_at, str(exc)), hint=exc.hint) from exc
 
 
 @dataclass(kw_only=True, eq=False)
@@ -110,7 +111,7 @@ class Function(Preparable, Previewable, TypedHandler[P, R], HandlerOptions):
         return caller.run(caller.input(encoded_args, encoded_kwargs))
 
     async def async_remote(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
-        """`remote` for asyncio code."""
+        """`remote` for asyncio code. Cancelling it cancels the task."""
         return await to_thread(self.remote, *args, **kwargs)
 
     @overload

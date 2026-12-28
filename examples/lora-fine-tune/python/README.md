@@ -23,9 +23,10 @@ report. Then ask both models a question:
 uv run python ask.py "Which customers spent more than 100 in total?"
 ```
 
-Training and generation run on an L4 or A10G GPU. The `sql-server` pod stops
-after five idle minutes, and the next question starts it again. To remove
-everything, run these; each asks before it deletes:
+Training and generation run on an L4 or A10G GPU. The first question starts the
+`sql-server` pod, which takes up to four minutes to load the models, so it can
+run out of time; ask again until the server is up. The pod stops after five idle
+minutes. To remove everything, run these; each asks before it deletes:
 
 ```bash
 lazycloud app delete lora_sql

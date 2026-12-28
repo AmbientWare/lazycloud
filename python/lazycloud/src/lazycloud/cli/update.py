@@ -16,6 +16,7 @@ from lazycloud.self_update import (
     current_installation,
     installed_version,
     latest_version,
+    pin_command,
 )
 
 
@@ -78,13 +79,14 @@ def update(
     except SelfUpdateError as exc:
         raise ClientError(str(exc), title="Update verification failed") from exc
     if not release_is_newer(actual, current):
+        project = installation.project
+        pinned = pin_command(project, latest) if project is not None else None
         raise ClientError(
             f"LazyCloud remains at {actual} in {installation.environment}.",
             title="No upgrade installed",
             hint=(
-                "Check the dependency constraints and sources in your project's pyproject.toml. "
-                "An explicit version pin must be changed before it can upgrade."
-                if installation.project
+                f"The project pins another version; run `{pinned}` in {project}."
+                if pinned
                 else "Check the installation's version constraints and package index."
             ),
         )

@@ -157,7 +157,9 @@ def test_a_refused_deploy_exits_1_with_every_refusal_and_a_refused_plan_builds_n
     for refusal in REFUSALS:
         assert refusal["message"] in " ".join(output.split()), output
     if "--json" in args:
-        assert json.loads(captured.err.splitlines()[-1])["error"]["refusals"] == REFUSALS
+        assert json.loads(captured.err.splitlines()[-1])["error"]["refusals"] == [
+            {**refusal, "label": f"reports.py:11: {refusal['label']}"} for refusal in REFUSALS
+        ]
     if refused_at == "plan":
         assert [request.path for request in fake_api.requests] == [
             f"{TEAM}/apps/reports/deployment-plan"

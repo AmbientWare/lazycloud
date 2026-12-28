@@ -7,8 +7,8 @@ from io import StringIO
 from typing import TypeVar
 
 from lazycloud._shared.commands import command_words
-from lazycloud.aio import AsyncTwin, threaded, to_thread
-from lazycloud.clients.workloads import PROCESS_WAIT_SECONDS, WorkloadsClient
+from lazycloud.aio import AsyncTwin, check_caller, threaded, to_thread
+from lazycloud.clients.workloads import CONTAINER_WAIT_SECONDS, WorkloadsClient
 from lazycloud.contracts.api import ProcessRequest
 from lazycloud.control import valid_request
 from lazycloud.exceptions import SandboxProcessError, SdkError
@@ -133,7 +133,8 @@ class _Wait:
         self._deadline = None if timeout is None else time.monotonic() + timeout
 
     def once(self) -> ProcessInfo:
-        hold = PROCESS_WAIT_SECONDS
+        check_caller()
+        hold = CONTAINER_WAIT_SECONDS
         if self._deadline is not None:
             hold = max(0.0, min(hold, self._deadline - time.monotonic()))
         info = self._process._read(hold)

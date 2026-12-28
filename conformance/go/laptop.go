@@ -148,11 +148,13 @@ var laptop = map[string]func(context.Context) any{
 		blocked := must(box.SetNetwork(ctx, lazycloud.Network{BlockNetwork: true}))
 		opened := must(box.SetNetwork(ctx, lazycloud.Network{}))
 		check(box.SetKeepWarm(ctx, 10*time.Minute))
+		idle := []any{refusal(box.SetKeepWarm(ctx, 0)), refusal(box.SetKeepWarm(ctx, -5*time.Second))}
 		listed := slices.ContainsFunc(all(lazycloud.Sandboxes(ctx, "conformance")),
 			func(info lazycloud.SandboxInfo) bool { return info.ID == box.ID })
 		return map[string]any{
 			"blocked": []bool{blocked.BlockNetwork, opened.BlockNetwork, must(box.Network(ctx)).BlockNetwork},
 			"listed":  listed,
+			"idle":    idle,
 			"counted": must(lazycloud.GetSandboxStats(ctx, "conformance")).Concurrent >= 1,
 		}
 	},
@@ -261,9 +263,11 @@ var laptop = map[string]func(context.Context) any{
 		_, outside := (&lazycloud.Image{Include: []string{"../python/*"}}).Verify(ctx)
 		_, err := (&lazycloud.Image{Base: "not a reference"}).Build(ctx)
 		failure, _ := errors.AsType[*lazycloud.ImageBuildError](err)
+		_, err = (&lazycloud.Image{ID: "img_" + strings.Repeat("0", 24)}).Build(ctx)
+		_, unknown := errors.AsType[*lazycloud.ImageBuildError](err)
 		return map[string]any{
 			"with_files": must((&lazycloud.Image{Include: []string{"app.*"}}).Verify(ctx)).Valid,
-			"outside":    refusal(outside), "built": err == nil, "why": failure != nil && failure.Reason != "",
+			"outside":    refusal(outside), "built": failure == nil, "why": failure != nil && failure.Reason != "", "unknown": unknown,
 		}
 	},
 	"context": func(ctx context.Context) any {

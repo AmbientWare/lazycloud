@@ -247,7 +247,7 @@ func (c platform) input(arguments any) (api.TaskInput, error) {
 		}
 		return jsonv2.MarshalEncode(encoder, map[string]string{"$task": task.id})
 	})
-	value, err := encodeArguments(arguments, jsonv2.WithMarshalers(reference))
+	value, err := encodeArguments(arguments, reference)
 	if err != nil {
 		return api.TaskInput{}, err
 	}
@@ -261,8 +261,9 @@ func (c platform) input(arguments any) (api.TaskInput, error) {
 	return input, nil
 }
 
-func encodeArguments(arguments any, options ...jsonv2.Options) (jsontext.Value, error) {
-	encoded, err := jsonv2.Marshal(arguments, options...)
+func encodeArguments(arguments any, marshalers ...*jsonv2.Marshalers) (jsontext.Value, error) {
+	marshalers = append(marshalers, refusingBytes(errBytesInCalls))
+	encoded, err := jsonv2.Marshal(arguments, jsonv2.WithMarshalers(jsonv2.JoinMarshalers(marshalers...)))
 	if err != nil {
 		return nil, fmt.Errorf("encode the call's input: %w", err)
 	}

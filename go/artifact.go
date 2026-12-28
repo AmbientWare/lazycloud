@@ -181,7 +181,7 @@ func (a SavedArtifact) Exists(ctx context.Context) (bool, error) {
 func (a SavedArtifact) PublicURL(ctx context.Context, expires time.Duration) (PresignedURL, error) {
 	seconds, err := wholeSeconds("a public URL's expires", cmp.Or(expires, defaultExpiry))
 	if err != nil {
-		return PresignedURL{}, err
+		return PresignedURL{}, invalidRequest(err)
 	}
 	if _, err := a.stored(); err != nil {
 		return PresignedURL{}, err

@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from contextlib import suppress
+from functools import partial
 from io import BytesIO
 from pathlib import Path
+from socket import SHUT_RDWR, socket
 from typing import Literal, Protocol, TypeVar, overload
 from urllib.parse import quote
 from zipfile import ZipFile
@@ -18,6 +21,7 @@ from lazycloud._shared.client_version import (
 )
 from lazycloud._shared.errors import rejected_values
 from lazycloud._shared.task_context import current_task_id
+from lazycloud.aio import ended_with_caller
 from lazycloud.config import MAX_RETRY_DELAY_SECONDS, settings
 from lazycloud.contracts.api import (
     App,
@@ -602,9 +606,12 @@ class ApiClient:
         )
         headers = {"Content-Type": "application/json"} if content is not None else None
         try:
-            with self._client().stream(
-                method, path, params=params, content=content, headers=headers, timeout=timeout
-            ) as response:
+            with (
+                self._client().stream(
+                    method, path, params=params, content=content, headers=headers, timeout=timeout
+                ) as response,
+                ended_with_caller(partial(_hang_up, response)),
+            ):
                 report_client_version(response.headers.get(RECOMMENDED_CLIENT_VERSION_HEADER))
                 if response.status_code >= 300:
                     response.read()
@@ -849,6 +856,13 @@ class ApiClient:
                 code=None,
                 message=f"{method} {path} returned an invalid {model.__name__}: {reason}",
             ) from exc
+
+
+def _hang_up(response: httpx.Response) -> None:
+    # Closing a socket does not wake the thread that is reading it.
+    connection: socket = response.extensions["network_stream"].get_extra_info("socket")
+    with suppress(OSError):
+        socket.shutdown(connection, SHUT_RDWR)
 
 
 def _name_calling_task(request: httpx.Request) -> None:

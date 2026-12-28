@@ -157,6 +157,19 @@ func TestAgentBuildReportsItsOneOutcome(t *testing.T) {
 	}
 	session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
 
+	missing := "@sha256:" + strings.Repeat("0", 64)
+	for source, transient := range map[string]bool{
+		registry + "/lazycloud/platform/tool" + missing:             true,
+		startTestRegistry(t) + "/lazycloud/platform/tool" + missing: false,
+	} {
+		start = buildCommand(registry, "FROM "+base+"\nCOPY --from="+source+" /tool /tool\n")
+		session.send(t, start)
+		if outcome := e.firstBuildOutcome(start.GetStart().GetContainerId()); outcome.GetFailure() == "" || outcome.GetFailureTransient() != transient {
+			t.Errorf("a build that cannot fetch %s: %v, want a failure with transient %v", source, outcome, transient)
+		}
+		session.phase(t, start.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_EXITED)
+	}
+
 	start = buildCommand(registry, "FROM "+base+"\nRUN sleep 300\n")
 	container = start.GetStart().GetContainerId()
 	session.send(t, start)

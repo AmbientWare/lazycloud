@@ -14,6 +14,7 @@ from typing import Annotated, Any, Generic, Literal, TypeVar, overload
 from pydantic import JsonValue, PlainSerializer, TypeAdapter
 
 from lazycloud._shared.arguments import read_result
+from lazycloud._shared.serialization import no_reference
 from lazycloud.abstractions.http_calls import (
     QueryParameters,
     Response,
@@ -59,6 +60,7 @@ class DeployedFunction(Generic[R]):
     workspace: str | None = field(default=None, kw_only=True)
     returns: Any = field(default=Any, kw_only=True)
     """What its results are read as, by default plain JSON values."""
+    _takes_files: bool = field(default=True, kw_only=True, repr=False)
     _connection: ApiConnection = field(
         default_factory=ApiConnection, init=False, repr=False, compare=False
     )
@@ -69,7 +71,7 @@ class DeployedFunction(Generic[R]):
         return caller.run(caller.input(args, kwargs))
 
     async def async_remote(self, /, *args: Any, **kwargs: Any) -> R:
-        """`remote` for asyncio code."""
+        """`remote` for asyncio code. Cancelling it cancels the task."""
         return await to_thread(self.remote, *args, **kwargs)
 
     def spawn(self, /, *args: Any, **kwargs: Any) -> Call[R]:
@@ -112,7 +114,7 @@ class DeployedFunction(Generic[R]):
             self.name,
             read=partial(read_result, TypeAdapter(self.returns)),
             terminal=sdk_terminal(),
-            replace=_file_argument,
+            replace=_file_argument if self._takes_files else no_reference,
         )
 
 
@@ -149,6 +151,7 @@ class DeployedEndpoint(Generic[R]):
     workspace: str | None = field(default=None, kw_only=True)
     returns: Any = field(default=Any, kw_only=True)
     """What `call` reads an answer as, by default plain JSON values."""
+    _takes_files: bool = field(default=True, kw_only=True, repr=False)
     _connection: ApiConnection = field(
         default_factory=lookup_connection, init=False, repr=False, compare=False
     )
@@ -174,7 +177,9 @@ class DeployedEndpoint(Generic[R]):
             self.name,
             workspace=self.workspace,
             method=request_method(self.methods),
-            json=call_body(args, kwargs, reference=_file_argument),
+            json=call_body(
+                args, kwargs, reference=_file_argument if self._takes_files else no_reference
+            ),
         )
 
     async def async_request(self, /, *args: Any, **kwargs: Any) -> Response:

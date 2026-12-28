@@ -44,6 +44,9 @@ components:
           type: object
           x-go-type: json.RawMessage
         image: { $ref: "#/components/schemas/Image" }
+        defined_at:
+          description: The file and line that define the workload, as `billing/app.go:12`.
+          type: string
         databases:
           description: Databases that must exist, with the credentials listed, before the workload deploys.
           type: array

@@ -11,7 +11,7 @@ import (
 )
 
 func encodeStored(kind, name string, value any) ([]byte, error) {
-	data, err := jsonv2.Marshal(value, jsonv2.WithMarshalers(refusingBytes()))
+	data, err := jsonv2.Marshal(value, jsonv2.WithMarshalers(refusingBytes(errBytes)))
 	if err != nil {
 		return nil, fmt.Errorf("encode a value for %s %s: %w", kind, name, err)
 	}
@@ -22,7 +22,7 @@ const maxShownValueBytes = 4096
 
 func decodeStored[T any](kind, name string, data []byte) (T, error) {
 	var value T
-	if err := jsonv2.Unmarshal(data, &value, exactValues()); err != nil {
+	if err := jsonv2.Unmarshal(data, &value, resultValues()); err != nil {
 		shown := strings.ToValidUTF8(string(data[:min(len(data), maxShownValueBytes)]), "")
 		if len(data) > maxShownValueBytes {
 			shown += fmt.Sprintf("... (%d bytes)", len(data))

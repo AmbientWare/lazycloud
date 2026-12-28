@@ -193,8 +193,9 @@ data "aws_iam_policy_document" "control_plane" {
   }
 
   # The server copies the images agents run on their own (the builder, the
-  # mount image) into platform/ under the workload repositories, which ECR
-  # creates on the first push from the workload images template.
+  # mount image) and those the platform builds with into platform/ under the
+  # workload repositories, which ECR creates on the first push from the
+  # workload images template.
   statement {
     sid = "CopyPlatformImages"
     actions = [

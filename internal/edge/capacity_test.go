@@ -376,7 +376,7 @@ func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	const maxPending = 2
 	sharedWorkload(t, pool, hostID, 1)
 	dbtest.Exec(t, pool, `update releases set spec = spec || jsonb_build_object('max_pending_tasks', $1::int)`, maxPending)
-	first, second := servingEdge(t, pool), servingEdge(t, pool)
+	first, second, idle := servingEdge(t, pool), servingEdge(t, pool), servingEdge(t, pool)
 	host := newBoundedHost()
 	host.connect(t, pool, first, hostID, 4)
 
@@ -384,6 +384,7 @@ func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
 	testkit.Eventually(t, "the held request takes the container's one slot", func() bool { return host.inFlight() == 1 })
 	waiting := []<-chan int{calling(t, first, "/"), calling(t, second, "/")}
 	testkit.Eventually(t, "each edge publishes its waiting request", func() bool { return waitingAtEdges(t, pool) == maxPending })
+	answered(t, calling(t, idle, "/"), http.StatusTooManyRequests, "to an edge that has sent the busy container nothing")
 	for _, e := range []*Edge{first, second} {
 		testkit.Eventually(t, "an edge with one of the two waiting requests turns the next away", func() bool {
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)

@@ -84,7 +84,7 @@ func registryAuthOut(auth *images.Auth) *hostproto.RegistryAuth {
 	return &hostproto.RegistryAuth{Username: auth.Username, Password: auth.Password, IdentityToken: auth.IdentityToken}
 }
 
-func (sess *session) syncBuilds(ctx context.Context, derived map[string]bool) error {
+func (sess *session) syncBuilds(ctx context.Context, cache *syncCache, derived map[string]bool) error {
 	starts, err := sess.server.execution.BuildStarts(ctx, sess.host)
 	if err != nil {
 		return sess.server.grpcError(ctx, err)
@@ -96,6 +96,12 @@ func (sess *session) syncBuilds(ctx context.Context, derived map[string]bool) er
 			continue
 		}
 		msg, err := sess.server.buildStartMessage(ctx, sess.host, id, start)
+		var converting *images.PlatformWaitError
+		if errors.As(err, &converting) {
+			derived[id] = false
+			sess.awaitPlatform(cache, converting.Reference, converting.Architecture, start.Traceparent) //nolint:contextcheck // Conversions run under the server's lifetime.
+			continue
+		}
 		if errors.Is(err, images.ErrStaleBuild) {
 			continue
 		}

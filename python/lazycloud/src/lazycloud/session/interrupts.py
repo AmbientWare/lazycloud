@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from types import FrameType
 from typing import TYPE_CHECKING, Any, Never, TypeVar
 
+from lazycloud.aio import CallerCancelledError, uncancelled
+
 if TYPE_CHECKING:
     from lazycloud.clients.workloads import WorkloadsClient
     from lazycloud.session.task import Call
@@ -14,10 +16,13 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 
-def uninterrupted(call: Callable[[], T]) -> tuple[T, KeyboardInterrupt | None]:
+Interruption = KeyboardInterrupt | CallerCancelledError
+
+
+def uninterrupted(call: Callable[[], T]) -> tuple[T, Interruption | None]:
     held = _hold_sigint()
     if held is None:
-        return call(), None
+        return uncancelled(call)
     try:
         value = call()
     except Exception as error:
@@ -77,7 +82,7 @@ def stop_interrupted_container(
 
 def cancel_tasks(calls: Sequence[Call[Any]]) -> list[Exception]:
     failures: list[Exception] = []
-    interrupted: KeyboardInterrupt | None = None
+    interrupted: Interruption | None = None
     for call in calls:
         try:
             _, again = uninterrupted(
@@ -97,4 +102,4 @@ def cancel_tasks(calls: Sequence[Call[Any]]) -> list[Exception]:
     return failures
 
 
-__all__ = ["cancel_tasks", "stop_interrupted_container", "uninterrupted"]
+__all__ = ["Interruption", "cancel_tasks", "stop_interrupted_container", "uninterrupted"]

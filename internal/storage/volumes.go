@@ -457,7 +457,11 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 		if req.Download != nil && *req.Download {
 			l.Disposition = mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)})
 		}
-		if url, err = s.linkURL(ctx, bucket, l); err != nil {
+		url, err = s.linkURL(ctx, bucket, l)
+		if errors.Is(err, ErrNotFound) {
+			return apitypes.PresignedUrl{}, apitypes.Missing(ErrNotFound, "file %s", req.Path)
+		}
+		if err != nil {
 			return apitypes.PresignedUrl{}, err
 		}
 	case apitypes.PresignVolumeFileRequestMethodPut:

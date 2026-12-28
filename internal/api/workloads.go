@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -170,8 +171,12 @@ func (s *server) StartDevbox(ctx context.Context, req StartDevboxRequestObject) 
 	if _, err := s.owners.Control.StartWorkload(ctx, execution.CallerUser, ws.ID, id, nil); err != nil {
 		return nil, err
 	}
-	if _, err := s.owners.Execution.WakePod(ctx, ws.ID, uuid.UUID(id)); err != nil {
+	held, err := s.owners.Execution.WakePod(ctx, ws.ID, uuid.UUID(id))
+	if err != nil {
 		return nil, err
+	}
+	if held != nil {
+		return nil, &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("%s failed to start: %s", req.Name, held.Message)}
 	}
 	out, err := s.devbox(ctx, ws, uuid.UUID(id))
 	if err != nil {

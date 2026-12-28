@@ -203,8 +203,7 @@ func TestAFirstCopyThatFailsEndsItsAttach(t *testing.T) {
 				"GET /containers/{id}":               replyJSON(container()),
 			})
 			_, err := Container{ID: taskNumber(1)}.Attach(t.Context(), AttachOptions{SyncDir: directory})
-			var failed *DirectorySyncError
-			if !errors.As(err, &failed) {
+			if _, ok := errors.AsType[*DirectorySyncError](err); !ok {
 				t.Fatalf("got %v", err)
 			}
 			for _, sent := range platform.calls("PUT /containers/" + taskNumber(1) + "/files/content") {

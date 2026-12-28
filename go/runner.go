@@ -401,7 +401,7 @@ func encodeResult(ctx context.Context, result any) ([]byte, error) {
 	if _, none := result.(None); none {
 		return []byte("null"), nil
 	}
-	encoded, err := json.Marshal(result, json.WithMarshalers(json.JoinMarshalers(savingFiles(ctx), refusingBytes())))
+	encoded, err := json.Marshal(result, json.WithMarshalers(json.JoinMarshalers(savingFiles(ctx), refusingBytes(errBytes))))
 	if err != nil {
 		return nil, fmt.Errorf("a %T return value cannot be sent as JSON: %w", result, err)
 	}

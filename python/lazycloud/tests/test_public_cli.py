@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from lazycloud.cli.main import start as client_start
+from lazycloud.self_update import pin_command
 
 from tests.api_server import TEAM, FakeApi, json_reply
 from tests.project import write_files
@@ -114,3 +115,20 @@ def test_tab_in_bash_offers_the_names_that_fit(
     )
 
     assert (completed.stdout.split(), completed.stderr) == (offered, "")
+
+
+@pytest.mark.parametrize(
+    ("declared", "command"),
+    [
+        ('[dependency-groups]\ndev = ["lazycloud-client==0.2.42"]', "uv add --group dev"),
+        ('[project]\ndependencies = ["lazycloud_client==0.2.42"]', "uv add"),
+        ('[dependency-groups]\ndev = ["lazycloud-client>=0.2"]', None),
+    ],
+)
+def test_the_update_notice_changes_a_pin_that_holds_the_project_back(
+    tmp_path: Path, declared: str, command: str | None
+) -> None:
+    write_files(tmp_path, {"pyproject.toml": declared})
+
+    expected = command and f"{command} lazycloud-client==0.2.43"
+    assert pin_command(tmp_path, "0.2.43") == expected

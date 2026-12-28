@@ -116,8 +116,8 @@ func (i *Image) build(ctx context.Context, c platform) (ImageInfo, error) {
 	} else {
 		started, err = i.resolve(ctx, c, "images")
 	}
-	if refused, ok := errors.AsType[*APIError](err); ok &&
-		(refused.Code == CodeInvalidRequest || refused.Code == CodeUnsupported || refused.Code == CodeConflict) {
+	if refused, ok := errors.AsType[*APIError](err); ok && (refused.Code == CodeInvalidRequest || refused.Code == CodeUnsupported ||
+		refused.Code == CodeConflict || i.ID != "" && refused.Code == CodeNotFound) {
 		return ImageInfo{}, &ImageBuildError{ImageID: i.ID, Reason: refused.Message}
 	}
 	if err != nil {

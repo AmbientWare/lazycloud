@@ -27,7 +27,7 @@ from lazycloud.exceptions import (
     SdkError,
     WorkloadNotFoundError,
 )
-from lazycloud.programs import AppFunctions, WorkloadDefinition, WorkloadSource
+from lazycloud.programs import AppFunctions, WorkloadDefinition, WorkloadSource, located
 from lazycloud.results import (
     Deployment,
     DeploymentPlan,
@@ -85,7 +85,22 @@ def _plan(target: AppFunctions, *, client: ApiClient, workspace: str) -> Deploym
         ],
         prune=target.prune,
     )
-    return client.plan_deployment(workspace, target.app, request)
+    try:
+        plan = client.plan_deployment(workspace, target.app, request)
+    except ApiError as exc:
+        for function in target.functions:
+            if exc.message.startswith(f"{function.label}: "):
+                raise ApiError(
+                    status_code=exc.status_code,
+                    code=exc.code,
+                    message=located(function.defined_at, exc.message),
+                ) from exc
+        raise
+    places = {(item.kind.value, item.resource_name): item.defined_at for item in target.functions}
+    for refusal in (refusal for item in plan.items for refusal in item.refusals or ()):
+        place = places.get((refusal.kind.value, refusal.name), "")
+        refusal.label = located(place, refusal.label)
+    return plan
 
 
 def _planned_image(image: Image) -> BuiltImage:
@@ -317,7 +332,8 @@ def _prune_omitted_workloads(
                 )
             done = deployments[n]
             assert done is not None
-            step.done(f"{done.removed_versions} versions deleted")
+            versions = "version" if done.removed_versions == 1 else "versions"
+            step.done(f"{done.removed_versions} {versions} deleted")
 
 
 def prepare_release(

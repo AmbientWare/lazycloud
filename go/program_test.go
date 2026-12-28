@@ -177,7 +177,7 @@ func brokenApps() []*lazycloud.App {
 		return lazycloud.None{}, nil
 	}, lazycloud.FunctionOptions{})
 	app.Function("never_runs", nothing, lazycloud.FunctionOptions{Autoscaler: &lazycloud.Autoscaler{MaxContainers: new(0)}})
-	app.Devbox("box", lazycloud.DevboxOptions{Resources: lazycloud.Resources{Memory: "4Gi", Disk: "20Gi"}, RootDisk: "20Gi"})
+	app.Devbox("box", lazycloud.DevboxOptions{Memory: "4Gi", Disk: "20Gi", RootDisk: "20Gi"})
 	app.Realtime("sends_files", func(context.Context, string) (<-chan lazycloud.ImageFile, error) { return nil, nil }, lazycloud.WebOptions{})
 	return []*lazycloud.App{app}
 }

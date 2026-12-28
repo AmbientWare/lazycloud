@@ -73,9 +73,9 @@ func definedAt() place {
 	return place{}
 }
 
-func (p place) problem(err error) error {
+func (p place) String() string {
 	if p.line == 0 {
-		return err
+		return ""
 	}
 	file := p.file
 	if directory, wdErr := os.Getwd(); wdErr == nil {
@@ -87,7 +87,14 @@ func (p place) problem(err error) error {
 	if build, ok := debug.ReadBuildInfo(); ok {
 		file = strings.TrimPrefix(file, build.Main.Path+"/")
 	}
-	return fmt.Errorf("%s:%d: %w", file, p.line, err)
+	return fmt.Sprintf("%s:%d", file, p.line)
+}
+
+func (p place) problem(err error) error {
+	if p.line == 0 {
+		return err
+	}
+	return fmt.Errorf("%s: %w", p, err)
 }
 
 // Function is a handler that runs remotely, called through its methods.

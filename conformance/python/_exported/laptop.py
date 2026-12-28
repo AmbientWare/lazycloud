@@ -18,6 +18,11 @@ try:
     failed = 0
 except ApiError as error:
     failed = error.status_code
+try:
+    conformance.greet.call(name=b"ada")
+    raw = "sent"
+except TypeError:
+    raw = "refused"
 
 print(
     json.dumps(
@@ -25,6 +30,8 @@ print(
             "receipt": [bill.order, bill.total, bill.placed_at == placed, bill.priority, bill.note],
             "contents": conformance.contents.remote(b"\x89\xff\x00"),
             "total": conformance_reference.total.remote(1, 2, 3),
+            "clock": conformance.read.remote(clock=placed.replace(tzinfo=None)),
+            "bytes": raw,
             "greet": conformance.greet.call(name="ada"),
             "stamp": stamp.model_dump(),
             "shelve": shelved.model_dump(),

@@ -19,12 +19,18 @@ const (
 	// it.
 	Mount = "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
 
+	UV         = "ghcr.io/astral-sh/uv:0.11.32@sha256:df4cae8f3a96d175e2e5f992e597550000edbe78fdc2594d5cd8de1a217f504c"
+	Micromamba = "docker.io/mambaorg/micromamba:2.9.0@sha256:e0a99b0f17a759e14c2f967dc0ca2d3a3c1ca3c62955f4d20bba770eaaf0184d"
+	BuildBase  = "docker.io/library/buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c"
+
 	Postgres = "public.ecr.aws/docker/library/postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e"
 	Valkey   = "ghcr.io/valkey-io/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70"
 )
 
 // All is every platform image an agent runs on its own.
 func All() []string { return []string{Builder, Mount} }
+
+func Builds() []string { return []string{UV, Micromamba, BuildBase} }
 
 func Agent(databaseHost bool) []string {
 	if databaseHost {

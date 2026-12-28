@@ -321,7 +321,7 @@ is refused there.
 
 Some calls only work in a program outside LazyCloud. Code running in a container can
 create sandboxes and use them, but is refused memory snapshots, `create_image()`,
-`set_network()`, `set_keep_warm()`, `shell()`, and the list and stats of sandboxes.
+`network()`, `set_network()`, `set_keep_warm()`, `shell()`, and the list and stats of sandboxes.
 
 A memory snapshot is stored until you delete it. The delete is refused while a
 sandbox restoring it has not started yet. Deleting the sandbox or its app
@@ -332,8 +332,8 @@ deletes its memory snapshots once no sandbox is starting from them.
 In Python, each API has an async form under `.aio`, such as
 `await sandbox.aio.create()` and `await instance.aio.run(...)`, and each function has one
 that starts with `async_`, such as `async_connect_sandbox`. Cancelling a `run` ends its
-command, and cancelling a `create` stops the sandbox. In Go, calls that should overlap run in
-goroutines.
+command, cancelling a `create` stops the sandbox, and cancelling an `attach` leaves it
+running. In Go, calls that should overlap run in goroutines.
 
 ## Configure a sandbox
 

@@ -295,8 +295,8 @@ returns an error or panics, its caller gets a `RemoteTaskError` that carries the
 original error's type and message.
 
 A datetime needs an offset, as `2026-03-14T09:00:00Z` has, and one without is
-refused. For a time that has none, use Pydantic's `NaiveDatetime` in Python, and
-`lazycloud.DateTime` in Go, which reads it as UTC.
+refused. For a time that has none, as on a wall clock, use Pydantic's
+`NaiveDatetime` in Python and `lazycloud.DateTime` in Go; each refuses an offset.
 
 Arguments and results cap at 16 MiB each. A result fetched from outside
 LazyCloud bills as [egress](/platform/plans#what-you-pay-for); one function

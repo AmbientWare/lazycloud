@@ -31,8 +31,12 @@ container five minutes after the last job. The cleanup schedule runs nightly at
 
 Clean up with `lazycloud app delete image_studio`, which asks first, then
 delete the `image-studio-models` and `image-studio-gallery` volumes, the
-`image-studio-progress` map, the `IMAGE_STUDIO_KEY` secret, and any shared
-artifacts.
+`IMAGE_STUDIO_KEY` secret, and any shared artifacts. This deletes the
+`image-studio-progress` map:
+
+```bash
+uv run python -c "from image_studio.resources import job_progress; job_progress.delete()"
+```
 
 [Full guide](https://docs.lazycloud.dev/examples/image-studio)
 

@@ -15,8 +15,9 @@ type ConfigurationError struct{ Message string }
 func (e *ConfigurationError) Error() string { return e.Message }
 
 // APIError is an answer that refused a request, from the platform or, with an
-// empty Code, from an object store or a proxy on the way. A file too large for
-// a sandbox is refused with one before it is sent.
+// empty Code, from an object store or a proxy on the way. A value the platform
+// never takes, such as a file too large for a sandbox, is refused with one
+// before it is sent.
 type APIError struct {
 	StatusCode int
 	Code       ErrorCode
@@ -33,6 +34,10 @@ func (e *APIError) Error() string {
 // Is matches fs.ErrNotExist when what was asked for does not exist.
 func (e *APIError) Is(target error) bool {
 	return target == fs.ErrNotExist && (e.Code == CodeNotFound || e.Code == "" && e.StatusCode == http.StatusNotFound)
+}
+
+func invalidRequest(err error) error {
+	return &APIError{StatusCode: http.StatusBadRequest, Code: CodeInvalidRequest, Message: err.Error()}
 }
 
 func hasCode(err error, code ErrorCode) bool {

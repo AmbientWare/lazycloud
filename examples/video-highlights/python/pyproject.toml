@@ -11,7 +11,7 @@ dependencies = [
 [dependency-groups]
 dev = ["lazycloud-client"]
 llm = ["openai>=3.28,<4"]
-transcribe = ["faster-whisper==1.2.1"]
+transcribe = ["faster-whisper==1.2.1", "av<19"]
 
 [tool.uv]
 package = false

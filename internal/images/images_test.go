@@ -471,6 +471,7 @@ func TestBuildSecretsAreMountedAndKeyTheImage(t *testing.T) {
 func TestGPUBuildsAreAdmittedAndPlacedByTheirModel(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.copyBuildImages(t)
 	ctx := t.Context()
 	ws := f.workspace(t, "a")
 	build := func(model billing.GPUType, command string) (images.Resolution, error) {

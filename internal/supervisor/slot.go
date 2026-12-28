@@ -90,7 +90,7 @@ func (sl *slot) run(ctx context.Context, cfg *hostproto.Configure) error {
 func (sl *slot) serve(ctx context.Context, p *runnerProcess, cfg *hostproto.Configure) (bool, error) {
 	stop := context.AfterFunc(ctx, p.terminate)
 	defer stop()
-	if loadErr := p.load(cfg, 1); loadErr != nil {
+	if loadErr := sl.load(p, cfg, 1); loadErr != nil {
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("load handler: %w", ctx.Err())
 		}
@@ -410,7 +410,7 @@ func closedAsRunnerClosed(err error) error {
 	return err
 }
 
-func (p *runnerProcess) load(cfg *hostproto.Configure, concurrency int) *hostproto.RunnerError {
+func (sl *slot) load(p *runnerProcess, cfg *hostproto.Configure, concurrency int) *hostproto.RunnerError {
 	load := runnerproto.Load{
 		Type: runnerproto.LoadTypeLoad, ProtocolVersion: runnerproto.N1, Handler: cfg.GetHandler(),
 		Concurrency: &concurrency, Hooks: hooksFrame(cfg.GetHooks()),
@@ -444,11 +444,26 @@ func (p *runnerProcess) load(cfg *hostproto.Configure, concurrency int) *hostpro
 	}
 	p.terminate()
 	<-p.done
-	message := fmt.Sprintf("runner exited while loading the handler (%s); the container's logs have what it printed", describeExit(p.waitErr))
+	message := fmt.Sprintf("runner exited while loading the handler (%s)", describeExit(p.waitErr))
+	if printed := sl.lastErrorOutput(p); printed != "" {
+		message += ":\n" + printed
+	}
 	if !errors.Is(err, errRunnerClosed) {
 		message = fmt.Sprintf("runner protocol error: %v; %s", err, message)
 	}
 	return &hostproto.RunnerError{Type: "RunnerExited", Message: message}
+}
+
+func (sl *slot) lastErrorOutput(p *runnerProcess) string {
+	sl.outMu.Lock()
+	defer sl.outMu.Unlock()
+	sl.drainLocked(p)
+	for _, pipe := range p.pipes {
+		if pipe.stream == hostproto.LogStream_LOG_STREAM_STDERR {
+			return strings.TrimSpace(pipe.last)
+		}
+	}
+	return ""
 }
 
 func attemptOutcome(attempt string, frame runnerproto.Frame) (*hostproto.AttemptFinished, error) {

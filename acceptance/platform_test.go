@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -271,7 +272,7 @@ func convertImages(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	converting, ctx := errgroup.WithContext(ctx)
-	for _, reference := range append(platformimages.All(), managed) {
+	for _, reference := range slices.Concat(platformimages.All(), platformimages.Builds(), []string{managed}) {
 		converting.Go(func() error { return owner.ConvertPlatformImage(ctx, reference, runtime.GOARCH) })
 	}
 	if err := converting.Wait(); err != nil {

@@ -91,6 +91,13 @@ type podTarget struct {
 	port          int
 	spec          apitypes.WorkloadSpec
 	refusal       error
+	address       func(context.Context) (podTarget, error)
+}
+
+func resolved(ctx context.Context, address func(context.Context) (podTarget, error)) (podTarget, error) {
+	t, err := address(ctx)
+	t.address = address
+	return t, err
 }
 
 func (t podTarget) exposing(ports []int) (podTarget, error) {
@@ -132,7 +139,7 @@ func (e *Edge) resolvePod(ctx context.Context, id uuid.UUID, port int) (podTarge
 	}.exposing(execution.PodPorts(release.Spec))
 }
 
-func (e *Edge) podContainer(ctx context.Context, t podTarget, deadline time.Time) (execution.ContainerID, uuid.UUID, error) {
+func (e *Edge) podContainer(ctx context.Context, t *podTarget, deadline time.Time) (execution.ContainerID, uuid.UUID, error) {
 	ctx, span := telemetry.Start(ctx, "edge.pod_container", trace.WithAttributes(attribute.String("lazycloud.workload_id", t.workload.String())))
 	c, woken, err := e.pickPodContainer(ctx, t, deadline)
 	span.SetAttributes(attribute.Bool("lazycloud.cold", woken))
@@ -146,7 +153,7 @@ func (e *Edge) podContainer(ctx context.Context, t podTarget, deadline time.Time
 	return c.Container, c.Host, err
 }
 
-func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.Time) (execution.ReadyContainer, bool, error) {
+func (e *Edge) pickPodContainer(ctx context.Context, t *podTarget, deadline time.Time) (execution.ReadyContainer, bool, error) {
 	for t.container != nil {
 		wake := e.podWaits.subscribe(t.workload)
 		route, err := e.execution.Route(ctx, execution.ContainerID(*t.container))
@@ -213,6 +220,14 @@ func (e *Edge) pickPodContainer(ctx context.Context, t podTarget, deadline time.
 		if err := awaitPod(ctx, wake, deadline); err != nil {
 			return execution.ReadyContainer{}, woken, err
 		}
+		if t.address != nil {
+			now, err := resolved(ctx, t.address)
+			if err != nil {
+				return execution.ReadyContainer{}, woken, err
+			}
+			woken = woken && now.workload == t.workload
+			*t = now
+		}
 	}
 }
 
@@ -236,7 +251,7 @@ func awaitPod(ctx context.Context, wake <-chan struct{}, deadline time.Time) err
 // release ends the hold.
 func (e *Edge) ConnectPod(ctx context.Context, workspace identity.WorkspaceID, workload uuid.UUID) (execution.ContainerID, uuid.UUID, func(), error) {
 	t := podTarget{workspace: workspace, workload: workload, release: &uuid.Nil}
-	container, host, err := e.podContainer(ctx, t, time.Now().Add(podConnectTimeout))
+	container, host, err := e.podContainer(ctx, &t, time.Now().Add(podConnectTimeout))
 	if err != nil {
 		return execution.ContainerID{}, uuid.Nil, nil, err
 	}
@@ -273,7 +288,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	}
 	defer body.release()
 	body.upgrade = r.Header.Get("Upgrade") != ""
-	container, host, err := e.podContainer(ctx, t, time.Now().Add(control.RequestTimeout))
+	container, host, err := e.podContainer(ctx, &t, time.Now().Add(control.RequestTimeout))
 	if err != nil {
 		e.failPod(w, r, body.failure(ctx, err))
 		return
@@ -323,9 +338,12 @@ func pipe(conn net.Conn, socket net.Conn, in io.Reader, tunnel io.ReadWriteClose
 }
 
 func (e *Edge) failPod(w http.ResponseWriter, r *http.Request, err error) {
+	var refused *apitypes.Error
 	switch {
-	case errors.Is(err, errPortNotExposed), podRefused(err):
+	case errors.Is(err, errPortNotExposed):
 		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, err.Error())
+	case errors.As(err, &refused) && podRefused(err):
+		apitypes.WriteError(w, http.StatusNotFound, apitypes.NotFound, refused.Message)
 	case errors.Is(err, errPodNotReady), errors.Is(err, ErrContainerUnreachable), errors.Is(err, errPodStartFailed):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
 	default:

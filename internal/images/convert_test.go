@@ -151,12 +151,21 @@ func TestTransientMirrorFailuresBuildAgain(t *testing.T) {
 	if first == unplaced {
 		t.Fatal("a mirror that never reached a host was not built again")
 	}
-	if _, err := f.images.CompleteBuild(t.Context(), host, placeAndStart(t, f, host),
-		images.BuildOutcome{Failure: "the store stayed unreachable", Transient: true}); err != nil {
-		t.Fatal(err)
+	retried := 0
+	for ; f.conversion(t, ws, id, reference) == first; retried++ {
+		container := placeAndStart(t, f, host)
+		if _, err := f.images.CompleteBuild(t.Context(), host, container, images.BuildOutcome{Failure: "the store stayed unreachable", Transient: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.execution.ApplyReport(t.Context(), host, execution.ContainerReport{
+			Container: container, Phase: execution.ReportExited, ObservedAt: time.Now(), Exit: &execution.ContainerExit{Reason: execution.StopRequested},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		f.recover(t)
 	}
 	second := f.conversion(t, ws, id, reference)
-	if second == first {
+	if retried < 2 {
 		t.Fatal("a transient failure was not built again")
 	}
 	container := placeAndStart(t, f, host)

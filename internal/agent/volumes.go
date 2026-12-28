@@ -400,6 +400,9 @@ func (v *volumes) mount(ctx context.Context, c *container, spec *hostproto.Start
 	starts, startCtx := errgroup.WithContext(ctx)
 	starts.SetLimit(mounterConcurrency)
 	for n, group := range groups {
+		if bucket := group[0].GetCloudBucket(); bucket != nil {
+			starts.Go(func() error { return checkBucket(startCtx, bucket) })
+		}
 		starts.Go(func() error {
 			var ms mountSpec
 			var err error

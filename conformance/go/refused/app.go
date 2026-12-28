@@ -31,6 +31,14 @@ var definitions = map[string]func(){
 	"cron_input": func() {
 		app.Function("dated", func(context.Context, dated) (lazycloud.None, error) { return lazycloud.None{}, nil }, lazycloud.FunctionOptions{Cron: "@daily"})
 	},
+	"cron":             function(lazycloud.FunctionOptions{Cron: "soon"}),
+	"endpoint_timeout": func() { app.Endpoint("nothing", nothing, lazycloud.EndpointOptions{Timeout: 24 * time.Hour}) },
+	"keep_warm":        function(lazycloud.FunctionOptions{KeepWarm: new(lazycloud.KeepWarmAlways)}),
+	"cpu":              function(lazycloud.FunctionOptions{CPU: -1}),
+	"concurrency":      function(lazycloud.FunctionOptions{Concurrency: -1}),
+	"secret_name":      function(lazycloud.FunctionOptions{Secrets: []string{"two words"}}),
+	"pod_port":         func() { app.Pod("server", lazycloud.PodOptions{Ports: map[string]int{"web": 99999}}) },
+	"python_version":   function(lazycloud.FunctionOptions{Image: &lazycloud.Image{PythonVersion: "3.10"}}),
 	"file_answer": func() {
 		app.Endpoint("filed", func(context.Context, lazycloud.None) (lazycloud.File, error) { return lazycloud.File{}, nil }, lazycloud.EndpointOptions{})
 	},
