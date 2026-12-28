@@ -1,53 +1,36 @@
 # Dashboard and website
 
-`web/` owns the dashboard and the public website.
-
 ## Data and security
 
 - Use the public Workspace, App, Workload, Task, Container model. The server
-  resolves relationships and classifications. Never show a name as an ID.
-- Keep one authenticated workspace shell and one owner per view. Account
-  queries stay account-scoped; switching workspace does not switch session
-  credentials.
-- TanStack Query owns server state, with typed, scoped keys. Live updates
-  come through one authenticated, resumable stream. No unauthenticated
-  EventSource and no polling beside it.
-- Types come from `contracts/openapi.yaml`. Call the API through the typed
-  `api` client and `ok()`. Do not restate its schemas in Zod; Zod is for
-  values the contract leaves open and for typed settings.
-- Fetch pricing and compute classifications from the server.
-- Collections use cursor pagination and incremental scrolling. Scope
-  subscriptions to the current selection.
-- Requests are same-origin and authenticated by the HttpOnly session cookie;
-  the page never holds a credential. Sign-in navigates to
-  `/auth/start`, and the server's callback sets the cookie and
-  redirects.
+  resolves relationships, classifications and prices; the page never derives
+  them. Never show a name as an ID.
+- Account queries stay account-scoped; switching workspace does not switch
+  session credentials.
+- TanStack Query owns server state, with typed, scoped keys. Collections use
+  cursor pagination and incremental scrolling.
+- Types come from `contracts/openapi.yaml`, through the typed `api` client and
+  `ok()`. Zod is only for values the contract leaves open and for typed
+  settings. No `as` cast except after validation.
+- The HttpOnly session cookie authenticates same-origin requests; the page never
+  holds a credential.
 - Mask secrets, reveal them only on an explicit action and never persist a
-  revealed value. Show a newly issued credential once. Never evaluate
-  stored user payloads.
-- Model variants as discriminated unions checked with `never`. No `as` cast
-  except after validation.
+  revealed value. Show a newly issued credential once. Never evaluate stored
+  user payloads.
 
 ## Components
 
-- A component stays beside its route until a second screen uses it. Shared
-  ones live in `src/components/shared`, shadcn ones in `src/components/ui`.
-- A helper, formatter or component has one copy. Durations, sizes and times
-  format through `src/lib/format.ts`. A file listing is `FileList` and the
-  logo is `Wordmark`. Test helpers live in `src/test`.
-- `src/lib/languages` holds everything the dashboard shows about an SDK
-  language, one entry each: names, highlighting, call and database code,
-  commands. Components loop over the entries or look one up by a release's
-  `runtime`, and never test for a language by name.
-- `src/routes/-marketing/samples` holds everything the website shows in an SDK
-  language, one file each: code, results, file names. A command that is the
-  same in every language stays in the component. Each Go sample compiles
-  against `go/`. Copy around the samples names no language.
+- A component stays beside its route until a second screen uses it, then moves
+  to `src/components/shared`. Look there, in `src/components/ui` and in
+  `src/lib/format.ts` before writing one.
+- What the dashboard shows about an SDK language is one entry in
+  `src/lib/languages`, and what the website shows is one file in
+  `src/routes/-marketing/samples`. Components never test for a language by name,
+  and copy around the samples names none.
 - Use sentence case and concrete labels. No decorative badges, redundant
   cards or filler subtitles. Keep implementation detail out of user flows.
-- Keep keyboard navigation, Radix accessibility, predictable mobile layouts
-  and panel scrolling. A slow or failed load shows its own loading state or
-  error; it never blanks the shell.
+- A slow or failed load shows its own loading state or error; it never blanks
+  the shell. Keep keyboard navigation, mobile layouts and panel scrolling.
 - Confirm a destructive action with `ConfirmButton` in a row, or
   `ConfirmDialog` when the effect needs explaining. Name the exact resource,
   permission or cost.
@@ -58,9 +41,7 @@ Every value comes from `src/styles.css`: one dark graphite theme with the cyan
 accent, square corners and named text sizes. Use no arbitrary font sizes,
 weights, tracking, colors, radii or shadows, and no light-mode variants.
 Arbitrary values are only for layout geometry and Radix variables. Canvas and
-3D scenes read theme variables with `getComputedStyle` or take colors from
-`src/components/canvasui/scenePalette.ts`. Copy spacing and widths from a
-neighbouring screen.
+3D scenes read theme variables or `src/components/canvasui/scenePalette.ts`.
 
 - Dashboard type: `text-2xs` for micro labels, chips, column heads and chart
   axes; `text-xs` for secondary and dense cells; `text-sm` for body, rows,

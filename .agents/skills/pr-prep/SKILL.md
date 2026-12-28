@@ -24,10 +24,10 @@ uncommitted work included. `/pr-prep [title]` gives the PR title.
 
 2. **Bugs and architecture.** Read the AGENTS.md nearest each changed file,
    then every hunk. Look for wrong conditions, missed cases, races, swallowed
-   errors, stale state and failure paths that leave the user stuck. Then hold
-   each hunk to "Make the change right; don't patch" in the root AGENTS.md: a
-   guard or special case over a wrong rule, a need bolted on beside the design,
-   an old path left standing, or the same fault elsewhere is a finding.
+   errors, stale state and failure paths that leave the user stuck. Look past
+   the diff too: stored rows, wire formats, older agents and clients still
+   running, shutdown order. Then hold each hunk to "Make the change right;
+   don't patch" in the root AGENTS.md; each breach is a finding.
    Evidence: the findings, each fixed at its source or named in the report.
 
 3. **Comments.** Run `no-comments` on the branch's diff, working tree included,
@@ -36,9 +36,8 @@ uncommitted work included. `/pr-prep [title]` gives the PR title.
 
 4. **Duplicate code.** Search by what the code does, never by its name:
    - each helper, constant, condition, query, type, component and block of six
-     lines or more the branch added, against its owner and the files it
-     touched. The third copy of a pattern is merged here, older copies
-     included;
+     lines or more the branch added. Merge the third copy of a pattern here,
+     older copies included;
    - types that restate another, or a generated one, field for field;
    - fixtures, factories and fakes with a second definition;
    - parameters every caller passes the same way, functions that only forward,
@@ -60,7 +59,7 @@ uncommitted work included. `/pr-prep [title]` gives the PR title.
      `bunx knip --exclude enumMembers`. Fix or explain hits in files the branch
      touched; the public SDK's API shows as unused and stays.
    - **Left behind.** Scratch files, debug logs, and plans, notes or summaries
-     an agent wrote. AGENTS.md files and skills stay.
+     an agent wrote.
 
    Evidence: empty greps, the superseded list, both tool outputs, and
    `git status` with no stray files.
@@ -68,7 +67,8 @@ uncommitted work included. `/pr-prep [title]` gives the PR title.
 6. **Tests.** Hold each added or changed test to the Tests rules in the root
    AGENTS.md. Delete one when you cannot name the failure a user, an operator
    or another owner would see.
-   Evidence: one line per test with that failure, and
+   Evidence: one line per test with that failure and how it was seen to fail,
+   its repeated run at CI's size, and
    `git diff origin/main | grep -nE '^\+.*(time\.Sleep|time\.Since|time\.sleep|waitForTimeout|setTimeout)'`
    showing nothing a test added.
 
@@ -77,11 +77,12 @@ uncommitted work included. `/pr-prep [title]` gives the PR title.
    wrong. Never add a note about the change itself.
    Evidence: the greps and the lines fixed.
 
-8. **Checks and PR.** Regenerate bindings after a contract change. Run
-   `./check.sh` and the steps of each workflow in `.github/workflows/` whose
-   paths the branch touched. Then, only when asked for a PR: commit with
-   one-line messages, open it on `main` with the user's title and a few bullets
-   on what changed, and see its required checks pass.
+8. **Checks and PR.** Run `go generate ./...`, `./check.sh` and every step of
+   each workflow in `.github/workflows/` whose paths the branch touched, tests
+   at CI's size. Then, only when asked for a PR: commit with one-line messages,
+   open it on `main` with the user's title and a few bullets on what changed,
+   and see its required checks pass. A failed check is fixed at its cause, never
+   rerun.
    Evidence: the passing output, the PR link, green checks on the head commit.
 
 ## Fresh eyes

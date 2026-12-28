@@ -29,8 +29,8 @@ bullets and the screenshots that show them. Scope is
   (`bunx playwright-core install chromium`).
 - Sign-in is a session token from a local server on a task-owned database:
   `server admin create-session --email <user> > <session file>`. The session
-  cookie is `Secure`, so a browser on plain `http://localhost` drops it; the
-  launcher adds it to each API request instead.
+  cookie is `Secure`, which plain `http://localhost` drops, so the launcher adds
+  it to each API request.
 - `scripts/capture.mjs <page url> <steps.mjs> <session file>` with `OUT=<dir>`
   and `READY=<selector or text to wait for>` runs a steps module (see
   `references/steps-example.mjs`) and writes the shots.
@@ -43,7 +43,6 @@ bullets and the screenshots that show them. Scope is
 
 ## Capture hazards
 
-- Find controls by aria-label first.
 - Dropdown menus portal out of dialogs; locate their contents on `page`.
 - Settings tabs open from the URL, for example `?settings=admin`.
-- Wait on state (a label, a selector), not long sleeps.
+- Find controls by aria-label, and wait on state, never a sleep.

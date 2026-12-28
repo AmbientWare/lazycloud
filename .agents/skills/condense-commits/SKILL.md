@@ -21,5 +21,4 @@ main, into a short history a reviewer can read commit by commit.
   `--force-with-lease`, to the branch's own remote. Never rewrite `main` or
   another person's branch, and never bare `git stash`.
 
-Report the new commits, whether the tree check passed and whether it was
-pushed.
+Report the new commits, the tree check and whether it was pushed.
