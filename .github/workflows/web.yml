@@ -10,18 +10,16 @@ concurrency:
   group: web-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# One job, always reported so it can be required, that does its work only when
+# the pull request changes what it checks.
 jobs:
-  # A pull request runs the jobs below only when it changes what they
-  # check; "Web passed" always reports, so it can be required.
-  changes:
+  web:
+    name: Web passed
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.changed.outputs.changed }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           persist-credentials: false
       - id: changed
         uses: ./.github/actions/changed
@@ -29,75 +27,34 @@ jobs:
           paths: |
             .github/workflows/web.yml
             .github/actions/changed
+            check.sh
             web
-            contracts
-
-  validate:
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
-    name: Web checkpoint
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          submodules: true
-          persist-credentials: false
-
+            contracts/openapi.yaml
+            contracts/go-names.json
       # Vitest runs under Node. A pinned Node keeps the jsdom Web Storage
       # behaviour the tests rely on from changing with the runner image.
-      - name: Install Node
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@v7
+        if: steps.changed.outputs.changed == 'true'
         with:
           node-version: "24"
-
-      - name: Install Bun
-        uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@v2
+        if: steps.changed.outputs.changed == 'true'
         with:
           bun-version: "1.4.5"
-
-      - name: Install dependencies
+      - run: ./check.sh web
+        if: steps.changed.outputs.changed == 'true'
+      - run: bun run test
+        if: steps.changed.outputs.changed == 'true'
         working-directory: web
-        run: bun install --frozen-lockfile
-
-      - name: Validate web owner
-        working-directory: web
-        run: |
-          bun run apigen
-          git diff --exit-code -- src/lib/api/generated
-          bun run format:check
-          bun run lint
-          bun run typecheck
-          bun run test
-          bun run build
-
-      # The runner image already has the libraries Chromium needs.
-      - name: Install Chromium
-        working-directory: web
-        run: bunx playwright install --only-shell chromium
-
-      # The specs mock the API, except stack.spec.ts and confirmations.spec.ts,
-      # which skip without a running platform.
-      - name: Browser specs
+      # The runner image already has the libraries Chromium needs. The specs
+      # mock the API, except stack.spec.ts and confirmations.spec.ts, which
+      # skip without a running platform.
+      - name: Browser specs on the production build
+        if: steps.changed.outputs.changed == 'true'
         working-directory: web
         env:
           WEB_E2E_PRODUCTION: "1"
-        run: bun run test:e2e
-
-  passed:
-    name: Web passed
-    needs: [changes, validate]
-    if: always()
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    steps:
-      - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *) echo "::error::a required job ended $result"; exit 1 ;;
-            esac
-          done
+          bun run build
+          bunx playwright install --only-shell chromium
+          bun run test:e2e

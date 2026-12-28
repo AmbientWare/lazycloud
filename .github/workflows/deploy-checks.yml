@@ -14,14 +14,13 @@ concurrency:
   group: deploy-checks-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# One job, always reported so it can be required, that does its work only when
+# the pull request changes what it checks.
 jobs:
-  # A pull request runs the jobs below only when it changes what they
-  # check; "Deployment checks passed" always reports, so it can be required.
-  changes:
+  deploy:
+    name: Deployment checks passed
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.changed.outputs.changed }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,30 +32,35 @@ jobs:
           paths: |
             .github
             deploy
+            *.sh
             cmd/server
             cmd/scheduler
             internal/compute/fleet_config.go
             internal/storage/credentials.go
+            internal/images/platform_login.go
             internal/billing/billing.go
             internal/telemetry/env.go
-
-  validate:
-    needs: changes
-    if: needs.changes.outputs.run == 'true'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
+            :!*.md
+            :!*_test.go
+      # The providers main last saved (caches.yml).
+      - uses: actions/cache@v6
+        if: steps.changed.outputs.changed == 'true'
         with:
-          submodules: true
-          persist-credentials: false
-      - name: Chart, manifests, Terraform, workflows and scripts
-        run: deploy/check.sh
+          path: ~/.cache/lazycloud/terraform
+          key: terraform-${{ hashFiles('deploy/terraform/*/.terraform.lock.hcl') }}
+      - run: ./check.sh deploy
+        if: steps.changed.outputs.changed == 'true'
       - name: Image files changed
         id: images
         uses: ./.github/actions/changed
         with:
-          paths: deploy/images
+          paths: |
+            deploy/images
+            deploy/agent/volume-cache
+      # Before the builder below, whose images Docker does not hold.
+      - name: The volume cache preload
+        if: steps.images.outputs.changed == 'true'
+        run: bash deploy/agent/volume-cache/volume_cache_test.sh
       - uses: ./.github/actions/free-disk
         if: steps.images.outputs.changed == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -66,20 +70,3 @@ jobs:
       - name: Build images
         if: steps.images.outputs.changed == 'true'
         run: docker buildx bake -f deploy/images/docker-bake.hcl
-
-  passed:
-    name: Deployment checks passed
-    needs: [changes, validate]
-    if: always()
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    steps:
-      - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *) echo "::error::a required job ended $result"; exit 1 ;;
-            esac
-          done

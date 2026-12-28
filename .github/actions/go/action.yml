@@ -1,0 +1,25 @@
+name: Go
+description: >-
+  The Go release go.mod pins, with the modules, compiled packages and lint
+  results of main's newest build (caches.yml), so a job compiles only what
+  changed since.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v6
+      id: go
+      with:
+        go-version-file: go.mod
+        cache: false
+    # The key names the Go release: a new one rebuilds everything, and an
+    # older cache restored beside that fills the runner's disk.
+    - uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+          ~/.cache/golangci-lint
+        key: go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-${{ github.run_id }}
+        restore-keys: |
+          go-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}-main-
+          go-${{ steps.go.outputs.go-version }}-

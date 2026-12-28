@@ -13,6 +13,7 @@ linters:
     - depguard
     - errorlint
     - exhaustive
+    - forbidigo
     - gochecknoglobals
     - gochecknoinits
     - gosec
@@ -27,6 +28,10 @@ linters:
   settings:
     exhaustive:
       default-signifies-exhaustive: false
+    forbidigo:
+      forbid:
+        - pattern: ^time\.Sleep$
+          msg: a test waits on the state it expects, with testkit.Eventually when nothing announces it
     nolintlint:
       require-specific: true
       require-explanation: true
@@ -104,6 +109,13 @@ linters:
     paths:
       - web/node_modules
     rules:
+      - path-except: _test\.go
+        linters:
+          - forbidigo
+      # Its store answers as slowly as a distant one.
+      - path: ^internal/agent/volumes_test\.go$
+        linters:
+          - forbidigo
       - path: _test\.go
         linters:
           - gosec

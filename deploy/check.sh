@@ -2,8 +2,8 @@
 # Lints and renders the Helm chart, validates the manifests and Argo CD
 # Applications against their schemas and the collector's configuration with
 # the collector, checks that every setting the chart gives a process is one
-# its binary reads, checks the Terraform roots, the workflows and the shell
-# scripts, using pinned tool images. Nothing here reaches AWS, GitHub or a
+# its binary reads, checks the Terraform roots, the workflows and every shell
+# script, using pinned tool images. Nothing here reaches AWS, GitHub or a
 # cluster.
 set -eu
 cd "$(dirname "$0")/.."
@@ -94,19 +94,37 @@ for binary in server scheduler; do
   done
 done
 
+# The providers every root's lock file pins, downloaded once per version of
+# the lock files, so a check asks the registry for nothing.
+providers=$HOME/.cache/lazycloud/terraform/$(cat deploy/terraform/*/.terraform.lock.hcl | sha256sum | cut -c1-16)
+
 # platform-deployment reads the chart's values, so roots see the repository.
+# Their state here is this run's own, not the one an apply uses.
 run_terraform() {
-  dir=$1
+  root=$1
   shift
-  docker run --rm --user "$user" -e HOME=/tmp -e TF_IN_AUTOMATION=1 -v "$PWD:/repo" -w "/repo/$dir" "$terraform" "$@"
+  docker run --rm --user "$user" -e HOME=/tmp -e TF_IN_AUTOMATION=1 -e TF_PLUGIN_CACHE_DIR="${cache:-}" \
+    -e TF_DATA_DIR="/out/$(basename "$root")" -v "$out:/out" -v "$(dirname "$providers"):/providers" \
+    -v "$PWD:/repo:ro" -w "/repo/$root" "$terraform" "$@"
 }
+terraform_init() {
+  run_terraform "$1" init -backend=false -input=false -lockfile=readonly "$2" >/dev/null
+}
+if [ ! -d "$providers" ]; then
+  # A mirror and the plugin cache Terraform fills share one layout.
+  mkdir -p "$(dirname "$providers")" "$out/providers"
+  for root in deploy/terraform/*/; do
+    cache=/out/providers terraform_init "$root" -reconfigure
+  done
+  mv "$out/providers" "$providers"
+fi
 for root in deploy/terraform/*/; do
   run_terraform "$root" fmt -check -recursive -diff
-  run_terraform "$root" init -backend=false -input=false -lockfile=readonly >/dev/null
+  terraform_init "$root" "-plugin-dir=/providers/$(basename "$providers")"
   run_terraform "$root" validate
 done
 
 docker run --rm -v "$PWD:/repo:ro" -w /repo "$actionlint" -no-color
 # shellcheck disable=SC2046 # one word per script
-docker run --rm -v "$PWD:/repo:ro" -w /repo "$shellcheck" -x $(find deploy -name '*.sh' -not -path '*/.terraform/*' | sort)
+docker run --rm -v "$PWD:/repo:ro" -w /repo "$shellcheck" -x $(git ls-files '*.sh')
 echo "deploy checks passed"

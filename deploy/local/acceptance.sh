@@ -8,8 +8,9 @@
 #            the agent release this change replaces into .lazycloud/previous-agent:
 #            the merge base with origin/main, or on main the commit before,
 #            which hosts run until this one ships. Needs git, Go and uv.
-#   run      go test -race -tags hostruntime ./acceptance as root, as hosts run the agent, with
-#            workloads under runsc; a skipped test fails the run
+#   run      go test -tags hostruntime ./acceptance as root, as hosts run the agent, with
+#            workloads under runsc; a skipped test fails the run. The jobs that test each
+#            package look for races
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 previous=$PWD/.lazycloud/previous-agent
@@ -41,7 +42,7 @@ case "${1:-}" in
     # The tests wait on containers more than they compute, so the machine's
     # cores do not decide how many run at once.
     "${root[@]}" env PATH="$PATH" LAZYCLOUD_TEST_OCI_RUNTIME=runsc LAZYCLOUD_TEST_OLD_AGENT="$previous" \
-      go test -race -tags hostruntime -timeout 10m -parallel 8 -v ./acceptance "$@" 2>&1 | tee "$log"
+      go test -tags hostruntime -timeout 10m -parallel 8 -v ./acceptance "$@" 2>&1 | tee "$log"
     if grep -- '--- SKIP' "$log"; then
       echo "acceptance tests skipped" >&2
       exit 1
