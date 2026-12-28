@@ -35,7 +35,7 @@ Documentation = "https://docs.lazycloud.dev"
 Examples = "https://github.com/AmbientWare/lazycloud-examples"
 
 [project.scripts]
-lazycloud = "lazycloud.cli.main:start"
+lazycloud = "lazycloud.cli:start"
 
 [build-system]
 requires = ["setuptools>=77.0.3", "wheel"]

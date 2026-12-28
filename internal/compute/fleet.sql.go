@@ -823,6 +823,22 @@ func (q *Queries) ReleaseNetworksLock(ctx context.Context) error {
 	return err
 }
 
+const requeueLaunch = `-- name: RequeueLaunch :exec
+update hosts
+set launch_lease_until = now(), launch_attempts = launch_attempts - 1, updated_at = now()
+where id = $1 and action_token = $2 and phase = 'requested'
+`
+
+type RequeueLaunchParams struct {
+	ID    uuid.UUID
+	Token uuid.UUID
+}
+
+func (q *Queries) RequeueLaunch(ctx context.Context, arg RequeueLaunchParams) error {
+	_, err := q.db.Exec(ctx, requeueLaunch, arg.ID, arg.Token)
+	return err
+}
+
 const setHostPhase = `-- name: SetHostPhase :execrows
 update hosts
 set phase = $1, phase_message = $2, phase_at = now(), updated_at = now()

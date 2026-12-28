@@ -732,6 +732,9 @@ func TestSubmitWaitFollowLogsAndResult(t *testing.T) {
 	scanner := bufio.NewScanner(resp.Body)
 	var lines []apitypes.LogEntry
 	for scanner.Scan() {
+		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
+			continue
+		}
 		var entry apitypes.LogEntry
 		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
 			t.Fatalf("log line %q: %v", scanner.Text(), err)

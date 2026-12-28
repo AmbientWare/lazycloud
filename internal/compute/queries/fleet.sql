@@ -35,6 +35,11 @@ set instance_id = @instance_id, availability_zone = @availability_zone, availabi
     hibernation_configured = @hibernation_configured
 where id = @id and action_token = @token and phase = 'requested';
 
+-- name: RequeueLaunch :exec
+update hosts
+set launch_lease_until = now(), launch_attempts = launch_attempts - 1, updated_at = now()
+where id = @id and action_token = @token and phase = 'requested';
+
 -- name: FailLaunch :execrows
 update hosts
 set phase = 'failed', failure = @failure, phase_message = @message, phase_at = now(), state = 'retired',

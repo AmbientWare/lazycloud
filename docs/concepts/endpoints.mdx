@@ -310,7 +310,7 @@ var countWordsScaled = app.Endpoint("word-count-scaled", func(ctx context.Contex
 
 Two workers of eight requests make 16 per container, and the autoscaler adds a
 container per 16 in flight, up to 8. Past `max_pending_tasks`, 100 by default,
-requests get `429`; a few more can get in when many arrive at the same moment.
+requests get `429`; the count is approximate, so a few more can wait.
 [Scaling](/concepts/scaling) covers choosing the numbers.
 A [checkpoint](/concepts/cold-starts) lets new containers restore a warmed worker
 instead of rerunning `on_start`.

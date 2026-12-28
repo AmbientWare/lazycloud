@@ -153,7 +153,7 @@ type LogQuery struct {
 	Tail   int
 	Follow bool
 	// Heartbeat is the longest a followed stream stays silent; it emits an
-	// empty batch then.
+	// empty batch then, and at once when it has nothing to start with.
 	Heartbeat time.Duration
 }
 
@@ -318,7 +318,10 @@ func streamLines[E any](ctx context.Context, listener *database.Listener, settle
 			defer ticker.Stop()
 			poll = ticker.C
 		}
-		idle = time.NewTimer(query.Heartbeat)
+		// A network in front of the server may hold a response's headers
+		// until its first bytes, so a silent stream emits its first empty
+		// batch at once.
+		idle = time.NewTimer(0)
 		defer idle.Stop()
 	}
 	finishedBeforeRead, err := r.finished(ctx)

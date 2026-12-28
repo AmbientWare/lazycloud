@@ -45,7 +45,7 @@ func launch(t *testing.T, o owners) int {
 	if err != nil {
 		t.Fatalf("launch: %v", err)
 	}
-	return n
+	return n.Launched
 }
 
 func requestedHost(t *testing.T, o owners, workspace uuid.UUID, spec string) compute.HostID {
@@ -702,6 +702,52 @@ func TestLaunchErrorsRetryWithTheSameClientTokenUntilBounded(t *testing.T) {
 	}
 	if n := dbtest.One[int](t, o.pool, "select count(*)::int from capacity_cooldowns"); n != 0 {
 		t.Fatalf("%d cooldowns after errors that were not capacity refusals", n)
+	}
+}
+
+func TestAThrottledLaunchIsAskedAgainOnTheNextPass(t *testing.T) {
+	t.Parallel()
+	o, emulator, _ := launchFleet(t)
+	var throttling atomic.Bool
+	throttling.Store(true)
+	succeed := launched(t)
+	emulator.On("RunInstances", func(call ec2fake.Call) ec2fake.Reply {
+		if throttling.Load() {
+			return ec2fake.Error(http.StatusServiceUnavailable, "RequestLimitExceeded", "Request limit exceeded.")
+		}
+		return succeed(call)
+	})
+	alice := newUser(t, o.pool, "alice@example.com")
+	host := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
+
+	for pass := range 20 {
+		launch(t, o)
+		if phase, _ := hostPhase(t, o.pool, host); phase != string(compute.PhaseRequested) {
+			t.Fatalf("host after %d throttled launches is %s, want requested", pass+1, phase)
+		}
+	}
+	throttling.Store(false)
+	if n := launch(t, o); n != 1 {
+		t.Fatalf("launched %d on the first pass EC2 accepts, want 1", n)
+	}
+}
+
+func TestLaunchesGoFirstToHostsWorkWaitsFor(t *testing.T) {
+	t.Parallel()
+	o, emulator, _ := launchFleet(t)
+	emulator.On("RunInstances", launched(t))
+	alice := newUser(t, o.pool, "alice@example.com")
+	waited := requestedHost(t, o, newWorkspace(t, o.pool, "dev", alice), `{}`)
+	dbtest.Exec(t, o.pool, `
+insert into hosts (id, name, kind, provider, state, phase, phase_at, cpu_millis, memory_bytes, region, availability_zone,
+                   availability_zone_id, instance_type, market, hourly_micros, architecture)
+select uuidv7(), 'spare-' || n, kind, provider, state, phase, phase_at - interval '1 minute', cpu_millis, memory_bytes, region,
+       availability_zone, availability_zone_id, instance_type, market, hourly_micros, architecture
+from hosts cross join generate_series(1, 200) n where id = $1`, uuid.UUID(waited))
+
+	launch(t, o)
+	if phase, _ := hostPhase(t, o.pool, waited); phase != string(compute.PhaseProvisioning) {
+		t.Fatalf("the host a container waits for is %s after a pass over older spares, want provisioning", phase)
 	}
 }
 

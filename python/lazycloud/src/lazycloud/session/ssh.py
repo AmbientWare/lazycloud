@@ -10,8 +10,10 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from lazycloud._shared.durable_files import write_atomic
 from lazycloud._shared.ssh import SSH_LOGIN_USER, ssh_host_label
@@ -48,10 +50,6 @@ class SshPaths:
         return self.root / "id_ed25519.pub"
 
     @property
-    def known_hosts(self) -> Path:
-        return self.root / "known_hosts"
-
-    @property
     def config(self) -> Path:
         return self.root / "config"
 
@@ -64,6 +62,9 @@ class SshPaths:
 
     def host_config(self, alias: str) -> Path:
         return self.hosts / f"{alias}.conf"
+
+    def known_host(self, alias: str) -> Path:
+        return self.hosts / f"{alias}.known_hosts"
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,15 +122,25 @@ class SshAccess:
         if keygen is None:
             raise SshSetupError("ssh-keygen is not installed; install an OpenSSH client")
         _private_directory(self.paths.root)
-        self.paths.key.unlink(missing_ok=True)
-        self.paths.public_key.unlink(missing_ok=True)
-        subprocess.run(
-            [keygen, "-q", "-t", "ed25519", "-N", "", "-C", "lazycloud", "-f", str(self.paths.key)],
+        with TemporaryDirectory(dir=self.paths.root) as staging:
+            staged = Path(staging) / self.paths.key.name
+            subprocess.run(
+                [keygen, "-q", "-t", "ed25519", "-N", "", "-C", "lazycloud", "-f", str(staged)],
+                check=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+            )
+            # A command running beside this one may have made the key first;
+            # both then use that one.
+            with suppress(FileExistsError):
+                self.paths.key.hardlink_to(staged)
+        public_key = subprocess.run(
+            [keygen, "-y", "-f", str(self.paths.key)],
             check=True,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-        )
-        self.paths.key.chmod(_PRIVATE_FILE_MODE)
+            stdout=subprocess.PIPE,
+        ).stdout
+        write_atomic(self.paths.public_key, public_key, _PUBLIC_FILE_MODE)
 
     def refresh_certificate(self, *, force: bool = False) -> bool:
         self.ensure_key()
@@ -146,8 +157,9 @@ class SshAccess:
         self._refuse_alias_collisions(hosts)
         _private_directory(self.paths.root)
         _private_directory(self.paths.hosts)
-        self._write_known_hosts(hosts)
         for host in hosts:
+            pin = f"{host.alias} {_key_type_and_blob(host.host_public_key)}\n"
+            write_atomic(self.paths.known_host(host.alias), pin.encode(), _PUBLIC_FILE_MODE)
             write_atomic(
                 self.paths.host_config(host.alias),
                 self._host_block(host).encode(),
@@ -166,21 +178,11 @@ class SshAccess:
         )
         for alias in removed:
             self.paths.host_config(alias).unlink(missing_ok=True)
-        if removed and self.paths.known_hosts.exists():
-            kept = [
-                line
-                for line in self.paths.known_hosts.read_text(encoding="utf-8").splitlines()
-                if line.split(" ", 1)[0] not in removed
-            ]
-            write_atomic(
-                self.paths.known_hosts,
-                ("\n".join(kept) + "\n" if kept else "").encode(),
-                _PUBLIC_FILE_MODE,
-            )
+            self.paths.known_host(alias).unlink(missing_ok=True)
         return removed
 
     def _owned_here(self, path: Path, *, app: str | None) -> bool:
-        header = path.read_text(encoding="utf-8").split("\n", 1)[0].split()
+        header = _first_line(path).split()
         return header[:3] == ["#", "lazycloud", f"workspace={self.workspace}"] and (
             app is None or header[3:4] == [f"app={app}"]
         )
@@ -189,8 +191,7 @@ class SshAccess:
         owners: dict[str, str] = {}
         for host in hosts:
             owner = self._host_owner(host)
-            path = self.paths.host_config(host.alias)
-            existing = path.read_text(encoding="utf-8").split("\n", 1)[0] if path.exists() else ""
+            existing = _first_line(self.paths.host_config(host.alias))
             recorded = existing if existing.startswith("# lazycloud ") else None
             for claimed in (owners.get(host.alias), recorded):
                 if claimed is not None and claimed != owner:
@@ -233,22 +234,10 @@ class SshAccess:
             f"    IdentityFile {_config_path(self.paths.key)}\n"
             f"    CertificateFile {_config_path(self.paths.certificate(self.workspace))}\n"
             f"    IdentitiesOnly yes\n"
-            f"    UserKnownHostsFile {_config_path(self.paths.known_hosts)}\n"
+            f"    UserKnownHostsFile {_config_path(self.paths.known_host(host.alias))}\n"
             f"    StrictHostKeyChecking yes\n"
             f"    ServerAliveInterval {SSH_KEEPALIVE_INTERVAL_SECONDS}\n"
         )
-
-    def _write_known_hosts(self, hosts: list[SshPodHost]) -> None:
-        aliases = {host.alias for host in hosts}
-        existing = (
-            self.paths.known_hosts.read_text(encoding="utf-8").splitlines()
-            if self.paths.known_hosts.exists()
-            else []
-        )
-        kept = [line for line in existing if line.split(" ", 1)[0] not in aliases]
-        pinned = [f"{host.alias} {_key_type_and_blob(host.host_public_key)}" for host in hosts]
-        pins = "\n".join([*kept, *pinned]) + "\n"
-        write_atomic(self.paths.known_hosts, pins.encode(), _PUBLIC_FILE_MODE)
 
     def _certificate_current(self, certificate: Path, public_key: str) -> bool:
         try:
@@ -354,7 +343,14 @@ def _report_failure(message: str) -> None:
 
 
 def current_cli_command() -> tuple[str, ...]:
-    return (sys.executable, "-m", "lazycloud.cli.main")
+    return (sys.executable, "-m", "lazycloud.cli")
+
+
+def _first_line(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").split("\n", 1)[0]
+    except FileNotFoundError:
+        return ""
 
 
 def _certificate_facts(line: str) -> tuple[bytes, int, int]:

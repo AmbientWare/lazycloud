@@ -23,7 +23,12 @@ const (
 	actionLease          = 2 * time.Minute
 	actuatorRecheck      = 10 * time.Second
 	providerCallsPerPass = 10
-	launchesPerPass      = 10
+	// launchesPerPass is what every region together accepts at once, so one
+	// throttled region does not keep the others waiting.
+	launchesPerPass = 40
+	// throttledRetry is how soon a launch EC2 refused as too fast is asked
+	// for again; EC2 admits two more launches a second in each region.
+	throttledRetry = time.Second
 	// hibernateAfterStart is how soon after a start EC2 refuses to
 	// hibernate: the guest has not set up its swap yet.
 	hibernateAfterStart = 2 * time.Minute
@@ -43,6 +48,13 @@ type ActuateResult struct {
 	Stopped    int
 	Started    int
 	Terminated int
+}
+
+// LaunchResult counts one launch pass's started instances. RetryAfter is
+// set when EC2 throttled a launch the next pass asks for again.
+type LaunchResult struct {
+	Launched   int
+	RetryAfter time.Duration
 }
 
 func (c *Compute) claimHosts(ctx context.Context, phases []string, batch int) ([]ClaimHostActionsRow, error) {

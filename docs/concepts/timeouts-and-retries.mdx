@@ -235,6 +235,8 @@ by default, which the provider can reclaim without notice. A preempted
 attempt goes back to the queue at once, with no delay, and does not spend a
 retry. The task's attempt limit grows by one for each preemption. After five
 preemptions the task fails with a message that suggests turning `preemptible` off.
+The preempted process can run for up to ten seconds beside the new attempt, so make
+work that must not overlap safe to repeat.
 
 ## Follow the attempts
 

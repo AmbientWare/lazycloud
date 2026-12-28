@@ -240,7 +240,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 	group.Go(func() error { return p.watch(ctx, exec.HasLiveWork, liveWake, logger) })
 	group.Go(func() error { return tel.ServeMetrics(ctx, logger) })
 	var planRetryAt, hostWatchedAt time.Time
-	var fleetRerunAt *time.Time
+	var fleetRerunAt, launchRerunAt *time.Time
 	loops := []loop{
 		{name: "metrics_rollup", cadence: cadence{every: t.rollup}, watch: tracked, pass: func(ctx context.Context) bool {
 			result, err := obs.RollUp(ctx)
@@ -321,8 +321,18 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 				return result.Skipped
 			},
 		},
-		{name: "fleet_launch", cadence: cadence{every: t.fleet}, wake: launchWake, watch: timedOnly,
-			pass: steps(logger, step{what: "launch pass", do: discard(comp.Launch)})},
+		{
+			name: "fleet_launch", watch: timedOnly, wake: launchWake,
+			cadence: cadence{every: t.fleet, rerun: func() *time.Time { return launchRerunAt }},
+			pass: steps(logger, step{what: "launch pass", do: func(ctx context.Context, logger *slog.Logger) error {
+				result, err := comp.Launch(ctx, logger)
+				launchRerunAt = nil
+				if result.RetryAfter > 0 {
+					launchRerunAt = new(time.Now().Add(result.RetryAfter))
+				}
+				return err
+			}}),
+		},
 		{name: "fleet_hosts", cadence: cadence{every: t.fleet}, wake: fleetWake, watch: timedOnly, pass: steps(logger,
 			step{what: "reserve actuator pass", do: discard(comp.Actuate)},
 			step{what: "retire pass", do: comp.Retire},

@@ -1,9 +1,11 @@
 package edge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +20,24 @@ type workloadState struct {
 	stale            bool
 	containers       map[uuid.UUID]*slot
 	changed          chan struct{}
+	lines            map[lineKey][]*place
+	servingLine      *time.Timer
+}
+
+// lineKey is what a request waits for: a release, by its own version or as
+// the latest, or one container. Requests alike in it wait in one line.
+type lineKey struct {
+	release, container uuid.UUID
+	latest             bool
+}
+
+// place is a waiting request's position. Numbers order the requests of a
+// workload, and one a container turned away keeps its own.
+type place struct {
+	target target
+	number uint64
+	served chan struct{}
+	lease  *lease
 }
 
 type slot struct {
@@ -40,7 +60,7 @@ func (ws *workloadState) wake() {
 func (e *Edge) stateLocked(workload uuid.UUID) *workloadState {
 	ws := e.workloads[workload]
 	if ws == nil {
-		ws = &workloadState{id: workload, containers: map[uuid.UUID]*slot{}, changed: make(chan struct{})}
+		ws = &workloadState{id: workload, containers: map[uuid.UUID]*slot{}, changed: make(chan struct{}), lines: map[lineKey][]*place{}}
 		e.workloads[workload] = ws
 	}
 	return ws
@@ -84,6 +104,7 @@ func (e *Edge) applyLocked(ws *workloadState, read uint64, rows []execution.Read
 	}
 	ws.containers = next
 	ws.loaded = true
+	e.serveLinesLocked(ws)
 	ws.wake()
 }
 
@@ -145,8 +166,7 @@ type lease struct {
 	load  *releaseLoad
 	ended bool
 	cold  bool
-
-	hadPlaceInLine bool
+	place *place
 }
 
 func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turnedAway *lease) (*lease, error) {
@@ -160,13 +180,12 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 		}
 	}
 	var load *releaseLoad
-	waiting, hadPlace, cold := false, false, false
-	elsewhere, countedElsewhere := 0, false
+	var mine *place
+	cold, countedElsewhere, elsewhere := false, false, 0
 	defer func() {
-		if waiting {
+		if mine != nil {
 			e.mu.Lock()
-			load.waiting--
-			load.sampleLocked(time.Now())
+			e.leaveLineLocked(ws, mine)
 			e.mu.Unlock()
 		}
 	}()
@@ -182,24 +201,29 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 			continue
 		}
 		if turnedAway != nil {
-			turnedAway.turnedAwayLocked()
-			if turnedAway.hadPlaceInLine {
-				load, waiting, hadPlace = e.joinLineLocked(t.release), true, true
+			if turnedAway.place != nil {
+				mine = &place{target: t, number: turnedAway.place.number}
+				load = e.joinLineLocked(ws, mine)
 			}
+			turnedAway.turnedAwayLocked()
 			turnedAway = nil
 		}
+		e.serveLinesLocked(ws)
 		s, any := e.pickLocked(ws, t)
-		if s != nil {
-			s.inflight++
-			if waiting {
-				load.waiting--
-				waiting = false
-			}
-			load = e.countLocked(t.release, func(l *releaseLoad) { l.inFlight++ })
+		if mine == nil && s != nil {
+			l := e.takeLocked(ws, s, t)
 			e.mu.Unlock()
-			return &lease{e: e, ws: ws, slot: s, load: load, cold: cold, hadPlaceInLine: hadPlace}, nil
+			l.cold = cold
+			return l, nil
 		}
-		if !waiting {
+		if mine != nil && mine.lease != nil {
+			l := mine.lease
+			mine = nil
+			e.mu.Unlock()
+			l.cold = cold
+			return l, nil
+		}
+		if mine == nil {
 			if !countedElsewhere {
 				e.mu.Unlock()
 				elsewhere, countedElsewhere = e.waitingElsewhere(ctx, t.release.id, deadline), true
@@ -209,7 +233,10 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 				e.mu.Unlock()
 				return nil, errTooManyWait
 			}
-			load, waiting, hadPlace = e.joinLineLocked(t.release), true, true
+			e.places++
+			mine = &place{target: t, number: e.places}
+			load = e.joinLineLocked(ws, mine)
+			e.serveLinesLocked(ws)
 		}
 		cold = cold || !any
 		check := false
@@ -224,10 +251,6 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 			}
 		}
 		changed := ws.changed
-		var avoided <-chan time.Time
-		if until := avoidedUntilLocked(ws); !until.IsZero() {
-			avoided = time.After(time.Until(until))
-		}
 		e.mu.Unlock()
 		if !any {
 			e.kick(t.release.id)
@@ -238,8 +261,8 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 			}
 		}
 		select {
+		case <-mine.served:
 		case <-changed:
-		case <-avoided:
 		case <-recheck:
 		case <-timer.C:
 			return nil, errNoCapacity
@@ -249,8 +272,78 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 	}
 }
 
-func (e *Edge) joinLineLocked(r *release) *releaseLoad {
-	return e.countLocked(r, func(l *releaseLoad) { l.waiting++ })
+func (t target) line() lineKey {
+	key := lineKey{release: t.release.id, latest: t.latest}
+	if t.container != nil {
+		key.container = *t.container
+	}
+	return key
+}
+
+func (e *Edge) joinLineLocked(ws *workloadState, p *place) *releaseLoad {
+	p.served = make(chan struct{})
+	key := p.target.line()
+	at, _ := slices.BinarySearchFunc(ws.lines[key], p, func(a, b *place) int { return cmp.Compare(a.number, b.number) })
+	ws.lines[key] = slices.Insert(ws.lines[key], at, p)
+	return e.countLocked(p.target.release, func(l *releaseLoad) { l.waiting++ })
+}
+
+// leaveLineLocked gives back the slot p was served, or its place in line.
+func (e *Edge) leaveLineLocked(ws *workloadState, p *place) {
+	if p.lease != nil {
+		p.lease.endLocked()
+		return
+	}
+	e.dropPlaceLocked(ws, p)
+}
+
+func (e *Edge) dropPlaceLocked(ws *workloadState, p *place) {
+	key := p.target.line()
+	line := slices.DeleteFunc(ws.lines[key], func(other *place) bool { return other == p })
+	if ws.lines[key] = line; len(line) == 0 {
+		delete(ws.lines, key)
+	}
+	e.countLocked(p.target.release, func(l *releaseLoad) { l.waiting-- })
+}
+
+func (e *Edge) takeLocked(ws *workloadState, s *slot, t target) *lease {
+	s.inflight++
+	load := e.countLocked(t.release, func(l *releaseLoad) { l.inFlight++ })
+	return &lease{e: e, ws: ws, slot: s, load: load}
+}
+
+// serveLinesLocked gives every free slot to the longest waiting request it
+// can serve, so after it a free slot is one no waiting request can take. It
+// wakes only the requests it serves, and runs again when a container that
+// turned a request away is offered requests again.
+func (e *Edge) serveLinesLocked(ws *workloadState) {
+	for {
+		var first *place
+		var free *slot
+		for _, line := range ws.lines {
+			if first != nil && line[0].number > first.number {
+				continue
+			}
+			if s, _ := e.pickLocked(ws, line[0].target); s != nil {
+				first, free = line[0], s
+			}
+		}
+		if first == nil {
+			break
+		}
+		e.dropPlaceLocked(ws, first)
+		first.lease = e.takeLocked(ws, free, first.target)
+		first.lease.place = first
+		close(first.served)
+	}
+	if until := avoidedUntilLocked(ws); len(ws.lines) > 0 && !until.IsZero() && ws.servingLine == nil {
+		ws.servingLine = time.AfterFunc(time.Until(until), func() {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			ws.servingLine = nil
+			e.serveLinesLocked(ws)
+		})
+	}
 }
 
 func (e *Edge) pickLocked(ws *workloadState, t target) (*slot, bool) {
@@ -300,11 +393,13 @@ func servingPredecessorLocked(ws *workloadState, active *int) (int, bool) {
 	return newestOlder, newestOlder > 0
 }
 
+// avoidedUntilLocked is when the next container that turned a request away
+// is offered requests again.
 func avoidedUntilLocked(ws *workloadState) time.Time {
 	now := time.Now()
 	var until time.Time
 	for _, s := range ws.containers {
-		if s.busyUntil.After(now) && s.busyUntil.After(until) {
+		if s.busyUntil.After(now) && (until.IsZero() || s.busyUntil.Before(until)) {
 			until = s.busyUntil
 		}
 	}
@@ -321,10 +416,10 @@ func (e *Edge) capacityLocked(s *slot) int {
 func (l *lease) end() {
 	l.e.mu.Lock()
 	defer l.e.mu.Unlock()
-	if l.returnSeatLocked() {
-		l.slot.busyUntil = time.Time{}
-	}
+	l.endLocked()
 }
+
+func (l *lease) endLocked() { l.returnSeatLocked(time.Time{}) }
 
 func (l *lease) turnedAway() {
 	l.e.mu.Lock()
@@ -332,22 +427,18 @@ func (l *lease) turnedAway() {
 	l.turnedAwayLocked()
 }
 
-func (l *lease) turnedAwayLocked() {
-	if l.returnSeatLocked() {
-		l.slot.busyUntil = time.Now().Add(avoidFor)
-	}
-}
+func (l *lease) turnedAwayLocked() { l.returnSeatLocked(time.Now().Add(avoidFor)) }
 
-func (l *lease) returnSeatLocked() bool {
+func (l *lease) returnSeatLocked(busyUntil time.Time) {
 	if l.ended {
-		return false
+		return
 	}
 	l.ended = true
 	l.slot.inflight--
+	l.slot.busyUntil = busyUntil
 	l.load.inFlight--
 	l.load.sampleLocked(time.Now())
-	l.ws.wake()
-	return true
+	l.e.serveLinesLocked(l.ws)
 }
 
 func (e *Edge) checkFailure(ctx context.Context, t target) error {

@@ -59,7 +59,8 @@ This opens a shell as `root` in `/root`, with Python 3.12 from the image. The ap
 source is not mounted, so `git clone` your code onto the disk. The image needs no
 `sshd`.
 
-The root disk is named after the devbox. It takes at least `10Gi`, plus room for
+The root disk is named after the devbox, so devboxes of the same name in two apps
+share one disk and only one of them runs at a time. It takes at least `10Gi`, plus room for
 the image's unpacked root, which the first start copies onto it. A disk too small
 for its image fails the deploy with the size to set. A disk bills for what it
 stores, and for its size only while a container holds it, so headroom costs nothing

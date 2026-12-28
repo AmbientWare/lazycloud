@@ -211,8 +211,9 @@ High availability adds a standby, a second machine with its own disk
 in another availability zone of the same region, that copies the primary as
 it writes. When the primary's machine or availability zone fails, LazyCloud promotes the
 standby and the URL reaches it. The URL and the secrets stay the same, so a
-workload reconnects and carries on. A database is a single machine unless you
-turn it on.
+workload reconnects and carries on. For about a second after a promotion the new
+primary can still refuse writes as read-only, so retry a write that fails that way.
+A database is a single machine unless you turn it on.
 
 <CodeGroup>
 

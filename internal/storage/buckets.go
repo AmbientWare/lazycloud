@@ -123,7 +123,7 @@ func storeError(err error) error {
 	var response *awshttp.ResponseError
 	var api smithy.APIError
 	if !errors.As(err, &response) || !errors.As(err, &api) || !refusedStatus(response.HTTPStatusCode()) ||
-		retry.IsErrorThrottles(retry.DefaultThrottles).IsErrorThrottle(err) == aws.TrueTernary ||
+		awsclient.Throttled(err) ||
 		retry.IsErrorRetryables(retry.DefaultRetryables).IsErrorRetryable(err) == aws.TrueTernary {
 		return err
 	}

@@ -449,15 +449,15 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 		}
 	}
 	key := aws.String(prefix + rel)
-	expires := s3.WithPresignExpires(lifetime)
+	expires := time.Now().Add(lifetime)
 	var url string
 	switch req.Method {
 	case apitypes.PresignVolumeFileRequestMethodGet, apitypes.PresignVolumeFileRequestMethodHead:
-		l := link{Key: prefix + rel, Expires: time.Now().Add(lifetime).Unix()}
+		l := link{Key: prefix + rel}
 		if req.Download != nil && *req.Download {
 			l.Disposition = mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(rel)})
 		}
-		url, err = s.linkURL(ctx, bucket, l)
+		url, err = s.linkURL(ctx, bucket, l, expires)
 		if errors.Is(err, ErrNotFound) {
 			return apitypes.PresignedUrl{}, apitypes.Missing(ErrNotFound, "file %s", req.Path)
 		}
@@ -465,7 +465,7 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 			return apitypes.PresignedUrl{}, err
 		}
 	case apitypes.PresignVolumeFileRequestMethodPut:
-		r, err := bucket.presign.PresignPutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket.name), Key: key}, expires)
+		r, err := bucket.presign.PresignPutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket.name), Key: key}, s3.WithPresignExpires(lifetime))
 		if err != nil {
 			return apitypes.PresignedUrl{}, fmt.Errorf("presign put: %w", err)
 		}
@@ -481,7 +481,7 @@ func (s *Storage) PresignVolumeFile(ctx context.Context, workspace identity.Work
 	default:
 		return apitypes.PresignedUrl{}, apitypes.Invalid("unknown method %q", req.Method)
 	}
-	return apitypes.PresignedUrl{Url: url, ExpiresAt: time.Now().Add(lifetime)}, nil
+	return apitypes.PresignedUrl{Url: url, ExpiresAt: expires}, nil
 }
 
 const uploadLifetime = time.Hour

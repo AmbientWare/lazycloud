@@ -136,10 +136,10 @@ func transientAWS(err error) bool {
 		return true
 	}
 	switch api.ErrorCode() {
-	case "RequestLimitExceeded", "Throttling", "ThrottlingException", "IncorrectInstanceState", "InternalError", "Unavailable":
+	case "IncorrectInstanceState", "InternalError", "Unavailable":
 		return true
 	}
-	return api.ErrorFault() == smithy.FaultServer
+	return awsclient.Throttled(err) || api.ErrorFault() == smithy.FaultServer
 }
 
 func accessDenied(err error) bool {

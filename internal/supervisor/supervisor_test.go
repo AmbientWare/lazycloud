@@ -665,7 +665,8 @@ func TestAProgramThatEndsWhileLoadingNamesWhatItPrintedLast(t *testing.T) {
 			t.Parallel()
 			workspace := t.TempDir()
 			program := `import os
-os.write(2, b"panic: no license file\n")
+os.write(2, b"reading the license\n")
+os.write(1, b"no license file\n")
 os._exit(2)
 `
 			if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(program), 0o600); err != nil {
@@ -674,7 +675,7 @@ os._exit(2)
 			c := startSupervisor(t).accept()
 			c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 1, InProcess: shared, WorkingDirectory: workspace})
 			m, _ := c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetLoadFailed() != nil })
-			if got := m.GetLoadFailed().GetError().GetMessage(); !strings.Contains(got, "panic: no license file") {
+			if got := m.GetLoadFailed().GetError().GetMessage(); !strings.Contains(got, "reading the license") || !strings.Contains(got, "no license file") {
 				t.Fatalf("the failed load says %q, want what the program printed", got)
 			}
 		})

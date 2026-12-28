@@ -37,14 +37,10 @@ def test_pods_sharing_a_name_across_apps_get_separate_hosts_and_pins(tmp_path: P
 
     access.write_hosts([_host("dev", "box", _KEY), _host("ci", "box", _OTHER_KEY)])
 
-    assert sorted(path.name for path in access.paths.hosts.iterdir()) == [
-        "lazycloud-acme-ci-box.conf",
-        "lazycloud-acme-dev-box.conf",
-    ]
-    assert access.paths.known_hosts.read_text().splitlines() == [
-        f"lazycloud-acme-dev-box {_KEY}",
-        f"lazycloud-acme-ci-box {_OTHER_KEY}",
-    ]
+    for alias, key in {"lazycloud-acme-dev-box": _KEY, "lazycloud-acme-ci-box": _OTHER_KEY}.items():
+        known = access.paths.known_host(alias)
+        assert known.read_text() == f"{alias} {key}\n"
+        assert f"UserKnownHostsFile {known}\n" in access.paths.host_config(alias).read_text()
     access.write_hosts([_host("dev-box", "x", _KEY)])
     with pytest.raises(SshSetupError, match="already names another pod"):
         access.write_hosts([_host("dev", "box-x", _OTHER_KEY)])
@@ -71,8 +67,8 @@ def test_a_full_sync_removes_only_this_workspaces_stale_hosts(tmp_path: Path) ->
     assert removed == ["lazycloud-acme-dev-gone"]
     assert sorted(path.name for path in paths.hosts.iterdir()) == [
         "lazycloud-acme-dev-box.conf",
+        "lazycloud-acme-dev-box.known_hosts",
         "lazycloud-other-dev-box.conf",
+        "lazycloud-other-dev-box.known_hosts",
         "mine.conf",
     ]
-    assert "lazycloud-acme-dev-gone" not in paths.known_hosts.read_text()
-    assert f"lazycloud-other-dev-box {_KEY}" in paths.known_hosts.read_text().splitlines()

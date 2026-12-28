@@ -147,9 +147,10 @@ func blockWaitOf(err error) (wait BlockVolumeWait, pause, waits bool) {
 	if !errors.As(err, &api) {
 		return "", false, false
 	}
-	switch api.ErrorCode() {
-	case "RequestLimitExceeded", "Throttling", "ThrottlingException":
+	if awsclient.Throttled(err) {
 		return BlockVolumeThrottled, true, true
+	}
+	switch api.ErrorCode() {
 	case "VolumeModificationRateExceeded", "SnapshotCreationPerVolumeRateExceeded", "ConcurrentSnapshotLimitExceeded":
 		return BlockVolumeThrottled, false, true
 	case "InsufficientVolumeCapacity":
