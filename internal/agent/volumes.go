@@ -721,7 +721,7 @@ func (v *volumes) start(ctx context.Context, m *mounter, image string, spec moun
 			}
 			since = now
 		case <-m.exited:
-			failure = "exited before it mounted"
+			failure = "exited before the container started"
 		case <-timer.C:
 			failure = fmt.Sprintf("did not mount within %v", mountWait)
 		case <-ctx.Done():

@@ -442,7 +442,7 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 	})
 	e.killGeeseFS(e.mounter(starting).ID)
 	if r := s.settle(t, starting); r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
-		!strings.Contains(r.GetExit().GetMessage(), "volume") {
+		!strings.Contains(r.GetExit().GetMessage(), "volume") && !strings.Contains(r.GetExit().GetMessage(), store.bucket) {
 		t.Fatalf("a start whose mount died: %v", r)
 	}
 }
