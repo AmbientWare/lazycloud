@@ -14,8 +14,6 @@ terraform=docker.io/hashicorp/terraform:1.16.4@sha256:985cdc6c1d9b0a65b83377f666
 actionlint=docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 shellcheck=docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
 kubernetes=1.36.0
-k8s_schemas="https://raw.githubusercontent.com/yannh/kubernetes-json-schema/8df8a883b68a24a104b4a9e43c1288090ae60b3b/{{.NormalizedKubernetesVersion}}-standalone{{.StrictSuffix}}/{{.ResourceKind}}{{.KindSuffix}}.json"
-crd_schemas="https://raw.githubusercontent.com/datreeio/CRDs-catalog/d373c2da9702bc9509a004db83e57263fe3bdfc1/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json"
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
@@ -57,8 +55,10 @@ refuse "fleet networks without node images" --set config.LAZYCLOUD_FLEET_IMAGES=
 refuse "a chart-owned setting in config" --set config.LAZYCLOUD_PUBLIC_URL=https://elsewhere.example.com
 refuse "a secret in config" --set server.config.LAZYCLOUD_WORKOS_API_KEY=plain
 
-docker run --rm -v "$out:/manifests:ro" -v "$PWD/deploy/argocd:/argocd:ro" "$kubeconform" -strict -summary \
-  -kubernetes-version "$kubernetes" -schema-location "$k8s_schemas" -schema-location "$crd_schemas" \
+docker run --rm --network none -v "$out:/manifests:ro" -v "$PWD/deploy/argocd:/argocd:ro" \
+  -v "$PWD/deploy/schemas:/schemas:ro" "$kubeconform" -strict -summary \
+  -kubernetes-version "$kubernetes" -schema-location '/schemas/{{.ResourceKind}}{{.KindSuffix}}.json' \
+  -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
   /manifests/prod.yaml /manifests/variant.yaml /argocd/apps
 
 # The collector image the chart pins accepts the configuration the chart
