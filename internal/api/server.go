@@ -20,7 +20,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/storage"
-	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
 type server struct {
@@ -243,7 +242,7 @@ func (s *server) GetTask(ctx context.Context, req GetTaskRequestObject) (GetTask
 	if err := s.taskInReach(ctx, ws, execution.TaskID(req.Task)); err != nil {
 		return nil, err
 	}
-	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
+	wait := waitFor(ctx, req.Params.WaitSeconds)
 	task, err := s.owners.Execution.GetTask(ctx, s.owners.Listener, ws.ID, execution.TaskID(req.Task), wait)
 	if err != nil {
 		return nil, err
@@ -281,7 +280,6 @@ func (s *server) egressOf(ctx context.Context, w http.ResponseWriter, workspace 
 }
 
 func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (WaitTasksResponseObject, error) {
-	telemetry.SetWaits(ctx)
 	ws := workspaceFrom(ctx)
 	ids := make([]execution.TaskID, 0, len(req.Body.TaskIds))
 	outOfReach := []uuid.UUID{}
@@ -296,7 +294,7 @@ func (s *server) WaitTasks(ctx context.Context, req WaitTasksRequestObject) (Wai
 			return nil, err
 		}
 	}
-	wait := time.Duration(pick.Value(req.Body.WaitSeconds)) * time.Second
+	wait := waitFor(ctx, req.Body.WaitSeconds)
 	if len(outOfReach) > 0 {
 		wait = 0
 	}

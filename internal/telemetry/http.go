@@ -32,8 +32,8 @@ const RequestIDHeader = "X-Request-Id"
 type routeKey struct{}
 
 type route struct {
-	name  string
-	waits bool
+	name string
+	wait time.Duration
 }
 
 // SetRoute names the operation serving the request. Metrics, the span and
@@ -45,11 +45,12 @@ func SetRoute(ctx context.Context, name string) {
 	trace.SpanFromContext(ctx).SetName(name)
 }
 
-// SetWaits marks an operation that holds its answer on purpose, as a long
-// poll does, so the slow request log leaves it out.
-func SetWaits(ctx context.Context) {
+// SetWait says how long the request may hold its answer because its caller
+// asked it to, as a long poll does. The slow request log counts from then on,
+// and leaves out a caller that goes away before it.
+func SetWait(ctx context.Context, wait time.Duration) {
 	if r, ok := ctx.Value(routeKey{}).(*route); ok {
-		r.waits = true
+		r.wait = wait
 	}
 }
 
@@ -60,7 +61,7 @@ const SlowRequest = 2 * time.Second
 // HTTPHandler traces next, assigns each request an id that its logs carry,
 // and records its operation, status and duration on t's registry. It logs
 // at warn each request answered after SlowRequest or left by its caller
-// before any answer, unless its operation waits by design; a stream counts
+// before any answer, past any wait it asked for; a stream counts
 // as answered once its headers are sent.
 func (t *Telemetry) HTTPHandler(next http.Handler, logger *slog.Logger) http.Handler {
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
@@ -90,7 +91,7 @@ func (t *Telemetry) HTTPHandler(next http.Handler, logger *slog.Logger) http.Han
 			if recorder.wroteHeader {
 				answered, left = recorder.answered, recorder.left
 			}
-			if rt.waits || !left && answered < SlowRequest {
+			if answered < rt.wait+SlowRequest && (!left || rt.wait > 0) {
 				return
 			}
 			logger.WarnContext(ctx, "slow or abandoned request", "method", r.Method, "operation", rt.name,

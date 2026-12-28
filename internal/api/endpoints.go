@@ -35,11 +35,11 @@ func invocationQuery(ctx context.Context) url.Values {
 	return out
 }
 
-func invokeWait(wait *int) time.Duration {
-	if wait == nil {
-		return edge.InvokeWait
+func invokeWait(ctx context.Context, seconds *int) time.Duration {
+	if seconds == nil {
+		seconds = new(int(edge.InvokeWait / time.Second))
 	}
-	return time.Duration(*wait) * time.Second
+	return waitFor(ctx, seconds)
 }
 
 func (s *server) invoke(ctx context.Context, ws identity.Workspace, app, function string, release *uuid.UUID, body *apitypes.InvocationBody, wait *int) (apitypes.Invocation, *execution.Result, error) {
@@ -52,7 +52,7 @@ func (s *server) invoke(ctx context.Context, ws identity.Workspace, app, functio
 		return apitypes.Invocation{}, nil, errors.Join(errInvalidRequest, err)
 	}
 	req := execution.SubmitRequest{Workspace: ws.ID, App: app, Function: function, Release: release, SubmittedBy: submitterFrom(ctx)}
-	return edge.Invoke(ctx, s.owners.Execution, s.owners.Listener, req, arguments, invokeWait(wait))
+	return edge.Invoke(ctx, s.owners.Execution, s.owners.Listener, req, arguments, invokeWait(ctx, wait))
 }
 
 func (s *server) InvokeFunction(ctx context.Context, req InvokeFunctionRequestObject) (InvokeFunctionResponseObject, error) {

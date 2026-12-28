@@ -244,7 +244,7 @@ func (s *server) PutQueueMessages(ctx context.Context, req PutQueueMessagesReque
 
 func (s *server) PopQueueMessage(ctx context.Context, req PopQueueMessageRequestObject) (PopQueueMessageResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
+	wait := waitFor(ctx, req.Params.WaitSeconds)
 	message, found, err := s.owners.Storage.PopQueueMessage(ctx, s.owners.Listener, ws.ID, req.Queue, wait)
 	if err != nil {
 		return nil, err

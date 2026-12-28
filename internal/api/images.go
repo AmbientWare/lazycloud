@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -80,7 +79,7 @@ func (s *server) DeleteImage(ctx context.Context, req DeleteImageRequestObject) 
 
 func (s *server) GetImageBuild(ctx context.Context, req GetImageBuildRequestObject) (GetImageBuildResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	wait := time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second
+	wait := waitFor(ctx, req.Params.WaitSeconds)
 	build, err := s.owners.Images.GetBuild(ctx, s.owners.Listener, ws.ID, req.Build, wait)
 	if err != nil {
 		return nil, err

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -27,6 +28,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/images"
 	"github.com/AmbientWare/lazycloud/internal/notifications"
 	"github.com/AmbientWare/lazycloud/internal/observability"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/storage"
@@ -221,6 +223,14 @@ func nameOperation(next StrictHandlerFunc, operationID string) StrictHandlerFunc
 		telemetry.SetRoute(ctx, operationID)
 		return next(ctx, w, r, request)
 	}
+}
+
+// waitFor is how long the caller asked for its answer to be held, zero when it
+// did not. The slow request log allows the request that long.
+func waitFor(ctx context.Context, seconds *int) time.Duration {
+	wait := time.Duration(pick.Value(seconds)) * time.Second
+	telemetry.SetWait(ctx, wait)
+	return wait
 }
 
 type principalKey struct{}

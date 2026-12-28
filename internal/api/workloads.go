@@ -240,7 +240,7 @@ var errStillStarting error = &apitypes.Error{Code: apitypes.Unavailable, Message
 
 func (s *server) ConnectContainer(ctx context.Context, req ConnectContainerRequestObject) (ConnectContainerResponseObject, error) {
 	ws := workspaceFrom(ctx)
-	deadline := time.Now().Add(time.Duration(pick.Value(req.Params.WaitSeconds)) * time.Second)
+	deadline := time.Now().Add(waitFor(ctx, req.Params.WaitSeconds))
 	wake, cancel := s.owners.Listener.Subscribe(database.ChannelContainerOp, req.Container.String())
 	defer cancel()
 	for {
