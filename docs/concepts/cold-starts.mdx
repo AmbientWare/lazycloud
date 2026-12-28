@@ -21,6 +21,8 @@ def load_model(context: object) -> None:
     gpu=GpuType.L4,
     memory="16Gi",
     volumes=[weights],
+    workers=1,
+    concurrency=8,
     on_start=load_model,
     autoscaler=Autoscaler(min_containers=1, max_containers=4, tasks_per_container=8),
 )
@@ -56,11 +58,13 @@ type EmbedInput struct {
 var embed = app.Endpoint("embed", func(ctx context.Context, in EmbedInput) ([][]float64, error) {
 	return model.Embed(ctx, in.Texts)
 }, lazycloud.EndpointOptions{
-	GPU:        []lazycloud.GPUType{lazycloud.L4},
-	Memory:     "16Gi",
-	Volumes:    []lazycloud.VolumeMount{weights},
-	OnStart:    []lazycloud.StartHook{loadModel},
-	Autoscaler: &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: new(4), TasksPerContainer: 8},
+	GPU:         []lazycloud.GPUType{lazycloud.L4},
+	Memory:      "16Gi",
+	Volumes:     []lazycloud.VolumeMount{weights},
+	Workers:     1,
+	Concurrency: 8,
+	OnStart:     []lazycloud.StartHook{loadModel},
+	Autoscaler:  &lazycloud.Autoscaler{MinContainers: 1, MaxContainers: new(4), TasksPerContainer: 8},
 })
 
 func main() { lazycloud.Main(nil, app) }
@@ -68,8 +72,8 @@ func main() { lazycloud.Main(nil, app) }
 
 </CodeGroup>
 
-The model loads once per container, one container is always up, and the
-weights come from a volume rather than the image.
+One worker loads the model once and eight requests share it. One container is
+always up, and the weights come from a volume rather than the image.
 
 ## Read the stages of a start
 

@@ -17,11 +17,12 @@ from lazycloud.terminal import Terminal
 from typer.testing import CliRunner
 
 REPOSITORY = Path(__file__).resolve().parents[4]
-DOCS = REPOSITORY / "docs" / "examples"
+DOCS = REPOSITORY / "docs"
+GUIDES = (DOCS / "getting-started" / "quickstart.mdx", *sorted((DOCS / "examples").glob("*.mdx")))
 DOWNLOAD = re.compile(r"lazycloud example download ([a-z][a-z0-9-]*)")
 FENCE = re.compile(r"^```([\w-]+) ([^\n]+)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 QUOTED_FILE = re.compile(r"^(?:#|//|--|<!--) ([\w./-]+\.\w+)(?: -->)?\n", re.MULTILINE)
-CALLER = re.compile(r"lazycloud_?clients")
+CALLER = re.compile(r"lazycloud_?clients|\bIn (?:a file beside|the function)\b")
 COMMAND_TARGET = re.compile(r"lazycloud (?:--json )?(?:deploy|run)(?: ([^\s`]+))?")
 
 
@@ -44,7 +45,7 @@ def quoted_files(text: str) -> list[tuple[str, str]]:
     return quotes
 
 
-@pytest.mark.parametrize("page", sorted(DOCS.glob("*.mdx")), ids=lambda page: page.stem)
+@pytest.mark.parametrize("page", GUIDES, ids=lambda page: page.stem)
 def test_quoted_code_matches_the_shipped_project(page: Path) -> None:
     text = page.read_text(encoding="utf-8")
     quotes = quoted_files(text)

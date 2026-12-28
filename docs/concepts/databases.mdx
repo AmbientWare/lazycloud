@@ -344,9 +344,6 @@ password of its own, such as a read-only user for a reporting job:
 <CodeGroup>
 
 ```python Python
-from lazycloud import App, Image, Postgres
-
-app = App("reports")
 db = Postgres("shop")
 reports = db.credential("reports", access="read_only")
 
@@ -356,45 +353,19 @@ reports = db.credential("reports", access="read_only")
     databases=[reports],
 )
 def count_notes() -> int:
-    import psycopg
-
-    with psycopg.connect(reports.url, connect_timeout=10) as connection:
-        return connection.execute("select count(*) from notes").fetchone()[0]
+    ...  # connect to reports.url
 ```
 
 ```go Go
-package main
-
-import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
-
-	lazycloud "github.com/AmbientWare/lazycloud-go"
-)
-
 var (
-	app     = lazycloud.NewApp("reports")
 	db      = lazycloud.Postgres{Name: "shop"}
 	reports = db.Credential("reports", lazycloud.ReadOnly)
 )
 
 var countNotes = app.Function("count_notes", func(ctx context.Context, _ lazycloud.None) (int, error) {
 	url, err := reports.URL()
-	if err != nil {
-		return 0, err
-	}
-	connection, err := pgx.Connect(ctx, url)
-	if err != nil {
-		return 0, err
-	}
-	defer connection.Close(ctx)
-	var count int
-	err = connection.QueryRow(ctx, "select count(*) from notes").Scan(&count)
-	return count, err
+	// ...
 }, lazycloud.FunctionOptions{Databases: []lazycloud.DatabaseUse{reports}})
-
-func main() { lazycloud.Main(nil, app) }
 ```
 
 </CodeGroup>

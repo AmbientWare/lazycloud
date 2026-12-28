@@ -80,8 +80,8 @@ def example_list(
             ctx,
             [
                 {
-                    "name": example.manifest.name,
-                    "description": example.manifest.description,
+                    "name": example.name,
+                    "description": example.description,
                     "languages": list(example.projects),
                     "size_bytes": example.projects[
                         language or next(iter(example.projects))
@@ -97,9 +97,9 @@ def example_list(
             ["name", "languages", "description"],
             [
                 [
-                    example.manifest.name,
+                    example.name,
                     ", ".join(example.projects),
-                    example.manifest.description,
+                    example.description,
                 ]
                 for example in examples
             ],

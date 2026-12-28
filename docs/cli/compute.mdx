@@ -34,22 +34,17 @@ lazycloud cloud disconnect [--wait] [--yes]
 lazycloud cloud forget [--yes]      # drop a connection whose disconnect cannot finish
 ```
 
-`cloud connect aws` prints an AWS Console link and opens it in your browser.
-The link opens the connection stack ready to create. Once you're signed in to
-that account, tick the IAM acknowledgement and choose Create stack. No AWS CLI
-or access keys are involved. LazyCloud checks the connection once the stack finishes, and
-`cloud status --until ready` waits for that. `cloud reconnect` and
-`cloud authorize` print and open the same kind of link.
+`cloud connect aws`, `cloud reconnect` and `cloud authorize` print an AWS Console
+link and open it in your browser. `cloud status --until ready` waits until the
+connection works. [Your own AWS account](/platform/compute#your-own-aws-account)
+covers what the stack creates, what runs there and what disconnecting deletes.
 
 `cloud disconnect` and `cloud forget`
 [ask first](/cli/overview#commands-that-ask-first), and `--yes` skips the question.
 
 `cloud disconnect --wait` ends in one of two ways. Either the account is
 disconnected, or the connection is in `action_required` and exits with status 1.
-The detail names what failed. LazyCloud keeps retrying and finishes once
-it's fixed; `cloud retry` retries at once, and `cloud forget` gives up on it.
-`forget` deletes the connection and lists each stack or instance LazyCloud
-could not delete, with a Console link to delete it yourself.
+The detail names what failed.
 
 ## lazycloud machine
 

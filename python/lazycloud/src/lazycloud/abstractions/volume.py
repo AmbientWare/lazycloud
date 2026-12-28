@@ -45,6 +45,26 @@ class CloudBucket:
 
     `access_key` and `secret_key` name the workspace secrets that hold its keys;
     hosts have no credentials of their own for it. `bucket` is `name` when unset.
+
+    ```python
+    from pathlib import Path
+
+    from lazycloud import App, CloudBucket
+
+    app = App("etl")
+    bucket = CloudBucket(
+        "my-data",
+        "/data",
+        access_key="MY_DATA_ACCESS_KEY",
+        secret_key="MY_DATA_SECRET_KEY",
+        region="us-east-1",
+    )
+
+
+    @app.function(volumes=[bucket])
+    def read_input() -> str:
+        return Path("/data/input.txt").read_text()
+    ```
     """
 
     name: str
@@ -89,7 +109,27 @@ class CloudBucket:
 
 @dataclass(slots=True)
 class Volume(StorageObject):
-    """Files, named in the workspace, that any number of workloads mount."""
+    """Files, named in the workspace, that any number of workloads mount.
+
+    ```python
+    from pathlib import Path
+
+    from lazycloud import App, Volume
+
+    app = App("models")
+    models = Volume("models", "/models")
+
+
+    @app.function(volumes=[models])
+    def model_size() -> int:
+        return Path("/models/weights.bin").stat().st_size
+
+
+    if __name__ == "__main__":
+        models.create()
+        models.files.upload("weights.bin", "weights.bin")
+    ```
+    """
 
     name: str
     mount_path: str | None = None

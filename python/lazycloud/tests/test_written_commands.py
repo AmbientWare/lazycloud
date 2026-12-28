@@ -16,7 +16,8 @@ DOCUMENTS = ("*.md", "*.mdx")
 SCRIPTS = ("*.sh", "*.yml", "*.yaml", "*.tf", "*.tpl", "*Dockerfile")
 WRITTEN_IN = (
     ("docs", DOCUMENTS),
-    (PYTHON, (*DOCUMENTS, "*.py", "*.go")),
+    ("examples", (*DOCUMENTS, "*.py", "*.go")),
+    (PYTHON, (*DOCUMENTS, "*.py")),
     ("go", (*DOCUMENTS, "*.go")),
     ("internal", ("*.go",)),
     ("web/src", ("*.ts", "*.tsx")),
@@ -24,7 +25,6 @@ WRITTEN_IN = (
     (".github", (*DOCUMENTS, *SCRIPTS)),
     (".claude/skills", DOCUMENTS),
 )
-READMES = ("*.md", "python/*/README.md", "conformance/README.md")
 
 _COMMAND = r"(?:uv run |uvx )?lazycloud (?!\")(?P<rest>[^\n]*)"
 _IN_PROSE = re.compile(rf"(?:^[ \t]*(?:\$ |#+ )?|(?P<quote>`)){_COMMAND}", re.MULTILINE)
@@ -43,8 +43,7 @@ _GLOBAL_FLAGS = {"--json", "--debug", "--version", "--help", "-h"}
 
 def _files() -> Iterator[Path]:
     trees = ((ROOT / tree).rglob(pattern) for tree, patterns in WRITTEN_IN for pattern in patterns)
-    readmes = (ROOT.glob(pattern) for pattern in READMES)
-    for path in sorted(set(chain(*trees, *readmes))):
+    for path in sorted(set(chain(*trees, ROOT.glob("*.md")))):
         tested = ".test." in path.name or path.name.endswith("_test.go")
         if not tested and ".terraform" not in path.parts:
             yield path

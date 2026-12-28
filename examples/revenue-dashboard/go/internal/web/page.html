@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="refresh" content="300">
+<title>Revenue</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400..600&amp;family=JetBrains+Mono:wght@400..600&amp;display=swap">
+<style>{{template "style.css"}}</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Revenue</h1>
+{{template "freshness" .}}
+</header>
+{{if not .RefreshedAt -}}
+<section class="panel empty">
+<h2>No revenue yet</h2>
+<p>The sync runs every {{syncEvery}} minutes. To run it now:</p>
+<code>lazycloud run app:sync_revenue</code>
+</section>
+{{- else if not .Currencies -}}
+<section class="panel empty">
+<h2>No sales or refunds</h2>
+<p>Stripe booked nothing in the last 14 days.</p>
+</section>
+{{- else -}}
+{{range .Currencies}}
+{{if gt (len $.Currencies) 1}}<h2 class="currency">{{upper .Currency}}</h2>{{end}}
+{{template "currency" .}}
+{{end}}
+<p class="quiet">Net is sales minus refunds. A refund counts on the day it was made.</p>
+{{- end}}
+</main>
+</body>
+</html>
+
+{{define "failed"}}{{with .Failure}} The latest sync failed at {{time .FailedAt}}: {{.Reason}}.{{end}}{{end}}
+
+{{define "freshness" -}}
+{{if not .RefreshedAt}}{{if .Failure -}}
+<p class="notice">No sync has finished.<span>{{template "failed" .}}</span></p>
+{{- end}}{{else if or .Stale .Failure -}}
+<p class="notice">These numbers are not current. <span>They stop at {{time .RefreshedAt}}.{{template "failed" .}}</span></p>
+{{- else -}}
+<p class="quiet">Refreshed {{clock .RefreshedAt}}</p>
+{{- end}}
+{{- end}}
+
+{{define "currency"}}
+{{template "stats" .}}
+<section class="panel">
+<header>
+<h2>Net revenue per day</h2>
+<p class="quiet">{{day (index .Days 0).Day}} to {{day (index .Days 13).Day}}, UTC days</p>
+</header>
+{{template "chart" chart .}}
+</section>
+<div class="tables">
+{{range weeks .}}{{template "week" .}}{{end}}
+</div>
+{{end}}
+
+{{define "stats" -}}
+<section class="stats">
+<div>
+<h3>Net revenue, last 7 days</h3>
+<p class="figure">{{money .ThisWeek.NetCents .Currency}}</p>
+<small>{{money .LastWeek.NetCents .Currency}} the 7 days before</small>
+</div>
+<div>
+<h3>Change</h3>
+{{with change .ChangePercent}}<p class="{{.Class}}">{{.Text}}</p>
+<small>{{.Note}}</small>{{end}}
+</div>
+<div>
+<h3>Sales</h3>
+<p>{{money .ThisWeek.SalesCents .Currency}}</p>
+<small>{{money .LastWeek.SalesCents .Currency}} the 7 days before</small>
+</div>
+<div>
+<h3>Refunds</h3>
+<p>{{money .ThisWeek.RefundsCents .Currency}}</p>
+<small>{{money .LastWeek.RefundsCents .Currency}} the 7 days before</small>
+</div>
+</section>
+{{- end}}
+
+{{define "chart" -}}
+<div class="plot" style="padding-left: {{.Gutter}}px">
+<svg width="100%" height="{{.Height}}" role="img" aria-label="Net revenue per day for the last {{len .Days}} days">
+{{range .Ticks -}}
+<line class="{{.Class}}" x1="0" x2="100%" y1="{{.Y}}" y2="{{.Y}}"/>
+<text class="value" x="-8" y="{{.Y}}" dy="4" text-anchor="end">{{.Label}}</text>
+{{end -}}
+<line class="split" x1="50%" x2="50%" y1="0" y2="{{.Bottom}}"/>
+<text x="0" y="11">The 7 days before</text>
+<text x="50%" dx="8" y="11">Last 7 days</text>
+<svg width="100%" height="{{.Height}}" preserveAspectRatio="none" viewBox="0 0 {{.Width}} {{.Height}}">
+<defs>
+<linearGradient id="fill-after" x1="0" x2="0" y1="0" y2="1">
+<stop offset="0" stop-color="var(--brand)" stop-opacity="0.4"/>
+<stop offset="1" stop-color="var(--brand)" stop-opacity="0"/>
+</linearGradient>
+</defs>
+{{range .Weeks -}}
+<path class="area {{.Class}}" d="{{.Area}}"/>
+<path class="line {{.Class}}" d="{{.Line}}"/>
+{{end -}}
+{{range .Weeks -}}
+<path class="dot {{.Class}}" d="{{.Dots}}"/>
+{{end -}}
+{{range .Days -}}
+<rect x="{{.Left}}" width="{{.Width}}" height="100%" fill="transparent"><title>{{weekday .Day}} {{day .Day}}: {{.Net}}</title></rect>
+{{end -}}
+</svg>
+{{range .Days -}}
+{{$name := weekday .Day -}}
+<text x="{{.Percent}}" y="{{$.Bottom}}" dy="20" text-anchor="middle">{{slice $name 0 1}}<tspan class="wide">{{slice $name 1}}</tspan></text>
+<text class="value" x="{{.Percent}}" y="{{$.Bottom}}" dy="36" text-anchor="middle">{{.Number}}</text>
+{{end -}}
+{{with .Peak}}<text class="value peak" x="{{.Percent}}" y="{{.Y}}" dy="-10" text-anchor="{{.Anchor}}">{{.Label}}</text>{{end}}
+</svg>
+</div>
+{{- end}}
+
+{{define "week" -}}
+<section class="panel">
+<header><h2>{{.Title}}</h2></header>
+<div class="scroll">
+<table>
+<thead><tr><th>Day</th><th>Sales</th><th>Refunds</th><th>Net</th></tr></thead>
+<tbody>
+{{$currency := .Currency -}}
+{{range .Days -}}
+<tr><th scope="row">{{weekday .Day}} {{day .Day}}</th>{{with .Totals}}{{range $cents := amounts .}}<td{{if not $cents}} class="none"{{end}}>{{money $cents $currency}}</td>{{end}}{{end}}</tr>
+{{end -}}
+</tbody>
+</table>
+</div>
+</section>
+{{- end}}

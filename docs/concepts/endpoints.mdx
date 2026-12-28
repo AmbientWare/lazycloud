@@ -190,7 +190,7 @@ app built inline in the `app.web(...)(...)` call fails at import.
 ```python Python
 from web.app import service
 
-response = service.target(via="deployed").request("GET", "/health")
+response = service.target(via="deployed").request(method="GET", path="/health")
 print(response.json())
 ```
 

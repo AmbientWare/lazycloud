@@ -23,6 +23,20 @@ class Disk:
     What is written to it outlasts a stop, a redeploy and a move to another
     machine. One container writes a disk at a time. Sizes run from 1Gi to 1Ti in
     whole 4096-byte blocks.
+
+    ```python
+    from lazycloud import App, Disk, Image
+
+    app = App("tools")
+
+    server = app.pod(
+        "files",
+        image=Image(python_version="3.12"),
+        command=["python", "-m", "http.server", "8080", "-d", "/disks/files"],
+        ports={"http": 8080},
+        disks=[Disk("files", size="20Gi")],
+    )
+    ```
     """
 
     name: str

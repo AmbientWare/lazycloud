@@ -55,7 +55,6 @@ jobs:
             pyproject.toml
             uv.lock
             :!*.md
-            :!python/lazycloud/src/lazycloud/_examples
             :!python/lazycloud/src/lazycloud/_guidance
       # The host suites use no SDK and none of the CLI.
       - id: host

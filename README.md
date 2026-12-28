@@ -18,6 +18,7 @@ is done. There is an SDK for Python and one for Go. User documentation lives in
   uses. `python/runner`: the runner that executes Python code inside containers.
 - `go/`: the Go SDK, a module of its own with its runner built in.
 - `conformance/`: the results every SDK must give.
+- `examples/`: the projects `lazycloud example` downloads, in every language.
 - `web/`: the website and dashboard.
 - `deploy/`: images, the Helm chart, Terraform and the local stack.
 - `acceptance/`: cross-owner Go tests against real services.

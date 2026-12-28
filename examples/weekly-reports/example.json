@@ -1,0 +1,3 @@
+{
+  "description": "Query Postgres every Monday, have an LLM write the commentary and send the report by email and Slack."
+}

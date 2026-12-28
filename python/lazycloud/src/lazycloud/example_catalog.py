@@ -5,15 +5,16 @@ from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from lazycloud.programs.languages import LANGUAGES, SdkRequirement
+
+_SHARED = "shared"
 
 
 class ExampleManifest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     description: str
 
 
@@ -28,7 +29,8 @@ class ExampleProject:
 
 @dataclass(frozen=True)
 class Example:
-    manifest: ExampleManifest
+    name: str
+    description: str
     projects: dict[str, ExampleProject]
 
 
@@ -37,23 +39,33 @@ def example_catalog() -> dict[str, Example]:
     root = files("lazycloud").joinpath("_examples")
     sdk_version = version("lazycloud-client")
     for directory in sorted(root.iterdir(), key=lambda entry: entry.name):
-        if not directory.is_dir() or directory.name == "__pycache__":
+        if not directory.is_dir() or directory.name == _SHARED:
             continue
         manifest = ExampleManifest.model_validate_json(
             directory.joinpath("example.json").read_text(encoding="utf-8")
         )
-        if manifest.name in catalog:
-            raise ValueError(f"duplicate example name: {manifest.name}")
         projects: dict[str, ExampleProject] = {}
         for name, language in LANGUAGES.items():
             if directory.joinpath(name).is_dir():
-                content = bundled_files(f"_examples/{directory.name}/{name}")
+                content = _project_files(directory.name, name)
                 content[language.sdk.path] = _pin_sdk(
-                    manifest.name, content[language.sdk.path], language.sdk, sdk_version
+                    directory.name, content[language.sdk.path], language.sdk, sdk_version
                 )
                 projects[name] = ExampleProject(content)
-        catalog[manifest.name] = Example(manifest, projects)
+        catalog[directory.name] = Example(directory.name, manifest.description, projects)
     return catalog
+
+
+def _project_files(example: str, language: str) -> dict[str, bytes]:
+    result = bundled_files(f"_examples/{example}/{language}")
+    for shared in (f"{_SHARED}/{language}", f"{example}/{_SHARED}"):
+        if not files("lazycloud").joinpath("_examples", shared).is_dir():
+            continue
+        content = bundled_files(f"_examples/{shared}")
+        if copies := result.keys() & content.keys():
+            raise ValueError(f"example {example} has its own copy of a file in {shared}: {copies}")
+        result.update(content)
+    return result
 
 
 def write_projects(projects: dict[Path, ExampleProject], *, force: bool = False) -> list[str]:

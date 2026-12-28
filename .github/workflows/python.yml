@@ -32,13 +32,14 @@ jobs:
             python
             conformance
             contracts
+            examples
             go
             go.mod
             pyproject.toml
             pyrightconfig.json
             pyrightconfig.oldest.json
             uv.lock
-            docs/examples
+            docs
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         if: steps.changed.outputs.changed == 'true'
         with:

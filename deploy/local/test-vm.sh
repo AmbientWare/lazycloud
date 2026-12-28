@@ -160,7 +160,7 @@ part() { # name vm memory command...
 reach_of() {
   base=$(git merge-base HEAD origin/main)
   files=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } |
-    grep -vE '\.mdx?$|^(docs|web)/|/_(examples|guidance)(/|$)' || true)
+    grep -vE '\.mdx?$|^(docs|web)/|/_guidance(/|$)' || true)
   touched() { echo "$files" | grep -qE "$1"; }
   if touched '^(go\.mod|go\.sum|deploy/(local|agent|images|host-pins)|compose\.test)'; then echo agent host acceptance; return; fi
   if touched '^(cmd/supervisor|internal/(agent|diskengine|hostproto|imagefs|runnerproto|runtimes|supervisor)|contracts/(host|runner))'; then echo agent; fi
