@@ -209,7 +209,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 			turnedAway = nil
 		}
 		e.serveLinesLocked(ws)
-		s, any := e.pickLocked(ws, t)
+		s, any := e.pickLocked(ws, t, time.Now())
 		if mine == nil && s != nil {
 			l := e.takeLocked(ws, s, t)
 			e.mu.Unlock()
@@ -317,6 +317,7 @@ func (e *Edge) takeLocked(ws *workloadState, s *slot, t target) *lease {
 // wakes only the requests it serves, and runs again when a container that
 // turned a request away is offered requests again.
 func (e *Edge) serveLinesLocked(ws *workloadState) {
+	now := time.Now()
 	for {
 		var first *place
 		var free *slot
@@ -324,7 +325,7 @@ func (e *Edge) serveLinesLocked(ws *workloadState) {
 			if first != nil && line[0].number > first.number {
 				continue
 			}
-			if s, _ := e.pickLocked(ws, line[0].target); s != nil {
+			if s, _ := e.pickLocked(ws, line[0].target, now); s != nil {
 				first, free = line[0], s
 			}
 		}
@@ -336,7 +337,7 @@ func (e *Edge) serveLinesLocked(ws *workloadState) {
 		first.lease.place = first
 		close(first.served)
 	}
-	if until := avoidedUntilLocked(ws); len(ws.lines) > 0 && !until.IsZero() && ws.servingLine == nil {
+	if until := avoidedUntilLocked(ws, now); len(ws.lines) > 0 && !until.IsZero() && ws.servingLine == nil {
 		ws.servingLine = time.AfterFunc(time.Until(until), func() {
 			e.mu.Lock()
 			defer e.mu.Unlock()
@@ -346,8 +347,7 @@ func (e *Edge) serveLinesLocked(ws *workloadState) {
 	}
 }
 
-func (e *Edge) pickLocked(ws *workloadState, t target) (*slot, bool) {
-	now := time.Now()
+func (e *Edge) pickLocked(ws *workloadState, t target, now time.Time) (*slot, bool) {
 	candidates := func(match func(*slot) bool) (*slot, bool) {
 		var best *slot
 		var bestFree int
@@ -395,8 +395,7 @@ func servingPredecessorLocked(ws *workloadState, active *int) (int, bool) {
 
 // avoidedUntilLocked is when the next container that turned a request away
 // is offered requests again.
-func avoidedUntilLocked(ws *workloadState) time.Time {
-	now := time.Now()
+func avoidedUntilLocked(ws *workloadState, now time.Time) time.Time {
 	var until time.Time
 	for _, s := range ws.containers {
 		if s.busyUntil.After(now) && (until.IsZero() || s.busyUntil.Before(until)) {
