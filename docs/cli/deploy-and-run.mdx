@@ -115,7 +115,7 @@ lazycloud shell --container-id ID [--sync-dir DIR]
 
 Opens a shell in a new container with that workload's image, GPU, and other resources.
 Without a reference, the container has the default image and resources. It stops when
-its last shell closes. `--container-id` opens a shell in a container that is already
+its last shell closes, and a shell whose input is piped in ends when that input does. `--container-id` opens a shell in a container that is already
 running instead.
 
 `--sync-dir` copies a directory into the container and keeps it in sync as you edit, so

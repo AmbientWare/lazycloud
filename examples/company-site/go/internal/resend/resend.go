@@ -19,7 +19,10 @@ const (
 	company   = "Fernhill"
 )
 
-var client = &http.Client{Timeout: 15 * time.Second}
+var client = &http.Client{
+	Timeout:       15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 type email struct {
 	From    string   `json:"from"`
@@ -60,7 +63,7 @@ func SendConfirmation(ctx context.Context, apiKey, sender string, signup waitlis
 		return fmt.Errorf("could not reach Resend: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= http.StatusBadRequest {
+	if response.StatusCode < 200 || response.StatusCode > 299 {
 		reason, _ := io.ReadAll(io.LimitReader(response.Body, 300))
 		return fmt.Errorf("Resend answered %d: %s", response.StatusCode, reason)
 	}

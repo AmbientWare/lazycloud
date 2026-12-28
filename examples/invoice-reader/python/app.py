@@ -31,8 +31,8 @@ reader_image = Image.from_uv(".", groups=["read"])
     concurrency=4,
     autoscaler=Autoscaler(max_containers=5, tasks_per_container=4),
     max_pending_tasks=2 * MAX_FOLDER_FILES,
-    timeout=90,
-    retries=2,
+    timeout=50,
+    retries=1,
     retry_delay=10,
     secrets=[OPENAI_API_KEY.name],
     volumes=[PDFS],
@@ -54,6 +54,6 @@ service = app.web(
     volumes=[PDFS],
     concurrency=8,
     keep_warm=60,
-    # An upload waits for every attempt of its read-invoice call.
-    timeout=360,
+    # An upload waits for both attempts of its read-invoice call.
+    timeout=120,
 )(api)

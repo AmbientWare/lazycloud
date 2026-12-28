@@ -155,9 +155,8 @@ accounts get separate devboxes.
 
 Everything under `/` is on the disk, except:
 
-- `/dev/shm` and `/volumes`: memory, empty on each start
+- `/dev/shm`: memory, empty on each start
 - [Volumes](/concepts/volumes) you attach: kept in the volume
-- `/artifacts`: the app's artifacts, read-only
 - `/etc/hosts`, `/etc/resolv.conf`, `/run/lazycloud`: rewritten on each start
 
 ## What a devbox defaults to
@@ -192,6 +191,7 @@ is up. An open SSH session keeps it running; the idle time counts from when the
 last one closes. `lazycloud devbox start` and `stop` do the same without connecting, as
 do the buttons on the devbox's dashboard page.
 
+A start fails when the devbox can't come up or its `command` ends within a minute.
 After three failed starts in a row a devbox stops trying, and its page and
 `lazycloud devbox show` show the last failure. Fix the cause, then `devbox start`
 or a new connection tries once more. Within about 20 seconds of the last failed

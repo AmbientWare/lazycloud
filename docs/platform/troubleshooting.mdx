@@ -86,9 +86,9 @@ a retry usually succeeds.
 
 ## the workload did not answer within its timeout
 
-An endpoint or web app answered `504`: your code took the request and hadn't started
-its answer within `timeout`, three minutes by default. Time spent waiting for a slot counts
-too. Raise the timeout, or have the endpoint
+An endpoint or web app answered `503`: your code took the request and hadn't started
+its answer within `timeout`, two minutes by default and at most. Time spent waiting for a
+slot counts too. Stream the answer, or have the endpoint
 [submit the work](/concepts/functions#submit-work-in-the-background) to a function and
 return its task ID. An answer of `500` is different: your code ran and failed, and the
 body holds its error.

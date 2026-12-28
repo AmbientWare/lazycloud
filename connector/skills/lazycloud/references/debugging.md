@@ -30,7 +30,7 @@ lazycloud deploy --plan
 | Function is not deployed | A call from inside a container needs the deployed function. Deploy the whole app so both sides exist. |
 | The function is stopped or its app is paused | `workload start` or `app resume`. |
 | Queue limit exceeded | Raise `max_pending_tasks` to at least the batch size. |
-| Every container is busy, or `429`, `503`, `504` | Out of slots. Raise `workers`, `concurrency` or `max_containers`, or keep one warm. |
+| Every container is busy, or `429` or `503` | Out of slots. Raise `workers`, `concurrency` or `max_containers`, or keep one warm. |
 | Payload too large | Pass a volume path or an artifact ID instead of the data. |
 | Lost to preemption | Turn `preemptible` off. |
 | An upstream task failed | `task show` on the upstream task has the real error. |

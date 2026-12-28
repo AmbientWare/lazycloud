@@ -132,7 +132,8 @@ if err := models.Files().Upload(ctx, "weights.pt", "weights.pt"); err != nil {
 
 </CodeGroup>
 
-A function that mounts `models` then reads `/models/weights.pt`. `create()`
+A function that mounts `models` then reads `/models/weights.pt`. A mount path is
+absolute, and `/volumes/<name>` unless you give one. `create()`
 reuses an existing volume. Setup like this belongs behind
 `if __name__ == "__main__":` in Python and in the function you pass to
 `lazycloud.Main` in Go, so deploying never uploads anything.

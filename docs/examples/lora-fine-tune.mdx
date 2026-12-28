@@ -170,7 +170,8 @@ time.
 `health_check=HealthCheck("/health")` and stops after five idle minutes. Requests to its
 public URL need an access token. The [endpoint](/concepts/endpoints) calls it at its
 [internal name](/concepts/pods#reach-a-pod-from-your-other-workloads) instead, which
-only containers of the workspace reach, so it needs no token.
+only containers of the workspace reach, so it needs no token. While a stopped
+`sql-server` loads the model, a comparison can run out of time; ask again once it is up.
 
 ```python lora_sql/compare.py
 @app.endpoint(
@@ -182,7 +183,7 @@ only containers of the workspace reach, so it needs no token.
     memory="256Mi",
     concurrency=8,
     keep_warm=120,
-    timeout=300,
+    timeout=120,
 )
 async def compare(question: Question, context: Context) -> Comparison:
 ```

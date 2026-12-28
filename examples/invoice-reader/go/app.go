@@ -50,8 +50,8 @@ var readInvoice = app.Function("read-invoice", func(ctx context.Context, in read
 	Concurrency:     4,
 	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(5), TasksPerContainer: 4},
 	MaxPendingTasks: 2 * maxFolderFiles,
-	Timeout:         90 * time.Second,
-	Retries:         new(2),
+	Timeout:         50 * time.Second,
+	Retries:         new(1),
 	RetryDelay:      10 * time.Second,
 	Secrets:         []string{openAIKey.Name},
 	Volumes:         []lazycloud.VolumeMount{pdfs},
@@ -63,8 +63,8 @@ var _ = app.Web("invoices", web.New(rows, pdfs.Path(), readRemotely), lazycloud.
 	Volumes:     []lazycloud.VolumeMount{pdfs},
 	Concurrency: 8,
 	KeepWarm:    new(time.Minute),
-	// An upload waits for every attempt of its read-invoice call.
-	Timeout: 6 * time.Minute,
+	// An upload waits for both attempts of its read-invoice call.
+	Timeout: 2 * time.Minute,
 })
 
 func readRemotely(ctx context.Context, filename, pdfName string) (invoice.Reading, error) {

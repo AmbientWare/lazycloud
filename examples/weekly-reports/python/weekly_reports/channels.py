@@ -37,7 +37,7 @@ def send_email(settings: EmailSettings, run_id: str, report: Report) -> None:
         )
     except httpx.HTTPError as exc:
         raise DeliveryError(f"could not reach Resend: {type(exc).__name__}") from exc
-    if response.is_error:
+    if not response.is_success:
         raise DeliveryError(f"Resend answered {response.status_code}: {response.text[:200]}")
 
 
@@ -57,7 +57,7 @@ def post_slack(webhook_url: str, report: Report) -> None:
     except httpx.HTTPError as exc:
         # The webhook URL is the credential, and httpx errors quote it.
         raise DeliveryError(f"could not reach Slack: {type(exc).__name__}") from None
-    if response.is_error:
+    if not response.is_success:
         raise DeliveryError(f"Slack answered {response.status_code}")
 
 

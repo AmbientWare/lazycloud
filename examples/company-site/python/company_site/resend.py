@@ -48,5 +48,5 @@ def send_confirmation_email(api_key: str, sender: str, signup: Signup) -> None:
         )
     except httpx.HTTPError as exc:
         raise ResendError(f"could not reach Resend: {type(exc).__name__}") from exc
-    if response.is_error:
+    if not response.is_success:
         raise ResendError(f"Resend answered {response.status_code}: {response.text[:300]}")

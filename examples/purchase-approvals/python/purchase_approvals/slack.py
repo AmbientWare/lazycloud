@@ -26,7 +26,7 @@ def post_decision(webhook_url: str, request: PurchaseRequest) -> None:
     except httpx.HTTPError as exc:
         # The webhook URL is the credential, and httpx errors quote it.
         raise SlackError(f"could not reach Slack: {type(exc).__name__}") from None
-    if response.is_error:
+    if not response.is_success:
         raise SlackError(f"Slack answered {response.status_code}")
 
 

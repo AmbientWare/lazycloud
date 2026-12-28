@@ -91,7 +91,7 @@ framework streams: server-sent events, as above, chunked JSON lines, or a
 file. An endpoint is the wrong tool for this. It turns the function's return
 value into one response, sent when the function ends.
 
-`timeout`, three minutes by default, bounds the wait until the response starts.
+`timeout`, two minutes by default and at most, bounds the wait until the response starts.
 Once the first bytes arrive the stream may run as long as the app keeps
 writing.
 
@@ -143,8 +143,9 @@ Strings go as text frames, bytes as binary frames, and anything else as JSON. Th
 iterator can be a generator or an async generator in Python, and an `iter.Seq`, an
 `iter.Seq2` with errors, or a channel in Go. A Python handler receives text as
 `str` and binary as `bytes`; a Go handler receives the type it declares, reading
-JSON into a struct. An error closes the connection. Realtime handlers take a web
-app's options and deploy, preview, and scale the same way.
+JSON into a struct. A message that isn't what the handler takes closes the connection
+with code `1007` and the reason, and an error in the handler closes it with `1011`.
+Realtime handlers take a web app's options and deploy, preview, and scale the same way.
 
 A WebSocket route inside a web app also works; the edge upgrades the connection
 and passes frames through in both directions.

@@ -13,8 +13,9 @@ from .queries import QueryError, QueryRows, SchemaError, run_query
 from .resources import BASE_MODEL_NAME, MAX_SQL_TOKENS, TUNED_MODEL_NAME, app, cpu_image
 from .serve import SERVER_URL
 
-# A cold sql-server loads the model before it answers its first request.
-SERVER_TIMEOUT_SECONDS = 240
+# A cold sql-server loads the model before it answers. When that takes longer than
+# this, the comparison fails and a later one finds the server running.
+SERVER_TIMEOUT_SECONDS = 110
 
 Question = Annotated[str, Field(min_length=1, max_length=MAX_QUESTION_CHARS)]
 Context = Annotated[str, Field(min_length=1, max_length=MAX_CONTEXT_CHARS)]
@@ -41,7 +42,7 @@ class Comparison(BaseModel):
     memory="256Mi",
     concurrency=8,
     keep_warm=120,
-    timeout=300,
+    timeout=120,
 )
 async def compare(question: Question, context: Context) -> Comparison:
     """Ask both models, then run each query against the database `context` creates."""
@@ -53,7 +54,7 @@ async def compare(question: Question, context: Context) -> Comparison:
         base_url=SERVER_URL,
         api_key="unused",
         timeout=SERVER_TIMEOUT_SECONDS,
-        max_retries=1,
+        max_retries=0,
     ) as client:
         base, tuned = await asyncio.gather(
             _answer(client, BASE_MODEL_NAME, context, question),

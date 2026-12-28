@@ -236,7 +236,8 @@ lazycloud database update shop --high-availability
 lazycloud database show shop
 ```
 
-`--no-high-availability` deletes the standby and its disk. `show` lists each node
+`--no-high-availability` deletes the standby and its disk, and LazyCloud refuses
+it while a deployed workload receives the standby's read URL. `show` lists each node
 with its role, state, and availability zone, and how far the standby is behind. A
 deploy that declares high availability for a database without a standby stops and
 names the command that turns it on.
@@ -580,7 +581,8 @@ lazycloud database backup restore BACKUP_ID shop-restored
 The new database has its own name and its own secrets, and a workload moves
 to it by listing it in `databases`.
 
-Deleting a database takes a final backup first and, once it is ready, deletes the
+A database whose secrets a deployed workload receives can't be deleted; redeploy
+the workload without it first. Deleting takes a final backup first and, once it is ready, deletes the
 database's earlier backups. `backup list` shows the final one after the database is
 gone, and it stays, and bills for the data it holds, until you delete it with
 `backup delete`. `--no-final-backup` skips it, so no backup is left. In code,
