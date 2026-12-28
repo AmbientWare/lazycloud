@@ -159,8 +159,10 @@ func marshalsText(t reflect.Type) bool {
 
 func timeFormat(t reflect.Type) string {
 	switch t {
-	case reflect.TypeFor[time.Time](), reflect.TypeFor[DateTime]():
+	case reflect.TypeFor[time.Time]():
 		return "date-time"
+	case reflect.TypeFor[DateTime]():
+		return "date-time-local"
 	case reflect.TypeFor[Date]():
 		return "date"
 	}
@@ -188,12 +190,15 @@ func isInteger(kind reflect.Kind) bool { return kind >= reflect.Int && kind <= r
 
 func isFloat(kind reflect.Kind) bool { return kind == reflect.Float32 || kind == reflect.Float64 }
 
-var errBytes = errors.New("bytes cannot be sent as JSON; put a file in a volume and pass its path")
+var (
+	errBytes        = errors.New("bytes cannot be sent as JSON; put a file in a volume and pass its path")
+	errBytesInCalls = errors.New("a []byte has no JSON form; pass text as a string and a file as a lazycloud.File")
+)
 
-func refusingBytes() *json.Marshalers {
+func refusingBytes(refusal error) *json.Marshalers {
 	return json.MarshalToFunc(func(_ *jsontext.Encoder, value any) error {
 		if isBytes(reflect.TypeOf(value).Elem()) {
-			return errBytes
+			return refusal
 		}
 		return errors.ErrUnsupported
 	})

@@ -21,7 +21,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, NaiveDatetime
 
 import lazycloud
 from lazycloud import AttemptContext, StartupContext, schema
@@ -69,6 +69,7 @@ def read(
     word: str | None = None,
     day: date | None = None,
     at: datetime | None = None,
+    clock: NaiveDatetime | None = None,
     key: UUID | None = None,
     tags: list[str] | None = None,
 ) -> dict[str, Any]:

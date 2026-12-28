@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import cache
 from urllib.parse import quote
+
+from packaging.version import Version
 
 from lazycloud._shared.image_building.authoring import Architecture
 from lazycloud.exceptions import ImageBuildError
@@ -68,6 +72,8 @@ AGENT_INSTALLATIONS = {
     ),
 }
 
+_STABLE_VERSION = re.compile(r"\d+\.\d+\.\d+")
+
 _NODE_VERSION = "22.23.3"
 _NODE_RELEASES = {
     Architecture.amd64: (
@@ -81,22 +87,55 @@ _NODE_RELEASES = {
 }
 
 
+# npm serves a release before the platform builds and the releases of other
+# packages it needs, which follow within minutes.
+_SETTLING = timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class AgentRelease:
+    version: str
+    published: datetime
+
+
 @cache
-def latest_version(package: str) -> str:
+def settled_release(package: str) -> AgentRelease:
     import httpx
 
-    url = f"https://registry.npmjs.org/{quote(package, safe='@')}/latest"
+    url = f"https://registry.npmjs.org/{quote(package, safe='@')}"
+    settled_before = datetime.now(UTC) - _SETTLING
     try:
-        response = httpx.get(url, timeout=10, follow_redirects=True)
+        response = httpx.get(url, timeout=30, follow_redirects=True)
         response.raise_for_status()
-        version = response.json()["version"]
-    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        listing = response.json()
+        latest = Version(listing["dist-tags"]["latest"])
+        settled = [
+            AgentRelease(version, published)
+            for version, manifest in listing["versions"].items()
+            if _STABLE_VERSION.fullmatch(version)
+            and not manifest.get("deprecated")
+            and Version(version) <= latest
+            and (published := datetime.fromisoformat(listing["time"][version])) <= settled_before
+        ]
+    except (httpx.HTTPError, AttributeError, KeyError, TypeError, ValueError) as exc:
         raise ImageBuildError(
-            f"could not read the latest release of {package} from the npm registry: {exc}"
+            f"could not read the releases of {package} from the npm registry: {exc}"
         ) from exc
-    if not isinstance(version, str) or not version or any(c.isspace() for c in version):
-        raise ImageBuildError(f"the npm registry named no usable latest release of {package}")
-    return version
+    if not settled:
+        raise ImageBuildError(f"the npm registry has no settled release of {package}")
+    return max(settled, key=lambda release: Version(release.version))
+
+
+def _npm_install(releases: Mapping[str, AgentRelease]) -> str:
+    packages = shlex.join(f"{package}@{release.version}" for package, release in releases.items())
+    settled = max(release.published for release in releases.values()) + _SETTLING
+    # npm resolves dependencies as the registry was at one moment, which can
+    # fall inside another package's release; half a day earlier does not fall
+    # inside the same one.
+    return " || ".join(
+        f"npm install --global --no-audit --no-fund --before={moment:%Y-%m-%dT%H:%M:%SZ} {packages}"
+        for moment in (settled, settled - _SETTLING / 2)
+    )
 
 
 def agent_install_commands(agents: Iterable[Agent], architecture: Architecture) -> list[str]:
@@ -105,12 +144,7 @@ def agent_install_commands(agents: Iterable[Agent], architecture: Architecture) 
         return []
     node_arch, checksum = _NODE_RELEASES[architecture]
     archive = f"node-v{_NODE_VERSION}-linux-{node_arch}.tar.xz"
-    packages = [
-        shlex.quote(
-            f"{AGENT_INSTALLATIONS[item].package}@{latest_version(AGENT_INSTALLATIONS[item].package)}"
-        )
-        for item in selected
-    ]
+    packages = [AGENT_INSTALLATIONS[item].package for item in selected]
     system_packages = shlex.join(
         dict.fromkeys(
             dependency.package
@@ -132,7 +166,7 @@ def agent_install_commands(agents: Iterable[Agent], architecture: Architecture) 
         '-o "$agent_install_dir/node.tar.xz"; '
         f'echo "{checksum}  $agent_install_dir/node.tar.xz" | sha256sum --check; '
         'tar -xJf "$agent_install_dir/node.tar.xz" -C /usr/local --strip-components=1',
-        f"npm install --global --no-audit --no-fund {' '.join(packages)}",
+        _npm_install({package: settled_release(package) for package in packages}),
     ]
 
 

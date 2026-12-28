@@ -4,15 +4,18 @@ import os
 import shlex
 import subprocess
 import sys
+import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from importlib import metadata
 from pathlib import Path
 
-from pydantic import BaseModel, ValidationError
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+from pydantic import BaseModel, Field, ValidationError
 
 DISTRIBUTION = "lazycloud-client"
 PYPI_RELEASE_URL = f"https://pypi.org/pypi/{DISTRIBUTION}/json"
@@ -62,6 +65,23 @@ class _PypiInfo(BaseModel):
 
 class _PypiDocument(BaseModel):
     info: _PypiInfo
+
+
+class _Project(BaseModel):
+    dependencies: list[str] = []
+    extras: dict[str, list[str]] = Field(default={}, alias="optional-dependencies")
+
+
+class _Pyproject(BaseModel):
+    project: _Project = _Project()
+    groups: dict[str, list[object]] = Field(default={}, alias="dependency-groups")
+
+    def requirements(self) -> Iterator[tuple[tuple[str, ...], Sequence[object]]]:
+        yield (), self.project.dependencies
+        for extra, requirements in self.project.extras.items():
+            yield ("--optional", extra), requirements
+        for group, requirements in self.groups.items():
+            yield ("--group", group), requirements
 
 
 def detect_installation(
@@ -136,13 +156,39 @@ def current_installation() -> Installation:
     )
 
 
-def upgrade_command() -> str:
+def upgrade_command(version: str) -> str:
     if runs_as_a_tool():
         return "lazycloud update"
     installation = current_installation()
-    if installation.kind is InstallerKind.uv_project:
-        return f"uv sync --upgrade-package {DISTRIBUTION}"
-    return shlex.join(installation.command)
+    if installation.project is None:
+        return shlex.join(installation.command)
+    return pin_command(installation.project, version) or f"uv sync --upgrade-package {DISTRIBUTION}"
+
+
+def pin_command(project: Path, version: str) -> str | None:
+    try:
+        declared = _Pyproject.model_validate(
+            tomllib.loads((project / "pyproject.toml").read_text())
+        )
+    except (OSError, ValueError):
+        return None
+    for options, requirements in declared.requirements():
+        for text in requirements:
+            requirement = _requirement(text)
+            if requirement is None or canonicalize_name(requirement.name) != DISTRIBUTION:
+                continue
+            if requirement.specifier.contains(version, prereleases=True):
+                continue
+            extras = f"[{','.join(sorted(requirement.extras))}]" if requirement.extras else ""
+            return shlex.join(("uv", "add", *options, f"{DISTRIBUTION}{extras}=={version}"))
+    return None
+
+
+def _requirement(text: object) -> Requirement | None:
+    try:
+        return Requirement(text) if isinstance(text, str) else None
+    except InvalidRequirement:
+        return None
 
 
 def runs_as_a_tool() -> bool:

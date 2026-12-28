@@ -77,8 +77,8 @@ func (r *callReport) pending(task string, pending *TaskPending) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if *pending != r.noticed {
-		r.noticed = *pending
+	if now := *pending; now.Reason != r.noticed.Reason || now.Message != r.noticed.Message {
+		r.noticed = now
 		r.step("·", task+" pending: "+pending.Message, time.Since(pending.PendingSince))
 	}
 }

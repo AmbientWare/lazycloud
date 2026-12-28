@@ -184,7 +184,7 @@ type SandboxInstance struct {
 
 func newSandboxInstance(c platform, ready instance) *SandboxInstance {
 	id := ready.ID
-	s := &SandboxInstance{Container: Container{ID: id, conn: c}, ReleaseID: ready.ReleaseID, Files: SandboxFiles{conn: c, id: id}}
+	s := &SandboxInstance{ID: id, conn: c, ReleaseID: ready.ReleaseID, Files: SandboxFiles{conn: c, id: id}}
 	s.Docker = &SandboxDocker{sandbox: s}
 	return s
 }
@@ -239,7 +239,7 @@ func networkOf(policy api.NetworkPolicy, err error) (Network, error) {
 func (s *SandboxInstance) SetKeepWarm(ctx context.Context, keepWarm time.Duration) error {
 	seconds, err := idleSeconds("a sandbox's keep warm time", keepWarm)
 	if err != nil {
-		return err
+		return invalidRequest(err)
 	}
 	r := s.request(http.MethodPut, "keep-warm")
 	r.body = api.KeepWarmRequest{KeepWarmSeconds: seconds}

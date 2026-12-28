@@ -61,6 +61,10 @@ class Workload(APIModel):
         Field(description="The public API's WorkloadSpec without `source` and `image`."),
     ]
     image: Image
+    defined_at: Annotated[
+        str | None,
+        Field(description="The file and line that define the workload, as `billing/app.go:12`."),
+    ] = None
     databases: Annotated[
         list[Database] | None,
         Field(

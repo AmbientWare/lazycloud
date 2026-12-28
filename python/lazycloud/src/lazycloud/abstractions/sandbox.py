@@ -24,7 +24,7 @@ from lazycloud.abstractions.sandbox_process import (
     SandboxProcess,
     start_process,
 )
-from lazycloud.aio import AsyncTwin, threaded, to_thread
+from lazycloud.aio import AsyncTwin, CallerCancelledError, threaded, to_thread
 from lazycloud.clients.api import pages
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import (
@@ -40,7 +40,11 @@ from lazycloud.exceptions import (
 )
 from lazycloud.programs import WorkloadSource
 from lazycloud.results import Network, ProcessInfo, SandboxInfo, SandboxStats
-from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
+from lazycloud.session.interrupts import (
+    Interruption,
+    stop_interrupted_container,
+    uninterrupted,
+)
 from lazycloud.session.saving import save_image, save_snapshot
 from lazycloud.session.task import retry_transient
 
@@ -119,7 +123,7 @@ class Sandbox(Preparable, ContainerOptions):
             instance = _connect(client, container_id, limit)
             for port in self.ports:
                 instance.expose_port(port)
-        except (KeyboardInterrupt, SystemExit) as exc:
+        except (KeyboardInterrupt, SystemExit, CallerCancelledError) as exc:
             stop_interrupted_container(client, container_id, exc)
         except (OSError, SdkError) as exc:
             _stop_unready(client, container_id, exc)
@@ -222,7 +226,7 @@ class SandboxInstance(Container):
         process = self.start(command, cwd=cwd, env=env)
         try:
             return process.wait(timeout)
-        except TimeoutError:
+        except (TimeoutError, CallerCancelledError):
             process.kill()
             process.wait(KILL_WAIT_SECONDS)
             raise
@@ -437,7 +441,7 @@ def _stop_unready(client: WorkloadsClient, id: str, problem: Exception) -> Never
 
     failure = str(problem)
     cleanup_error: Exception | None = None
-    interrupted: KeyboardInterrupt | None = None
+    interrupted: Interruption | None = None
     try:
         _, interrupted = uninterrupted(stop)
     except (OSError, SdkError) as exc:

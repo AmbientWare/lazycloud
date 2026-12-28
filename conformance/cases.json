@@ -25,7 +25,7 @@
   {
     "name": "an argument is read as its declared type from each form that type takes",
     "together": [
-      {"workload": "read", "input": {"kwargs": {"whole": "7", "number": "-0.5", "flag": "1", "word": "7", "day": "2026-01-02", "at": "2026-01-02T03:04:05+02:00", "key": "0192f0a0-0000-7000-8000-000000000003", "tags": ["a", "b"]}}, "want": {"result": {"whole": 7, "number": -0.5, "flag": true, "word": "7", "day": "2026-01-02", "at": "2026-01-02T03:04:05+02:00", "key": "0192f0a0-0000-7000-8000-000000000003", "tags": ["a", "b"]}}},
+      {"workload": "read", "input": {"kwargs": {"whole": "7", "number": "-0.5", "flag": "1", "word": "7", "day": "2026-01-02", "at": "2026-01-02T03:04:05+02:00", "clock": "2026-01-02T03:04:05", "key": "0192f0a0-0000-7000-8000-000000000003", "tags": ["a", "b"]}}, "want": {"result": {"whole": 7, "number": -0.5, "flag": true, "word": "7", "day": "2026-01-02", "at": "2026-01-02T03:04:05+02:00", "clock": "2026-01-02T03:04:05", "key": "0192f0a0-0000-7000-8000-000000000003", "tags": ["a", "b"]}}},
       {"workload": "read", "input": {"kwargs": {"whole": " 7 ", "number": 3, "flag": "t"}}, "want": {"result": {"whole": 7, "number": 3, "flag": true}}},
       {"workload": "read", "input": {"kwargs": {"whole": 4.0, "flag": "TRUE"}}, "want": {"result": {"whole": 4.0, "flag": true}}},
       {"workload": "read", "input": {"kwargs": {"whole": "1e3", "flag": 1}}, "want": {"result": {"whole": 1000, "flag": true}}},
@@ -59,6 +59,7 @@
       {"workload": "read", "input": {"kwargs": {"flag": ""}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument flag"}}},
       {"workload": "read", "input": {"kwargs": {"day": "2026-01-02T00:00:00Z"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument day"}}},
       {"workload": "read", "input": {"kwargs": {"at": "2026-01-02T03:04:05"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument at"}}},
+      {"workload": "read", "input": {"kwargs": {"clock": "2026-01-02T03:04:05Z"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument clock"}}},
       {"workload": "read", "input": {"kwargs": {"at": "2026-01-02"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument at"}}},
       {"workload": "read", "input": {"kwargs": {"day": ""}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument day"}}},
       {"workload": "read", "input": {"kwargs": {"at": ""}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument at"}}},
@@ -308,7 +309,9 @@
   {"name": "run refuses more arguments than the function takes", "command": {"args": ["run", "app:speak", "one", "two"], "fails": "speak takes 1"}},
   {"name": "run refuses a name two of the program's apps have", "command": {"args": ["run", "app:add", "1"], "fails": "app:conformance_release.function.add"}},
   {"name": "a definition the platform cannot run is refused", "refused": {
-    "twice": "nothing", "name": "two words", "app_name": "lowercase letters", "cron_input": "no default", "file_answer": "only a function has one",
+    "twice": "nothing", "name": "two words", "app_name": "lowercase letters", "cron_input": "no default", "cron": "cron", "endpoint_timeout": "a request may take", "keep_warm": "warm", "cpu": "cpu",
+    "concurrency": "concurrency", "secret_name": "secrets", "pod_port": "ports", "python_version": "python version",
+    "file_answer": "only a function has one",
     "methods": "methods", "autoscaler": "cannot exceed", "memory": "lots", "any_gpu": "nothing after it is", "machine_region": "region",
     "callback": "must use http or https", "timeout": "timeout", "retries": "cannot be negative", "database_name": "cannot end in -ro",
     "cache_disk": "a cache has no disk", "bucket_keys": "secret", "volume_path": "must be absolute", "bucket_path": "must be absolute", "root_disk": "a devbox makes its own root disk", "gpu_model": "t5", "pod_name": "two words",
@@ -319,7 +322,7 @@
     "endpoint": [200, "hello ada hello ada"], "versions": ["second", "first"], "web": [200, "about this site"]
   }}},
   {"name": "exported packages call functions, endpoints and a web app's operations with their types", "containers": true, "exported": {
-    "receipt": ["o-1", 2.5, true, "high", null], "contents": "89ff00", "total": 6, "greet": "hello ada",
+    "receipt": ["o-1", 2.5, true, "high", null], "contents": "89ff00", "total": 6, "greet": "hello ada", "clock": {"clock": "2026-01-02T03:04:05"}, "bytes": "refused",
     "shelve": {"shelf": "a/b", "tags": ["x", "y"], "item": {"name": "lamp", "size": "L"}}, "failed": 500,
     "stamp": {
       "path": ["2026-01-02T03:04:05+02:00", "true"], "query": ["2026-01-02T03:04:05+02:00", "false"], "header": ["2026-01-02T03:04:05+02:00", "true"]
@@ -327,9 +330,9 @@
   }},
   {"name": "secrets are created once, updated, replaced and deleted", "laptop": {"part": "secrets", "want": {"values": ["one", "two", "three"], "repeated": "conflict", "deleted": "not_found"}}},
   {"name": "a pod is paused, resumed, scaled and deleted", "laptop": {"part": "scaling", "want": {"paused": "stopped", "resumed": "active", "scaled": 2, "deleted": true}}},
-  {"name": "a sandbox's network and listing", "containers": true, "laptop": {"part": "sandboxes", "want": {"blocked": [true, false, false], "listed": true, "counted": true}}},
+  {"name": "a sandbox's network and listing", "containers": true, "laptop": {"part": "sandboxes", "want": {"blocked": [true, false, false], "listed": true, "counted": true, "idle": ["invalid_request", "invalid_request"]}}},
   {"name": "an artifact saved outside a task stays on its machine, a folder as a zip of its files and those it links to", "laptop": {"part": "artifacts", "want": {"name": "plots.zip", "members": {"sub/run.sh": ["echo", 448, true], "latest": ["echo", 448, true], "model": ["heavy", 448, true]}, "id": "", "public": false}}},
-  {"name": "an image takes files of the project, and one that cannot be built is refused with the reason", "laptop": {"part": "images", "want": {"with_files": true, "outside": "refused", "built": false, "why": true}}},
+  {"name": "an image takes files of the project, and one that cannot be built is refused with the reason", "laptop": {"part": "images", "want": {"with_files": true, "outside": "refused", "built": false, "why": true, "unknown": true}}},
   {"name": "the same files are the same build context in every language", "laptop": {"part": "context", "want": true, "stores": {"sha256": "1a090098ea851f3f3b647ee6daa80c30205b89b5ac02907737f93cc9dea26ee1", "size_bytes": 11540, "files": 5, "unpacked_bytes": 11038}}},
   {"name": "a disk is listed until it is deleted, once", "laptop": {"part": "disks", "want": {"listed": ["laptop-disk"], "left": [], "again": "not_found"}}},
   {"name": "every page of the volumes is listed, until they are deleted", "laptop": {"part": "volumes", "fault": {"paged": "listVolumes"}, "want": [["laptop-files-1", "laptop-files-2"], []]}},

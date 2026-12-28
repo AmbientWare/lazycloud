@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from lazycloud.clients.api import ApiClient
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.exceptions import SandboxConnectionError, SdkError
 
-from lazycloud import SandboxInstance
+from lazycloud import SandboxInstance, lookup
 from tests.api_server import (
     TEAM,
     TOKEN,
@@ -24,7 +25,14 @@ from tests.api_server import (
 )
 from tests.cli import invoke_cli
 from tests.project import import_project
-from tests.records import NOW, RELEASE_ID, container_record, process_record
+from tests.records import (
+    NOW,
+    RELEASE_ID,
+    container_record,
+    process_record,
+    record_id,
+    task_record,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -103,7 +111,7 @@ def test_a_cancelled_async_create_stops_the_sandbox_it_started(
     def connect(request: ApiRequest) -> Reply:
         waiting.set()
         cancelled.wait()
-        return json_reply(_instance("ready"))
+        return error_reply("unavailable", "the container is starting", 503)
 
     fake_api.route("POST", f"{BOX}/stop")(
         lambda _: json_reply(container_record(CONTAINER, RELEASE_ID))
@@ -112,6 +120,7 @@ def test_a_cancelled_async_create_stops_the_sandbox_it_started(
 
     asyncio.run(_cancelled(creating, once=waiting, then=cancelled))
 
+    assert len(fake_api.calls("POST", f"{BOX}/connect")) == 1
     assert len(fake_api.calls("POST", f"{BOX}/stop")) == 1
 
 
@@ -146,6 +155,42 @@ def test_a_cancelled_async_run_kills_its_command(fake_api: FakeApi, moment: str)
     asyncio.run(_cancelled(running, once=reached, then=cancelled))
 
     assert len(fake_api.calls("POST", f"{BOX}/processes/p/kill")) == 1
+
+
+@pytest.mark.parametrize("work", ["attach", "remote"])
+def test_a_cancelled_async_call_stops_reading_its_stream(fake_api: FakeApi, work: str) -> None:
+    reading, left, task = threading.Event(), threading.Event(), record_id(6)
+    held: list[bool] = []
+
+    def silent(first: dict[str, object]) -> Reply:
+        def lines() -> Iterator[bytes]:
+            yield json.dumps(first).encode() + b"\n"
+            reading.set()
+            held.append(not left.wait(30))
+
+        return 200, {"Content-Type": "application/x-ndjson"}, lines()
+
+    entry: dict[str, object] = {"id": 1, "container_id": CONTAINER, "stream": "stdout"}
+    entry |= {"data": "1\n", "time": NOW, "created_at": NOW}
+    fake_api.route("GET", BOX)(lambda _: json_reply(container_record(CONTAINER, RELEASE_ID)))
+    fake_api.route("GET", f"{BOX}/output")(lambda _: silent(entry))
+    fake_api.route("POST", f"{TEAM}/apps/reports/workloads/function/total/run")(
+        lambda _: silent({"task": task_record(task)})
+    )
+    fake_api.route("GET", f"{TEAM}/tasks/{task}")(lambda _: json_reply(task_record(task)))
+    cancelling = fake_api.route("POST", f"{TEAM}/tasks/{task}/cancel")
+    cancelling(lambda _: json_reply(task_record(task, "cancelled")))
+    calls: dict[str, Callable[[], Coroutine[Any, Any, Any]]] = {
+        "attach": _sandbox(fake_api).aio.attach,
+        "remote": lookup("reports", "total").async_remote,
+    }
+
+    asyncio.run(_cancelled(calls[work](), once=reading, then=threading.Event()))
+    left.set()
+
+    assert not any(held)
+    cancelled = fake_api.calls("POST", f"{TEAM}/tasks/{task}/cancel")
+    assert len(cancelled) == (1 if work == "remote" else 0)
 
 
 async def _cancelled(

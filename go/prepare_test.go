@@ -186,7 +186,7 @@ func TestARequestCarriesTheTokenOnlyWhereItIsAskedFor(t *testing.T) {
 				recordPreview(t, platform, "endpoint", "sum", workload.URL+"/preview", never)
 			}
 			endpoint := NewApp("math").Endpoint("sum", func(_ context.Context, in addInput) (int, error) { return in.A + in.B, nil },
-				EndpointOptions{Methods: []string{"get", "post"}, HTTPOptions: HTTPOptions{Authorized: &closed}})
+				EndpointOptions{Methods: []string{"get", "post"}, Authorized: &closed})
 			got, err := endpoint.Request(t.Context(), addInput{A: 1}, test.target)
 			if test.refused != "" {
 				if err == nil || !strings.Contains(err.Error(), test.refused) {
@@ -202,5 +202,14 @@ func TestARequestCarriesTheTokenOnlyWhereItIsAskedFor(t *testing.T) {
 				t.Fatalf("asked %s %s with %q", method, target, auth)
 			}
 		})
+	}
+}
+
+func TestAnAnswersTimeMayBeNullOrHaveNoOffset(t *testing.T) {
+	t.Parallel()
+	var read struct{ Null, Local time.Time }
+	err := (&Response{Body: []byte(`{"Null": null, "Local": "2026-01-02T03:04:05"}`)}).JSON(&read)
+	if err != nil || !read.Null.IsZero() || !read.Local.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {
+		t.Fatalf("read %+v, %v", read, err)
 	}
 }

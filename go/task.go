@@ -205,7 +205,7 @@ func readValue[Out any](task taskRef, raw jsontext.Value) (Out, error) {
 	if _, nothing := any(value).(None); nothing {
 		return value, nil
 	}
-	if err := jsonv2.Unmarshal(raw, &value, exactValues()); err != nil {
+	if err := jsonv2.Unmarshal(raw, &value, resultValues()); err != nil {
 		return value, &FunctionOperationError{
 			Message: fmt.Sprintf("task %s succeeded, but its result does not fit the declared type", task.id), Err: err,
 		}
@@ -225,6 +225,13 @@ func (t taskRef) refused(err error) error {
 	return err
 }
 
+func (t taskRef) unfinished(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	return fmt.Errorf("task %s did not finish: %w", t.id, cause(ctx))
+}
+
 func (t taskRef) wait(ctx context.Context) (TaskInfo, error) {
 	progress := observedProgress(ctx, t.id)
 	hold := maxHold
@@ -234,7 +241,7 @@ func (t taskRef) wait(ctx context.Context) (TaskInfo, error) {
 	for {
 		view, err := t.view(ctx, hold)
 		if err != nil {
-			return view, err
+			return view, t.unfinished(ctx, err)
 		}
 		progress.update(view.Pending)
 		if finished(view) {
@@ -312,13 +319,13 @@ func (r *orderedResults) next(ctx context.Context) (jsontext.Value, error) {
 		}
 		if err := r.round(ctx, hold); err != nil {
 			r.lost = true
-			return nil, err
+			return nil, head.unfinished(ctx, err)
 		}
 		if _, ok := r.done[head]; !ok && hold == pendingPoll {
 			view, err := head.view(ctx, 0)
 			if err != nil {
 				r.lost = true
-				return nil, err
+				return nil, head.unfinished(ctx, err)
 			}
 			progress.update(view.Pending)
 			if view.Status != TaskQueued {

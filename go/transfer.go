@@ -37,6 +37,9 @@ func (c platform) transfer(ctx context.Context, action string, out outgoing, rea
 	if changed, ok := errors.AsType[*LocalFileChangedError](err); ok {
 		return changed
 	}
+	if refused, ok := errors.AsType[*APIError](err); ok && refused.Code != "" {
+		return refused
+	}
 	if err != nil {
 		return &StorageTransferError{Action: action, Err: err}
 	}

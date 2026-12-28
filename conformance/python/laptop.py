@@ -204,10 +204,12 @@ def sandboxes() -> dict[str, Any]:
         blocked = box.set_network(block_network=True).block_network
         opened = box.set_network().block_network
         box.set_keep_warm(600)
+        idle = [refusal(partial(box.set_keep_warm, seconds)) for seconds in (0, -5)]
         listed = [item.id for item in lazycloud.sandboxes("conformance")]
         return {
             "blocked": [blocked, opened, box.network().block_network],
             "listed": box.id in listed,
+            "idle": idle,
             "counted": lazycloud.get_sandbox_stats("conformance").concurrent >= 1,
         }
     finally:
@@ -362,11 +364,17 @@ def images() -> dict[str, Any]:
         lazycloud.Image(base="not a reference").build()
     except lazycloud.ImageBuildError as error:
         built, why = False, error.reason
+    unknown = False
+    try:
+        lazycloud.Image("img_" + "0" * 24).build()
+    except lazycloud.ImageBuildError:
+        unknown = True
     return {
         "with_files": lazycloud.Image(include=["app.*"]).verify().valid,
         "outside": refusal(lazycloud.Image(include=["../python/*"]).verify),
         "built": built,
         "why": bool(why),
+        "unknown": unknown,
     }
 
 

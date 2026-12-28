@@ -128,14 +128,15 @@ var _ = app.Function("tally", func(_ context.Context, in amounts) (int, error) {
 }, standard)
 
 type given struct {
-	Whole  *int            `json:"whole,omitzero"`
-	Number *float64        `json:"number,omitzero"`
-	Flag   *bool           `json:"flag,omitzero"`
-	Word   *string         `json:"word,omitzero"`
-	Day    *lazycloud.Date `json:"day,omitzero"`
-	At     *time.Time      `json:"at,omitzero"`
-	Key    *uuid.UUID      `json:"key,omitzero"`
-	Tags   *[]string       `json:"tags,omitzero"`
+	Whole  *int                `json:"whole,omitzero"`
+	Number *float64            `json:"number,omitzero"`
+	Flag   *bool               `json:"flag,omitzero"`
+	Word   *string             `json:"word,omitzero"`
+	Day    *lazycloud.Date     `json:"day,omitzero"`
+	At     *time.Time          `json:"at,omitzero"`
+	Clock  *lazycloud.DateTime `json:"clock,omitzero"`
+	Key    *uuid.UUID          `json:"key,omitzero"`
+	Tags   *[]string           `json:"tags,omitzero"`
 }
 
 var _ = app.Function("read", func(_ context.Context, in given) (map[string]any, error) {

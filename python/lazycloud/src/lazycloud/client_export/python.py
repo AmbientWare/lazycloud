@@ -108,6 +108,7 @@ _MODEL_ATTRIBUTES = frozenset(dir(BaseModel))
 _FORMATS = {
     "date": "_date",
     "date-time": "_datetime",
+    "date-time-local": "_datetime",
     "time": "_time",
     "duration": "_timedelta",
     "uuid": "_UUID",
@@ -394,10 +395,14 @@ def _resource_lines(resource: Resource, *, symbol: str) -> list[str]:
             settings["returns"] = returns
             operations = _endpoint_lines(arguments, returns)
         case ResourceKind.web:
+            arguments = []
             deployed = typed = "_DeployedWeb"
             operations = [_WEB_REQUEST]
         case _:
             assert_never(manifest.kind)
+    sent = [*classes, *(argument.annotation for argument in arguments)]
+    if arguments and not any("_FileContent" in text for text in sent):
+        settings["_takes_files"] = "False"
     taken = {"request", "async_request"}
     for route in resource.routes or ():
         name = _python_name(route.name)

@@ -53,7 +53,7 @@ type Response struct {
 
 // JSON reads the body into a value.
 func (r *Response) JSON(into any) error {
-	if err := jsonv2.Unmarshal(r.Body, into, exactValues()); err != nil {
+	if err := jsonv2.Unmarshal(r.Body, into, resultValues()); err != nil {
 		return fmt.Errorf("read the answer of %s as JSON: %w", r.URL, err)
 	}
 	return nil

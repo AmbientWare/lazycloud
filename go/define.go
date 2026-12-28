@@ -107,6 +107,7 @@ func describeWorkload(app *App, w workload) (manifest.Workload, error) {
 		problems = errors.Join(problems, fmt.Errorf("encode %s.%s: %w", app.name, d.name, err))
 	}
 	d.workload.Spec = spec
+	d.workload.DefinedAt = unlessZero(app.places[w].String())
 	return d.workload, problems
 }
 

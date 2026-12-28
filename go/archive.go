@@ -55,7 +55,7 @@ func packFiles(directory string, files []string, use archiveUse) (*archive, erro
 	if err != nil {
 		return nil, fmt.Errorf("create an archive: %w", err)
 	}
-	packed := &archive{localFile: localFile{file: file, path: file.Name()}}
+	packed := &archive{file: file, path: file.Name()}
 	digest := sha256.New()
 	if packed.unpacked, err = zipFiles(io.MultiWriter(file, digest), directory, files, use); err != nil {
 		return nil, errors.Join(err, packed.close())

@@ -12,7 +12,7 @@ from pathlib import Path
 from lazycloud._shared.env import importing_user_code
 from lazycloud.abstractions.app import App
 from lazycloud.exceptions import ProgramError, SdkError
-from lazycloud.programs import AppFunctions
+from lazycloud.programs import AppFunctions, located
 from lazycloud.references import module_name, project_line
 from lazycloud.self_update import runs_as_a_tool
 
@@ -53,7 +53,7 @@ def _located(error: Exception) -> ProgramError:
     if isinstance(error, SyntaxError) and error.filename:
         lines.append((error.filename, error.lineno))
     return ProgramError(
-        project_line(reversed(lines)) + message,
+        located(project_line(reversed(lines)), message),
         hint=error.hint if isinstance(error, ProgramError) else "",
     )
 

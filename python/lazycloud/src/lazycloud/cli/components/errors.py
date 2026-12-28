@@ -168,7 +168,11 @@ def normalize_exception(
             type="permission_denied",
             title="Access denied",
             message=message,
-            hint="Check the selected workspace or ask an administrator for access.",
+            hint=(
+                "Sign in to the account with `lazycloud login`; a workspace's token cannot do this."
+                if "cannot act for the account" in combined
+                else "Check the selected workspace or ask an administrator for access."
+            ),
         )
 
     if _is_auth_error(exc):

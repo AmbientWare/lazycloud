@@ -52,7 +52,7 @@ def project_line(innermost_first: Iterable[tuple[str, int | None]]) -> str:
             and not path.is_relative_to(_PACKAGE)
             and not {"site-packages", ".venv"} & set(path.parts)
         ):
-            return f"{path.relative_to(here)}:{line}: "
+            return f"{path.relative_to(here)}:{line}"
     return ""
 
 

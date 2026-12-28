@@ -151,9 +151,7 @@ func list[P, T any](ctx context.Context, r apiRequest, read func(P) ([]T, *strin
 
 func (c platform) open(ctx context.Context, r apiRequest, wait time.Duration) (*http.Response, error) {
 	out := outgoing{method: r.method, header: http.Header{}, wait: wait + r.hold, client: http.Client{CheckRedirect: noRedirect}}
-	for name, values := range r.header {
-		out.header[name] = values
-	}
+	maps.Copy(out.header, r.header)
 	out.header.Set("User-Agent", userAgent)
 	base := c.endpoint
 	if c.socket == "" {

@@ -76,6 +76,9 @@ type Workload struct {
 	// Databases Databases that must exist, with the credentials listed, before the workload deploys.
 	Databases *[]Database `json:"databases,omitempty"`
 
+	// DefinedAt The file and line that define the workload, as `billing/app.go:12`.
+	DefinedAt *string `json:"defined_at,omitempty"`
+
 	// Image Exactly one of `image_id` and `definition`.
 	Image Image `json:"image"`
 

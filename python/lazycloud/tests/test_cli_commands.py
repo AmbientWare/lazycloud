@@ -595,6 +595,20 @@ def test_a_devbox_command_on_a_workload_that_does_not_run_says_why(
     assert result.exception.details.type == f"pod_{state}"
 
 
+def test_a_devbox_start_the_platform_refuses_ends_with_the_reason(fake_api: FakeApi) -> None:
+    refused: dict[str, object] = {
+        **_devbox("stopped"),
+        "phase": "failed",
+        "phase_reason": "the balance is empty",
+    }
+    fake_api.route("GET", f"{TEAM}/ssh/hosts")(lambda _: json_reply({"hosts": [DEVBOX_HOST]}))
+    fake_api.route("POST", f"{DEVBOX}/start")(lambda _: json_reply(refused))
+
+    result = invoke_cli("devbox", "start", "box")
+
+    assert "the balance is empty" in str(result.exception)
+
+
 @pytest.mark.parametrize(
     ("connection", "code"),
     [

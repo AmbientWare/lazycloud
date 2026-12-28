@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import httpx
 
+from lazycloud.aio import check_caller
 from lazycloud.clients.api import (
     ApiClient,
     _api_error,
@@ -49,9 +50,8 @@ from lazycloud.exceptions import ApiConnectionError, ApiError, SdkError
 
 _FILE_TRANSFER_TIMEOUT = 600.0
 TRUNCATED_HEADER = "Lazycloud-Truncated"
-CONNECT_WAIT_SECONDS = 60
+CONTAINER_WAIT_SECONDS = 5.0
 _READY_POLL_SECONDS = 0.5
-PROCESS_WAIT_SECONDS = 5.0
 _MAX_FILE_MIB = 64
 
 
@@ -82,7 +82,9 @@ class WorkloadsClient:
     def wait_until_ready(self, container_id: str, *, timeout_seconds: float) -> Instance:
         deadline = time.monotonic() + timeout_seconds
         while True:
-            hold = min(CONNECT_WAIT_SECONDS, deadline - time.monotonic())
+            check_caller()
+            asked = time.monotonic()
+            hold = min(CONTAINER_WAIT_SECONDS, deadline - asked)
             try:
                 return self.connect(container_id, wait_seconds=max(0, int(hold)))
             except ApiError as exc:
@@ -98,7 +100,8 @@ class WorkloadsClient:
                         f"container {container_id} was still starting after "
                         f"{timeout_seconds:g} seconds: {exc.message}"
                     ) from exc
-            time.sleep(min(_READY_POLL_SECONDS, remaining))
+            if time.monotonic() - asked < hold:
+                time.sleep(min(_READY_POLL_SECONDS, remaining))
 
     def _exit_message(self, container_id: str) -> str | None:
         try:
@@ -386,8 +389,7 @@ def websocket_url(endpoint: str, path: str) -> str:
 
 
 __all__ = [
-    "CONNECT_WAIT_SECONDS",
-    "PROCESS_WAIT_SECONDS",
+    "CONTAINER_WAIT_SECONDS",
     "FileContent",
     "WorkloadsClient",
     "refuse_large_file",

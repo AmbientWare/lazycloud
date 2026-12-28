@@ -5,8 +5,19 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from operator import index
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, TypeVar, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    ClassVar,
+    Generic,
+    Protocol,
+    SupportsFloat,
+    SupportsIndex,
+    TypeVar,
+    runtime_checkable,
+)
 
 from pydantic import JsonValue, ValidationError
 
@@ -28,7 +39,7 @@ from lazycloud.abstractions.options import RETRY_KINDS, Autoscaler, RetryPolicy
 from lazycloud.abstractions.volume import CloudBucket, Volume, VolumeMount, volume_mounts
 from lazycloud.control import ApiConnection
 from lazycloud.exceptions import ProgramError
-from lazycloud.programs import WorkloadSource
+from lazycloud.programs import WorkloadSource, located
 from lazycloud.references import (
     calling_line,
     dotted_reference,
@@ -107,7 +118,7 @@ class WorkloadOptions:
             raise ValueError(f"region {self.region!r} is not one of {', '.join(REGIONS)}")
 
     def _resources(self) -> dict[str, Any]:
-        if self.gpu_count < 0:
+        if _whole("gpu_count", self.gpu_count) < 0:
             raise ValueError("gpu_count cannot be negative")
         resources: dict[str, Any] = {
             "cpu_millis": _millis("cpu", self.cpu),
@@ -177,6 +188,10 @@ class OptionsDefinition(Generic[OptionsT]):
         return workload_label(self.kind.value, self.resource_name)
 
     @property
+    def defined_at(self) -> str:
+        return self.options._defined_at
+
+    @property
     def image(self) -> Image:
         return self.options.image
 
@@ -225,10 +240,8 @@ class OptionsDefinition(Generic[OptionsT]):
         try:
             return WorkloadSpec.model_validate(spec)
         except ValidationError as exc:
-            raise ProgramError(
-                f"{self.options._defined_at}{self.label} has invalid options: "
-                + option_problems(exc)
-            ) from exc
+            problem = f"{self.label} has invalid options: {option_problems(exc)}"
+            raise ProgramError(located(self.defined_at, problem)) from exc
 
 
 class HandlerDefinition(OptionsDefinition[HandlerOptionsT]):
@@ -287,14 +300,29 @@ def _volume_spec(mount: VolumeMount) -> dict[str, Any]:
     return spec
 
 
-def _mebibytes(option: str, size: str) -> int:
+def _whole(option: str, value: object) -> int:
+    if not isinstance(value, SupportsIndex):
+        raise ValueError(f"{option}: {value!r} is not a whole number")
+    return index(value)
+
+
+def _number(option: str, value: object) -> float:
+    if not isinstance(value, SupportsFloat):
+        raise ValueError(f"{option}: {value!r} is not a number")
+    return float(value)
+
+
+def _mebibytes(option: str, size: object) -> int:
+    if not isinstance(size, str):
+        raise ValueError(f"{option}: {size!r} is not a size such as 512Mi or 4Gi")
     try:
         return parse_mebibytes(size)
     except ValueError as exc:
         raise ValueError(f"{option}: {exc}") from None
 
 
-def _millis(option: str, cores: float) -> int:
+def _millis(option: str, given: object) -> int:
+    cores = _number(option, given)
     if not (math.isfinite(cores) and cores > 0):
         raise ValueError(f"{option}: {cores!r} is not a positive number of cores")
     return round(cores * 1000)
@@ -339,6 +367,10 @@ def retry_policy_config(
     retry_delay: float | None,
     default_retries: int,
 ) -> RetryPolicy:
+    if retries is not None:
+        retries = _whole("retries", retries)
+    if retry_delay is not None:
+        retry_delay = _number("retry_delay", retry_delay)
     if (retries or 0) < 0 or (retry_delay or 0) < 0:
         raise ValueError("retries and retry_delay cannot be negative")
     fields = policy.model_dump(exclude_unset=True) if policy is not None else {}

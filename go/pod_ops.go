@@ -178,7 +178,7 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 	if run.KeepWarm != nil {
 		seconds, err := idleSeconds("PodRun.KeepWarm", *run.KeepWarm)
 		if err != nil {
-			return nil, err
+			return nil, invalidRequest(err)
 		}
 		request.KeepWarmSeconds = &seconds
 	}
@@ -187,7 +187,7 @@ func (p *Pod) Create(ctx context.Context, run PodRun) (*PodInstance, error) {
 		return nil, err
 	}
 	return &PodInstance{
-		Container: Container{ID: started.ID, conn: c}, ReleaseID: started.ReleaseID, URL: valueOr(started.URL, ""), ExpiresAt: started.ExpiresAt,
+		ID: started.ID, conn: c, ReleaseID: started.ReleaseID, URL: valueOr(started.URL, ""), ExpiresAt: started.ExpiresAt,
 	}, nil
 }
 

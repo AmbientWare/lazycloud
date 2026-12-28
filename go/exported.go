@@ -249,12 +249,17 @@ func setText(target reflect.Value, text string) {
 	target.SetString(text)
 }
 
-// DateTime is a time that may arrive without an offset, as Python writes one
-// that names no zone; it is then taken as UTC.
+// DateTime is a date and a time of day in no particular zone, written as
+// 2006-01-02T15:04:05. One that is read is in UTC; one that is sent is what its
+// own clock shows, without its offset. A moment is a time.Time.
 type DateTime struct{ time.Time }
 
+const wallClock = "2006-01-02T15:04:05.999999999"
+
+func (t DateTime) MarshalJSON() ([]byte, error) { return []byte(t.Format(`"` + wallClock + `"`)), nil }
+
 func (t *DateTime) UnmarshalJSON(data []byte) error {
-	read, err := readTime(data, time.RFC3339Nano, "2006-01-02T15:04:05.999999999")
+	read, err := readTime(data, wallClock)
 	t.Time = read
 	return err
 }

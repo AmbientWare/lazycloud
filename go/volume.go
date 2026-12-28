@@ -82,14 +82,14 @@ func (v Volume) presign(ctx context.Context, c platform, path string, options Pr
 	}
 	seconds, err := wholeSeconds("PresignOptions.Expires", cmp.Or(options.Expires, defaultExpiry))
 	if err != nil {
-		return PresignedURL{}, err
+		return PresignedURL{}, invalidRequest(err)
 	}
 	request := api.PresignVolumeFileRequest{
 		Path: clean, Method: api.PresignVolumeFileRequestMethod(cmp.Or(options.Method, PresignGet)),
 		ExpiresSeconds: &seconds,
 	}
 	if (options.UploadID == "") != (options.PartNumber == 0) {
-		return PresignedURL{}, errors.New("PresignOptions' UploadID and PartNumber go together")
+		return PresignedURL{}, invalidRequest(errors.New("PresignOptions' UploadID and PartNumber go together"))
 	}
 	if options.UploadID != "" {
 		request.UploadID, request.PartNumber = &options.UploadID, &options.PartNumber

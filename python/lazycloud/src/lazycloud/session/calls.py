@@ -207,7 +207,11 @@ class FunctionCaller(Generic[R]):
                 raise FunctionOperationError(msg) from exc
             raise
         reporter.update(call.id, None)
-        step.update(f"{call.id} {task.status.value}")
+        summary = f"{call.id} {task.status.value}"
+        if task.status is TaskStatus.succeeded:
+            step.done(summary)
+        else:
+            step.update(summary)
         if result is not None and task.status is TaskStatus.succeeded:
             return call._decoded(result.value)
         return call._value(call._finished(task))

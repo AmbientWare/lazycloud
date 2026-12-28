@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type callArguments struct {
@@ -78,10 +79,25 @@ func (d *decoder) options(ctx context.Context) json.Options {
 	))
 }
 
-// exactValues reads JSON as encoding/json does, except that an integer beyond
-// those a float64 counts one by one arrives in an any as a json.Number, which
-// is written back as it was.
-func exactValues() json.Options { return json.WithUnmarshalers(json.UnmarshalFromFunc(exactNumber)) }
+func resultValues() json.Options {
+	return json.WithUnmarshalers(json.JoinUnmarshalers(
+		json.UnmarshalFromFunc(exactNumber),
+		json.UnmarshalFromFunc(anyTime),
+	))
+}
+
+func anyTime(dec *jsontext.Decoder, into *time.Time) error {
+	if dec.PeekKind() != jsontext.KindString {
+		return errors.ErrUnsupported
+	}
+	raw, err := dec.ReadValue()
+	if err != nil {
+		return fmt.Errorf("read a time: %w", err)
+	}
+	read, err := readTime(raw, time.RFC3339Nano, wallClock)
+	*into = read
+	return err
+}
 
 func exactNumber(dec *jsontext.Decoder, into *any) error {
 	if dec.PeekKind() != jsontext.KindNumber {
