@@ -12,9 +12,10 @@
 #   all               every host test, in three VMs side by side: acceptance
 #                     in this one, the agent's in lazycloud-test-agent, the
 #                     rest in lazycloud-test-host. It creates or starts them,
-#                     keeps each part's output in .lazycloud/test-logs and
-#                     prints how each ended. The other commands take one of
-#                     them from LAZYCLOUD_VM_NAME
+#                     keeps each part's output in .lazycloud/test-logs,
+#                     prints how each ended and stops its VM, whose memory
+#                     is this machine's /dev/shm. The other commands take
+#                     one of them from LAZYCLOUD_VM_NAME
 #   up                download Lima and the image into the main checkout's
 #                     .lazycloud/, create or start the VM, set it up once,
 #                     mark it a host-test machine and install this tree's
@@ -156,6 +157,7 @@ part() { # name vm memory command...
       # shellcheck disable=SC2086 # a command and its argument
       deploy/local/test-vm.sh $command || { status="FAILED in $command"; break; }
     done >"$logs/$name.log" 2>&1
+    deploy/local/test-vm.sh down >>"$logs/$name.log" 2>&1 || true
     echo "$name: $status after $(($(date +%s) - begun))s, $logs/$name.log" | tee "$logs/$name.result"
     grep -E '^ *--- FAIL|^panic' "$logs/$name.log" || true
   ) &
