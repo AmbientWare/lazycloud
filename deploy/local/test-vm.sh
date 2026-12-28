@@ -7,7 +7,8 @@
 # reaches the compose test stack on this machine through forwards, so
 # `docker compose -f compose.test.yaml up -d --wait` serves it too.
 #
-# Usage: deploy/local/test-vm.sh all|up|test|acceptance|host-runtime|role|down|reset
+# Usage: deploy/local/test-vm.sh changed|all|up|test|acceptance|host-runtime|role|down|reset
+#   changed           the parts of all that this branch's changes reach
 #   all               every host test, in three VMs side by side: acceptance
 #                     in this one, the agent's in lazycloud-test-agent, the
 #                     rest in lazycloud-test-host. It creates or starts them,
@@ -140,8 +141,6 @@ ready() {
   exit 1
 }
 
-# part runs a VM's commands in the background, one after another, up to the
-# first that fails.
 part() { # name vm memory command...
   name=$1 part_vm=$2 memory=$3
   shift 3
@@ -158,19 +157,41 @@ part() { # name vm memory command...
   ) &
 }
 
+reach_of() {
+  base=$(git merge-base HEAD origin/main)
+  files=$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } |
+    grep -vE '\.mdx?$|^(docs|web)/|/_(examples|guidance)(/|$)' || true)
+  touched() { echo "$files" | grep -qE "$1"; }
+  if touched '^(go\.mod|go\.sum|deploy/(local|agent|images|host-pins)|compose\.test)'; then echo agent host acceptance; return; fi
+  if touched '^(cmd/supervisor|internal/(agent|diskengine|hostproto|imagefs|runnerproto|runtimes|supervisor)|contracts/(host|runner))'; then echo agent; fi
+  if touched '^(cmd/(agent|snapshotter|supervisor)|internal/(agent|databases|diskengine|hostproto|imagefs|supervisor)|contracts/(host|imagefs))'; then echo host; fi
+  if touched '^(cmd|internal|acceptance|migrations|contracts)/'; then echo acceptance
+  elif touched '^(python|go|conformance)/|^(pyproject\.toml|uv\.lock)$'; then echo sdks; fi
+}
+
 case "${1:-}" in
-  all)
+  all | changed)
+    parts="agent host acceptance"
+    if [ "$1" = changed ]; then parts=$(reach_of); fi
+    if [ -z "$parts" ]; then echo "no host test reaches this branch's changes"; exit 0; fi
     logs=$state/test-logs
     rm -rf "$logs"
     mkdir -p "$logs"
     install_virtiofsd
     install_lima
     deploy/local/fetch-geesefs.sh
-    part acceptance lazycloud-test 16GiB acceptance
-    part agent lazycloud-test-agent 8GiB "host-runtime agent"
-    part host lazycloud-test-host 8GiB "role general" "host-runtime host" "role database" "host-runtime database"
+    started=0
+    for each in $parts; do
+      started=$((started + 1))
+      case $each in
+        acceptance) part acceptance lazycloud-test 16GiB acceptance ;;
+        sdks) part sdks lazycloud-test 16GiB "acceptance -run ^Test(EveryLanguage|TheCLI)" ;;
+        agent) part agent lazycloud-test-agent 8GiB "host-runtime agent" ;;
+        host) part host lazycloud-test-host 8GiB "role general" "host-runtime host" "role database" "host-runtime database" ;;
+      esac
+    done
     wait
-    [ "$(cat "$logs"/*.result | grep -c ': passed ')" = 3 ]
+    [ "$(cat "$logs"/*.result | grep -c ': passed ')" = "$started" ]
     ;;
   up)
     install_virtiofsd
@@ -218,5 +239,5 @@ mountType: virtiofs"
     ;;
   down) stop_vm ;;
   reset) delete_vm ;;
-  *) echo "usage: $0 all|up|test|acceptance|host-runtime|role|down|reset" >&2; exit 2 ;;
+  *) echo "usage: $0 changed|all|up|test|acceptance|host-runtime|role|down|reset" >&2; exit 2 ;;
 esac

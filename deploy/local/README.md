@@ -59,6 +59,8 @@ snapshotter with CI's script. It mounts the
 main checkout, worktrees included, at the same path, so edits need no copy,
 and reaches the compose test stack on this machine, which must be up.
 
+- `changed` runs the host tests this branch's changes reach. A change to
+  the CLI or an SDK runs only the tests that use them, in about two minutes.
 - `all` runs every host test, in three VMs side by side, in about seven
   minutes. The first run creates the other two, `lazycloud-test-agent` and
   `lazycloud-test-host`. The three hold up to 32 GiB of memory; a command
