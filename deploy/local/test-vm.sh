@@ -126,13 +126,17 @@ setup() {
 # runners have on PATH. Binaries the tests build skip VCS stamping, which
 # would read the checkout's git index across the mount. The VM's /tmp is
 # memory, which has no extended attributes on its kernel; image builds need
-# them, so the tests keep their hosts' files on disk, as hosts do.
+# them, so the tests keep their hosts' files on disk, as hosts do. A run
+# ends by removing the volumes no container uses and giving the space back to
+# this machine, whose disk files hold it.
 run() {
   for name in $(env | sed -n 's/^\(LAZYCLOUD_TEST_[A-Z0-9_]*\)=.*/\1/p'); do
     eval "set -- \"\$name=\${$name}\" \"\$@\""
   done
   "$limactl" shell --workdir "$tree" "$vm" sudo env \
-    PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin GOFLAGS=-buildvcs=false TMPDIR=/var/tmp "$@"
+    PATH=/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin GOFLAGS=-buildvcs=false TMPDIR=/var/tmp "$@" && ended=0 || ended=$?
+  shell sh -c "docker volume prune -f >/dev/null; fstrim -a" || true
+  return "$ended"
 }
 
 ready() {
