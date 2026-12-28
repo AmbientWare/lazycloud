@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, Generic, Protocol, TypeVar, run
 
 from pydantic import JsonValue, ValidationError
 
-from lazycloud._shared.autoscaling import Autoscaler
 from lazycloud._shared.callables import undecorated
 from lazycloud._shared.callbacks import normalize_callback_url
 from lazycloud._shared.deployment_records import DEFAULT_CPU, DEFAULT_MEMORY
@@ -18,7 +17,6 @@ from lazycloud._shared.deployments import workload_label
 from lazycloud._shared.gpu import GpuInput, gpu_preference
 from lazycloud._shared.lifecycle import LifecycleHookName
 from lazycloud._shared.resources import parse_mebibytes
-from lazycloud._shared.tasks import RETRY_KINDS, RetryPolicy
 from lazycloud.abstractions.database import (
     DatabaseDeclaration,
     DatabaseUse,
@@ -26,11 +24,18 @@ from lazycloud.abstractions.database import (
     workload_secrets,
 )
 from lazycloud.abstractions.image import BuiltImage, Image
+from lazycloud.abstractions.options import RETRY_KINDS, Autoscaler, RetryPolicy
 from lazycloud.abstractions.volume import CloudBucket, Volume, VolumeMount, volume_mounts
 from lazycloud.control import ApiConnection
 from lazycloud.exceptions import ProgramError
 from lazycloud.programs import WorkloadSource
-from lazycloud.references import dotted_reference, import_folders, module_source
+from lazycloud.references import (
+    calling_line,
+    dotted_reference,
+    import_folders,
+    module_source,
+    refuse_unimportable,
+)
 
 if TYPE_CHECKING:
     from lazycloud._shared.deployments import DeploymentKind
@@ -79,6 +84,7 @@ class WorkloadOptions:
     availability_zone: str | None = None
     machine: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    _defined_at: str = field(default_factory=calling_line, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if not _NAME.fullmatch(self.name):
@@ -135,6 +141,13 @@ class HandlerOptions(WorkloadOptions):
     def __post_init__(self) -> None:
         super().__post_init__()
         self.callback_url = normalize_callback_url(self.callback_url)
+        for name in LifecycleHookName:
+            hooks = _hooks(getattr(self, name.value, ()))
+            for hook in hooks:
+                if not isinstance(hook, str):
+                    refuse_unimportable(undecorated(hook))
+            if hooks:
+                setattr(self, name.value, hooks)
 
 
 OptionsT = TypeVar("OptionsT", bound=WorkloadOptions)
@@ -212,12 +225,16 @@ class OptionsDefinition(Generic[OptionsT]):
         try:
             return WorkloadSpec.model_validate(spec)
         except ValidationError as exc:
-            raise ProgramError(f"{self.label} has invalid options: {option_problems(exc)}") from exc
+            raise ProgramError(
+                f"{self.options._defined_at}{self.label} has invalid options: "
+                + option_problems(exc)
+            ) from exc
 
 
 class HandlerDefinition(OptionsDefinition[HandlerOptionsT]):
     def __init__(self, options: HandlerOptionsT, func: Callable[..., Any]) -> None:
         super().__init__(options)
+        refuse_unimportable(func)
         self._func = func
 
     @property
@@ -285,22 +302,22 @@ def _millis(option: str, cores: float) -> int:
 
 def _lifecycle_hooks(options: HandlerOptions) -> dict[str, list[str]] | None:
     hooks = {
-        hook.value: _hook_references(getattr(options, hook.value, ())) for hook in LifecycleHookName
+        name.value: [_hook_reference(hook) for hook in _hooks(getattr(options, name.value, ()))]
+        for name in LifecycleHookName
     }
     return {name: references for name, references in hooks.items() if references} or None
 
 
-def _hook_references(value: HookInput) -> list[str]:
-    hooks = [value] if isinstance(value, str) or callable(value) else list(value)
-    return [reference for reference in map(_hook_reference, hooks) if reference]
+def _hooks(value: HookInput) -> tuple[HookReference, ...]:
+    hooks = (value,) if isinstance(value, str) or callable(value) else tuple(value)
+    for hook in hooks:
+        if not isinstance(hook, str) and not callable(hook):
+            raise TypeError(f"a hook is a function or a reference to one, not {hook!r}")
+    return tuple(hook for hook in hooks if hook != "")
 
 
 def _hook_reference(hook: HookReference) -> str:
-    if isinstance(hook, str):
-        return hook
-    if not callable(hook):
-        raise TypeError(f"a hook is a function or a reference to one, not {hook!r}")
-    return dotted_reference(undecorated(hook))
+    return hook if isinstance(hook, str) else dotted_reference(undecorated(hook))
 
 
 def schema_metadata(value: SchemaInput) -> dict[str, JsonValue]:
@@ -331,7 +348,7 @@ def retry_policy_config(
         fields["max_attempts"] = default_retries + 1
     if retry_delay is not None:
         fields["delay"] = retry_delay
-    return RetryPolicy.model_validate(fields)
+    return RetryPolicy(**fields)
 
 
 def retry_policy_spec(policy: RetryPolicy) -> dict[str, Any]:

@@ -5,12 +5,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Concatenate, ParamSpec, TypeVar, overload
 
 from lazycloud._shared.app_name import validate_app_name
-from lazycloud._shared.autoscaling import Autoscaler
 from lazycloud._shared.deployments import DeploymentKind
 from lazycloud._shared.disks import parse_devbox_disk_size_bytes
 from lazycloud._shared.gpu import GpuInput
-from lazycloud._shared.tasks import RetryPolicy
 from lazycloud.abstractions.metadata import HookInput, SchemaInput
+from lazycloud.abstractions.options import Autoscaler, RetryPolicy
 from lazycloud.agents import Agent
 from lazycloud.control import DEPLOY_TIMEOUT_SECONDS, api_session
 from lazycloud.exceptions import ProgramError
@@ -278,7 +277,7 @@ class App:
                 host has it to spare.
             disk: The most a container may write outside its volumes and disks.
             gpu, gpu_count: The GPU models that will do, best first, and how many.
-            timeout: The most seconds one request may take; 180 unless set.
+            timeout: The most seconds one request may take; 120 unless set, and at most 120.
             concurrency: How many requests each worker serves at once.
             keep_warm: The seconds an idle container waits for another request; 180 unless set.
             max_pending_tasks: How many may wait before more are refused.
@@ -404,7 +403,7 @@ class App:
                 host has it to spare.
             disk: The most a container may write outside its volumes and disks.
             gpu, gpu_count: The GPU models that will do, best first, and how many.
-            timeout: The most seconds one request may take; 180 unless set.
+            timeout: The most seconds one request may take; 120 unless set, and at most 120.
             concurrency: How many requests each worker serves at once.
             keep_warm: The seconds an idle container waits for another request; 180 unless set.
             max_pending_tasks: How many may wait before more are refused.
@@ -495,7 +494,7 @@ class App:
                 host has it to spare.
             disk: The most a container may write outside its volumes and disks.
             gpu, gpu_count: The GPU models that will do, best first, and how many.
-            timeout: The most seconds one request may take; 180 unless set.
+            timeout: The most seconds one request may take; 120 unless set, and at most 120.
             concurrency: How many connections each worker holds open at once.
             keep_warm: The seconds an idle container waits for another request; 180 unless set.
             max_pending_tasks: How many may wait before more are refused.

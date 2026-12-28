@@ -16,23 +16,26 @@ from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.formatting import short_id
 from lazycloud.abstractions.image import BuiltImage, Image
 from lazycloud.clients.api import ApiClient, pages
-from lazycloud.contracts.api import (
-    DeploymentPlanRequest,
-    DeploymentPlanWorkload,
-    DeploymentRequest,
-    WorkloadSpec,
-)
+from lazycloud.contracts.api import DeploymentRequest, WorkloadSpec
 from lazycloud.control import ApiConnection
 from lazycloud.exceptions import (
     AmbiguousWorkloadError,
     ApiError,
     DeploymentRefusedError,
+    ImageBuildError,
     ProgramError,
     SdkError,
     WorkloadNotFoundError,
 )
 from lazycloud.programs import AppFunctions, WorkloadDefinition, WorkloadSource
-from lazycloud.results import Deployment, DeploymentPlan, ErrorCode, Release, WorkloadInfo
+from lazycloud.results import (
+    Deployment,
+    DeploymentPlan,
+    ErrorCode,
+    ImageInfo,
+    Release,
+    WorkloadInfo,
+)
 from lazycloud.session.calls import FunctionCaller
 from lazycloud.session.task import Task
 from lazycloud.source_sync import (
@@ -50,7 +53,6 @@ _VERSIONED_NAME = re.compile(r"(?P<name>.+)-v(?P<version>[1-9][0-9]*)")
 
 _PLANNED_SOURCE = "0" * 64
 _PLANNED_IMAGE = "img_" + "0" * 24
-_PLANNED_FIELDS = {"kind", "name", "resources", "autoscaler", "placement", "disks", "secrets"}
 
 
 def plan_app(
@@ -63,30 +65,44 @@ def plan_app(
     root = _source_directory(source_root)
     for function in target.functions:
         function.source(root)
-    return client.plan_deployment(workspace, target.app, plan_request(target))
+    return _plan(target, client=client, workspace=workspace)
 
 
-def plan_request(target: AppFunctions) -> DeploymentPlanRequest:
+def _plan(target: AppFunctions, *, client: ApiClient, workspace: str) -> DeploymentPlan:
     if not target.functions and not target.prune:
         raise ProgramError(f"app {target.app} has nothing to deploy")
-    return DeploymentPlanRequest(
-        workloads=[_planned_workload(function) for function in target.functions],
+    images: dict[str | None, BuiltImage] = {}
+    for image in (function.image for function in target.functions):
+        if image._id is not None and image._id not in images:
+            images[image._id] = _image_of_id(image, client=client, workspace=workspace)
+    request = DeploymentRequest(
+        workloads=[
+            function.workload_spec(
+                source_sha256=_PLANNED_SOURCE,
+                image=images.get(function.image._id) or _planned_image(function.image),
+            )
+            for function in target.functions
+        ],
         prune=target.prune,
     )
+    return client.plan_deployment(workspace, target.app, request)
 
 
-def _planned_workload(function: WorkloadDefinition) -> DeploymentPlanWorkload:
-    spec = function.workload_spec(
-        source_sha256=_PLANNED_SOURCE,
-        image=BuiltImage(
-            architecture=function.image._architecture,
-            image_id=_PLANNED_IMAGE,
-        ),
-    )
-    planned = spec.model_dump(mode="json", include=_PLANNED_FIELDS, exclude_unset=True)
-    if spec.pod is not None:
-        planned["pod_kind"] = spec.pod.kind.value
-    return DeploymentPlanWorkload.model_validate(planned)
+def _planned_image(image: Image) -> BuiltImage:
+    return BuiltImage(image._architecture, _PLANNED_IMAGE, image._python_version)
+
+
+def _image_of_id(image: Image, *, client: ApiClient, workspace: str) -> BuiltImage:
+    from lazycloud.abstractions.image_build import resolve_image
+
+    resolved = resolve_image(image, client, workspace)
+    if resolved.image is None:
+        raise ImageBuildError(resolved.verification.reason, image_id=image._id or "")
+    return _built_image(resolved.image)
+
+
+def _built_image(info: ImageInfo) -> BuiltImage:
+    return BuiltImage(Architecture(info.architecture.value), info.id, info.python_version)
 
 
 def refuse_planned(targets: Sequence[AppFunctions], *, client: ApiClient, workspace: str) -> None:
@@ -94,7 +110,7 @@ def refuse_planned(targets: Sequence[AppFunctions], *, client: ApiClient, worksp
         refusal
         for target in targets
         if target.functions or not target.prune
-        for item in client.plan_deployment(workspace, target.app, plan_request(target)).items
+        for item in _plan(target, client=client, workspace=workspace).items
         for refusal in item.refusals or ()
     ]
     if refusals:
@@ -450,8 +466,7 @@ def _prepare_images(
     def build(image: Image) -> BuiltImage:
         with ImageBuildOperation(image, client, workspace, terminal) as operation:
             operation.verify()
-            info = operation.finish()
-        return BuiltImage(Architecture(info.architecture.value), info.id, info.python_version)
+            return _built_image(operation.finish())
 
     finished: queue.SimpleQueue[tuple[str, BuiltImage | None, BaseException | None]] = (
         queue.SimpleQueue()
@@ -554,7 +569,6 @@ __all__ = [
     "Workloads",
     "deploy_functions",
     "plan_app",
-    "plan_request",
     "prepare_release",
     "prepare_workload",
     "resolve_workload",

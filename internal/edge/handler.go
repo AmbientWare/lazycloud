@@ -118,15 +118,13 @@ func (e *Edge) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errCrossOrigin):
 		apitypes.WriteError(w, http.StatusForbidden, apitypes.Forbidden, err.Error())
 	case errors.Is(err, errTooManyWait):
-		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.Unavailable, "endpoint request buffer is full")
+		apitypes.WriteError(w, http.StatusTooManyRequests, apitypes.TooManyPendingTasks, err.Error())
 	case errors.As(err, &failed):
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, failed.Error())
 	case errors.Is(err, errBodyTooLarge):
 		apitypes.WriteError(w, http.StatusRequestEntityTooLarge, apitypes.PayloadTooLarge, err.Error())
-	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull), errors.Is(err, errNoCapacity):
+	case errors.Is(err, errBusy), errors.Is(err, errNoStream), errors.Is(err, errBufferFull), errors.Is(err, errNoCapacity), errors.Is(err, errNoAnswer):
 		apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, err.Error())
-	case errors.Is(err, errNoAnswer):
-		apitypes.WriteError(w, http.StatusGatewayTimeout, apitypes.Unavailable, err.Error())
 	case clientLeft(r, err):
 		apitypes.WriteClientClosed(w)
 	default:

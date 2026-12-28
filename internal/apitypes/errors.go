@@ -25,3 +25,7 @@ func CodeOf(err error) ErrorCode {
 func Invalid(format string, args ...any) error {
 	return &Error{Code: InvalidRequest, Message: fmt.Sprintf(format, args...)}
 }
+
+func Missing(notFound error, format string, args ...any) error {
+	return fmt.Errorf("%w: %w", &Error{Code: NotFound, Message: fmt.Sprintf(format, args...) + " not found"}, notFound)
+}

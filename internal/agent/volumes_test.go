@@ -442,7 +442,7 @@ func TestAMountThatDiesFailsOnlyItsContainer(t *testing.T) {
 	})
 	e.killGeeseFS(e.mounter(starting).ID)
 	if r := s.settle(t, starting); r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
-		!strings.Contains(r.GetExit().GetMessage(), "volume") {
+		!strings.Contains(r.GetExit().GetMessage(), "volume") && !strings.Contains(r.GetExit().GetMessage(), store.bucket) {
 		t.Fatalf("a start whose mount died: %v", r)
 	}
 }
@@ -588,6 +588,19 @@ func TestABucketPrefixStaysInsideItsMount(t *testing.T) {
 			!strings.Contains(r.GetExit().GetMessage(), "outside") {
 			t.Fatalf("a start with prefix %s: %v", escape.outside, r)
 		}
+	}
+}
+
+func TestAStartNamesTheBucketItCannotMount(t *testing.T) {
+	t.Parallel()
+	e, s, store := volumeEnv(t)
+	store.secretKey = "wrong"
+	start := cloudBucketStart(e, store.bucketMount("/models", ""))
+	s.send(t, start)
+	r := s.settle(t, start.GetStart().GetContainerId())
+	if r.GetPhase() != exited || r.GetExit().GetReason() != hostproto.ExitReason_EXIT_REASON_START_FAILED ||
+		!strings.Contains(r.GetExit().GetMessage(), store.bucket) {
+		t.Fatalf("a start with a bucket its key cannot read: %v", r)
 	}
 }
 

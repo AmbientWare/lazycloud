@@ -5,10 +5,12 @@ from typing import Annotated, Any
 
 import typer
 
+from lazycloud.cli.components.completion import complete_apps, complete_references
 from lazycloud.cli.result_output import result_path
 from lazycloud.programs.languages import LANGUAGES
 
-_app = typer.Option("--app", metavar="APP", help="App name or ID.")
+_APP = "App name or ID."
+_app = typer.Option("--app", metavar="APP", help=_APP, autocompletion=complete_apps)
 _tail = typer.Option("--tail", "-n", min=1, max=1000, help="Show the last N lines.")
 _REFERENCE = "A file and a name it registers, as app:hello; the file alone when it has one."
 
@@ -43,10 +45,12 @@ ResultOutputOption = Annotated[
     ),
 ]
 
-ReferenceArgument = Annotated[str, typer.Argument(metavar="REFERENCE", help=_REFERENCE)]
-OptionalReferenceArgument = Annotated[
-    str | None, typer.Argument(metavar="REFERENCE", help=_REFERENCE)
-]
+_reference = typer.Argument(
+    metavar="REFERENCE", help=_REFERENCE, autocompletion=complete_references
+)
+ReferenceArgument = Annotated[str, _reference]
+OptionalReferenceArgument = Annotated[str | None, _reference]
+AppArgument = Annotated[str, typer.Argument(metavar="APP", help=_APP, autocompletion=complete_apps)]
 
 
 def wait_option(*, help: str) -> Any:
@@ -67,6 +71,7 @@ def language_option(*, help: str) -> Any:
 
 __all__ = [
     "DEFAULT_TAIL",
+    "AppArgument",
     "AppOption",
     "FollowOption",
     "LimitOption",

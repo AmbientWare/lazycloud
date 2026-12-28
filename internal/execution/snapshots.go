@@ -19,11 +19,8 @@ import (
 )
 
 const (
-	// SnapshotDeadline bounds how long a host may take to store a snapshot.
-	SnapshotDeadline = 45 * time.Minute
-	// PublishDeadline bounds how long a host may take to publish a
-	// filesystem image.
-	PublishDeadline = time.Hour
+	snapshotDeadline = 45 * time.Minute
+	publishDeadline  = time.Hour
 )
 
 // Snapshot is a memory snapshot.
@@ -61,7 +58,7 @@ func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace
 			ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "container %s", container)
 		}
 		if err != nil {
 			return fmt.Errorf("lock container: %w", err)
@@ -81,6 +78,7 @@ func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace
 		}
 		inserted, err := q.InsertSnapshot(ctx, InsertSnapshotParams{
 			ID: id, WorkspaceID: uuid.UUID(workspace), ReleaseID: row.ReleaseID, ContainerID: &row.ID, Traceparent: telemetry.StoredTraceParent(ctx),
+			Processor: row.HostProcessor,
 		})
 		if database.IsUniqueViolation(err) {
 			return &apitypes.Error{Code: apitypes.Conflict, Message: "a snapshot with that id exists"}
@@ -94,14 +92,14 @@ func (e *Execution) CreateSnapshot(ctx context.Context, caller Caller, workspace
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("snapshot container %s: %w", container, err)
 	}
-	return e.Snapshot(ctx, snapshot)
+	return e.snapshot(ctx, snapshot)
 }
 
 // Snapshot reads a snapshot by id.
-func (e *Execution) Snapshot(ctx context.Context, id uuid.UUID) (Snapshot, error) {
+func (e *Execution) snapshot(ctx context.Context, id uuid.UUID) (Snapshot, error) {
 	row, err := e.queries.SnapshotView(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Snapshot{}, ErrNotFound
+		return Snapshot{}, apitypes.Missing(ErrNotFound, "snapshot %s", id)
 	}
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read snapshot: %w", err)
@@ -113,23 +111,22 @@ func (e *Execution) Snapshot(ctx context.Context, id uuid.UUID) (Snapshot, error
 	}, nil
 }
 
-// WaitSnapshot waits until the snapshot is no longer pending or ctx ends.
-func (e *Execution) WaitSnapshot(ctx context.Context, listener *database.Listener, id uuid.UUID) (Snapshot, error) {
-	return waitContainerOp(ctx, listener, id, "snapshot", func() (Snapshot, bool, error) {
-		s, err := e.Snapshot(ctx, id)
+func (e *Execution) WaitSnapshot(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, id uuid.UUID, wait time.Duration) (Snapshot, error) {
+	return waitContainerOp(ctx, listener, id, wait, func() (Snapshot, bool, error) {
+		s, err := e.snapshot(ctx, id)
+		if err == nil && s.Workspace != workspace {
+			err = apitypes.Missing(ErrNotFound, "snapshot %s", id)
+		}
 		return s, s.State != apitypes.MemorySnapshotStatePending, err
 	})
 }
 
-func waitContainerOp[T any](ctx context.Context, listener *database.Listener, id uuid.UUID, what string, read func() (T, bool, error)) (T, error) {
-	result, done, err := rereadOnWake(ctx, listener, database.ChannelContainerOp, []string{id.String()}, nil,
+func waitContainerOp[T any](ctx context.Context, listener *database.Listener, id uuid.UUID, wait time.Duration, read func() (T, bool, error)) (T, error) {
+	result, _, err := rereadOnWake(ctx, listener, database.ChannelContainerOp, []string{id.String()}, deadlineIn(wait),
 		func() (reading[T], error) {
 			result, done, err := read()
 			return reading[T]{result: result, done: done, recheckAt: new(time.Now().Add(5 * time.Second))}, err
 		})
-	if err == nil && !done {
-		err = fmt.Errorf("wait for %s: %w", what, ctx.Err())
-	}
 	return result, err
 }
 
@@ -193,14 +190,6 @@ func (e *Execution) CompleteSnapshot(ctx context.Context, host compute.HostID, o
 	return nil
 }
 
-// SnapshotFailure maps a failed snapshot to the error its requester sees.
-func SnapshotFailure(s Snapshot) error {
-	if s.Failure == nil {
-		return &apitypes.Error{Code: apitypes.Conflict, Message: "the snapshot failed"}
-	}
-	return &apitypes.Error{Code: apitypes.Conflict, Message: "the snapshot failed: " + *s.Failure}
-}
-
 // SnapshotCommand asks a host to snapshot a container.
 type SnapshotCommand struct {
 	Snapshot  uuid.UUID
@@ -238,7 +227,7 @@ func (e *Execution) workloadCommands(ctx context.Context, host compute.HostID, o
 	for _, row := range snapshots {
 		cmd := SnapshotCommand{
 			Snapshot: row.ID, Workspace: identity.WorkspaceID(row.WorkspaceID), Container: ContainerID(row.ContainerID),
-			Deadline: row.CreatedAt.Add(SnapshotDeadline), Traceparent: pick.Value(row.Traceparent),
+			Deadline: row.CreatedAt.Add(snapshotDeadline), Traceparent: pick.Value(row.Traceparent),
 		}
 		if row.Automatic {
 			if spec := row.Spec; spec.Checkpoint != nil && spec.Pod != nil && spec.Checkpoint.ReadinessPath != nil {
@@ -254,7 +243,7 @@ func (e *Execution) workloadCommands(ctx context.Context, host compute.HostID, o
 	for _, row := range publishes {
 		out.Publish = append(out.Publish, PublishCommand{
 			Request: row.ID, Workspace: identity.WorkspaceID(row.WorkspaceID), Container: ContainerID(row.ContainerID),
-			Deadline: row.CreatedAt.Add(PublishDeadline),
+			Deadline: row.CreatedAt.Add(publishDeadline),
 		})
 	}
 	policies, err := e.queries.NetworkPoliciesOnHost(ctx, host.Ref())
@@ -313,7 +302,7 @@ func (e *Execution) DeleteSnapshot(ctx context.Context, workspace identity.Works
 		}
 		row, err := q.SnapshotForDelete(ctx, SnapshotForDeleteParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "snapshot %s", id)
 		}
 		if err != nil {
 			return fmt.Errorf("read snapshot: %w", err)
@@ -355,11 +344,6 @@ func (e *Execution) DeleteSnapshotsOfDeletedWorkloads(ctx context.Context) error
 	return errors.Join(errs...)
 }
 
-// TakeAutomaticSnapshots requests a snapshot of the first ready container
-// of every checkpoint-enabled release that has none, and fails snapshots and
-// publishes whose container stopped or deadline passed. A release whose
-// ready containers are all on hosts that said they cannot checkpoint gets a
-// failed snapshot that says so, once for each such container.
 func (e *Execution) TakeAutomaticSnapshots(ctx context.Context, log *slog.Logger) error {
 	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		taken, err := e.queries.WithTx(tx).TakeAutomaticSnapshots(ctx, TakeAutomaticSnapshotsParams{
@@ -382,11 +366,11 @@ func (e *Execution) TakeAutomaticSnapshots(ctx context.Context, log *slog.Logger
 	if err != nil {
 		return fmt.Errorf("automatic snapshots: %w", err)
 	}
-	stale, err := e.queries.FailStaleSnapshots(ctx, SnapshotDeadline.Seconds())
+	stale, err := e.queries.FailStaleSnapshots(ctx, snapshotDeadline.Seconds())
 	if err != nil {
 		return fmt.Errorf("fail stale snapshots: %w", err)
 	}
-	staleImages, err := e.queries.FailStaleFilesystemImages(ctx, PublishDeadline.Seconds())
+	staleImages, err := e.queries.FailStaleFilesystemImages(ctx, publishDeadline.Seconds())
 	if err != nil {
 		return fmt.Errorf("fail stale filesystem images: %w", err)
 	}
@@ -408,7 +392,8 @@ func (e *Execution) TakeAutomaticSnapshots(ctx context.Context, log *slog.Logger
 
 // FilesystemImage is a filesystem publish as its requester waits for it.
 type FilesystemImage struct {
-	State   string
+	ID      uuid.UUID
+	State   apitypes.FilesystemImageState
 	ImageID *string
 	Failure *string
 }
@@ -424,7 +409,7 @@ func (e *Execution) CreateFilesystemImage(ctx context.Context, caller Caller, wo
 		}
 		row, err := q.LockSnapshotSource(ctx, LockSnapshotSourceParams{ID: uuid.UUID(container), WorkspaceID: uuid.UUID(workspace)})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "container %s", container)
 		}
 		if err != nil {
 			return fmt.Errorf("lock container: %w", err)
@@ -443,15 +428,19 @@ func (e *Execution) CreateFilesystemImage(ctx context.Context, caller Caller, wo
 	return id, nil
 }
 
-// WaitFilesystemImage waits until the publish is no longer in progress or
-// ctx ends.
-func (e *Execution) WaitFilesystemImage(ctx context.Context, listener *database.Listener, id uuid.UUID) (FilesystemImage, error) {
-	return waitContainerOp(ctx, listener, id, "filesystem image", func() (FilesystemImage, bool, error) {
+func (e *Execution) WaitFilesystemImage(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, id uuid.UUID, wait time.Duration) (FilesystemImage, error) {
+	return waitContainerOp(ctx, listener, id, wait, func() (FilesystemImage, bool, error) {
 		row, err := e.queries.FilesystemImageView(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && identity.WorkspaceID(row.WorkspaceID) != workspace) {
+			return FilesystemImage{}, false, apitypes.Missing(ErrNotFound, "filesystem image %s", id)
+		}
 		if err != nil {
 			return FilesystemImage{}, false, fmt.Errorf("read filesystem image: %w", err)
 		}
-		return FilesystemImage(row), row.State != "publishing", nil
+		image := FilesystemImage{
+			ID: row.ID, State: apitypes.FilesystemImageState(row.State), ImageID: row.ImageID, Failure: row.Failure,
+		}
+		return image, image.State != apitypes.FilesystemImageStatePublishing, nil
 	})
 }
 

@@ -176,6 +176,19 @@ func TestProcessesRunDirectlyWithEnvironmentAndExitCode(t *testing.T) {
 		t.Fatalf("kill exited: %d", status)
 	}
 
+	stubborn := h.start([]string{"sh", "-c", `trap "" TERM; echo up; while :; do sleep 1; done`}, nil)
+	testkit.Eventually(t, "the process ignores TERM", func() bool {
+		var running apitypes.Process
+		h.do(http.MethodGet, "/processes/"+stubborn.ProcessId, nil, &running)
+		return running.Stdout == "up\n"
+	})
+	if status, _ := h.do(http.MethodPost, "/processes/"+stubborn.ProcessId+"/kill", nil, nil); status != http.StatusNoContent {
+		t.Fatalf("kill: %d", status)
+	}
+	if ended := h.wait(stubborn.ProcessId); *ended.ExitCode != 128+9 {
+		t.Fatalf("after a kill it ignores %+v", ended)
+	}
+
 	late := h.wait(h.start([]string{"sh", "-c", "sleep 100 & echo $!"}, nil).ProcessId)
 	holder, err := strconv.Atoi(strings.TrimSpace(late.Stdout))
 	if err == nil {

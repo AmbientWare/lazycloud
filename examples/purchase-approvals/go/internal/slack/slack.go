@@ -15,7 +15,10 @@ import (
 	"purchase-approvals/internal/purchase"
 )
 
-var client = &http.Client{Timeout: 10 * time.Second}
+var client = &http.Client{
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // PostDecision tells the webhook's channel about a decided request.
 func PostDecision(ctx context.Context, webhookURL string, request purchase.Request) error {
@@ -37,7 +40,7 @@ func PostDecision(ctx context.Context, webhookURL string, request purchase.Reque
 		return fmt.Errorf("could not reach Slack: %w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= http.StatusBadRequest {
+	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return fmt.Errorf("Slack answered %d", response.StatusCode)
 	}
 	return nil

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,6 +10,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
@@ -47,11 +47,11 @@ func (s *server) ListDatabases(ctx context.Context, req ListDatabasesRequestObje
 	if err != nil {
 		return nil, err
 	}
-	out := ListDatabases200JSONResponse{Databases: make([]apitypes.Database, len(page.Databases)), NextCursor: page.NextCursor}
-	for n, db := range page.Databases {
-		out.Databases[n] = databaseOut(db)
+	out, err := s.databasesWithNodes(ctx, ws.ID, page.Databases)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	return ListDatabases200JSONResponse{Databases: out, NextCursor: page.NextCursor}, nil
 }
 
 func (s *server) CreateDatabase(ctx context.Context, req CreateDatabaseRequestObject) (CreateDatabaseResponseObject, error) {
@@ -158,7 +158,7 @@ func (s *server) StreamDatabaseLogs(ctx context.Context, req StreamDatabaseLogsR
 		return nil, err
 	}
 	p := req.Params
-	query := databases.LogQuery{After: pick.Value(p.After), Tail: pick.Value(p.Tail), Follow: pick.Value(p.Follow), Heartbeat: logHeartbeat}
+	query := execution.LogQuery{After: pick.Value(p.After), Tail: pick.Value(p.Tail), Follow: pick.Value(p.Follow), Heartbeat: logHeartbeat}
 	return ndjson(s, ctx, containerLogOut, func(emit func([]execution.ContainerLogEntry) error) error {
 		return s.owners.Databases.StreamLogs(ctx, s.owners.Listener, source, query, emit)
 	}, "database log stream", "database", req.Database.String()), nil
@@ -205,26 +205,37 @@ func (s *server) DeleteDatabaseBackup(ctx context.Context, req DeleteDatabaseBac
 }
 
 func (s *server) databaseWithNodes(ctx context.Context, db databases.Database) (apitypes.Database, error) {
-	nodes, err := s.owners.Databases.Nodes(ctx, db.Workspace, db.ID)
+	out, err := s.databasesWithNodes(ctx, db.Workspace, []databases.Database{db})
 	if err != nil {
 		return apitypes.Database{}, err
 	}
-	if at := slices.IndexFunc(nodes, func(n databases.Node) bool { return n.Role == databases.RolePrimary }); at > 0 {
-		primary := nodes[at]
-		nodes = slices.Insert(slices.Delete(nodes, at, at+1), 0, primary)
+	return out[0], nil
+}
+
+func (s *server) databasesWithNodes(ctx context.Context, workspace identity.WorkspaceID, dbs []databases.Database) ([]apitypes.Database, error) {
+	ids := make([]databases.ID, len(dbs))
+	for n, db := range dbs {
+		ids[n] = db.ID
 	}
-	out := databaseOut(db)
-	listed := make([]apitypes.DatabaseNode, len(nodes))
-	for n, node := range nodes {
-		listed[n] = apitypes.DatabaseNode{Role: apitypes.DatabaseNodeRole(node.Role), Phase: apitypes.DatabasePhase(node.Status.Phase), AvailabilityZone: node.Zone}
-		if node.Role == databases.RoleStandby {
-			listed[n].Streaming = &node.Streaming
-		}
-		if node.Streaming {
-			listed[n].LagBytes = &node.LagBytes
-		}
+	nodes, err := s.owners.Databases.Nodes(ctx, workspace, ids...)
+	if err != nil {
+		return nil, err
 	}
-	out.Nodes = &listed
+	out := make([]apitypes.Database, len(dbs))
+	for n, db := range dbs {
+		out[n] = databaseOut(db)
+		listed := make([]apitypes.DatabaseNode, len(nodes[db.ID]))
+		for i, node := range nodes[db.ID] {
+			listed[i] = apitypes.DatabaseNode{Role: apitypes.DatabaseNodeRole(node.Role), Phase: apitypes.DatabasePhase(node.Status.Phase), AvailabilityZone: node.Zone}
+			if node.Role == databases.RoleStandby {
+				listed[i].Streaming = &node.Streaming
+			}
+			if node.Streaming {
+				listed[i].LagBytes = &node.LagBytes
+			}
+		}
+		out[n].Nodes = &listed
+	}
 	return out, nil
 }
 

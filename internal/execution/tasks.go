@@ -213,7 +213,7 @@ func (e *Execution) readTask(ctx context.Context, workspace identity.WorkspaceID
 		return Task{}, err
 	}
 	if len(tasks) == 0 {
-		return Task{}, ErrNotFound
+		return Task{}, apitypes.Missing(ErrNotFound, "task %s", id)
 	}
 	return tasks[0], nil
 }
@@ -428,7 +428,7 @@ type Result struct {
 func (e *Execution) TaskResult(ctx context.Context, workspace identity.WorkspaceID, id TaskID) (Result, error) {
 	row, err := e.queries.TaskResult(ctx, TaskResultParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Result{}, ErrNotFound
+		return Result{}, apitypes.Missing(ErrNotFound, "task %s", id)
 	}
 	if err != nil {
 		return Result{}, fmt.Errorf("read task result: %w", err)
@@ -450,7 +450,7 @@ func (e *Execution) TaskResult(ctx context.Context, workspace identity.Workspace
 func (e *Execution) RerunTask(ctx context.Context, workspace identity.WorkspaceID, id TaskID, by *identity.UserID) (Task, error) {
 	row, err := e.queries.TaskForRerun(ctx, TaskForRerunParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Task{}, ErrNotFound
+		return Task{}, apitypes.Missing(ErrNotFound, "task %s", id)
 	}
 	if err != nil {
 		return Task{}, fmt.Errorf("read task: %w", err)

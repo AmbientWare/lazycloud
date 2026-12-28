@@ -2,6 +2,7 @@ package lazycloud
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -71,7 +72,8 @@ type DeployedEndpoint[In, Out any] struct {
 	Name string
 	// Methods it answers; POST among them when empty.
 	Methods []string
-	// Timeout bounds one request; three minutes when zero.
+	// Timeout is how long a call waits for the whole answer; two minutes when
+	// zero.
 	Timeout time.Duration
 }
 
@@ -86,21 +88,31 @@ func (e DeployedEndpoint[In, Out]) Request(ctx context.Context, in In) (*Respons
 	endpoint := Endpoint[In, Out]{app: NewApp(e.App.Name), name: e.Name, options: EndpointOptions{
 		Methods: e.Methods, HTTPOptions: HTTPOptions{Timeout: e.Timeout},
 	}}
-	return endpoint.Request(e.App.in(ctx), in, Target{Via: ViaDeployed})
+	ctx, end := answeredWithin(e.App.in(ctx), e.Timeout)
+	defer end()
+	return endpoint.Request(ctx, in, Target{Via: ViaDeployed})
+}
+
+func answeredWithin(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	limit := cmp.Or(timeout, defaultRequestTime)
+	return context.WithTimeoutCause(ctx, limit, fmt.Errorf("no answer within %s: %w", limit, context.DeadlineExceeded))
 }
 
 // DeployedWeb is a web app of a DeployedApp.
 type DeployedWeb struct {
 	App  DeployedApp
 	Name string
-	// Timeout bounds one request; three minutes when zero.
+	// Timeout is how long a call waits for the whole answer; two minutes when
+	// zero.
 	Timeout time.Duration
 }
 
 // Request sends one request to the web app.
 func (w DeployedWeb) Request(ctx context.Context, r WebRequest) (*Response, error) {
 	web := Web{app: NewApp(w.App.Name), name: w.Name, options: WebOptions{HTTPOptions: HTTPOptions{Timeout: w.Timeout}}}
-	return web.Request(w.App.in(ctx), r, Target{Via: ViaDeployed})
+	ctx, end := answeredWithin(w.App.in(ctx), w.Timeout)
+	defer end()
+	return web.Request(ctx, r, Target{Via: ViaDeployed})
 }
 
 // CallRoute sends a request to one route of a web app and reads its answer as

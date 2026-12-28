@@ -93,19 +93,27 @@ func (q *Queries) FailStaleSnapshots(ctx context.Context, deadlineSeconds float6
 }
 
 const filesystemImageView = `-- name: FilesystemImageView :one
-select state, image_id, failure from filesystem_images where id = $1
+select id, workspace_id, state, image_id, failure from filesystem_images where id = $1
 `
 
 type FilesystemImageViewRow struct {
-	State   string
-	ImageID *string
-	Failure *string
+	ID          uuid.UUID
+	WorkspaceID uuid.UUID
+	State       string
+	ImageID     *string
+	Failure     *string
 }
 
 func (q *Queries) FilesystemImageView(ctx context.Context, id uuid.UUID) (FilesystemImageViewRow, error) {
 	row := q.db.QueryRow(ctx, filesystemImageView, id)
 	var i FilesystemImageViewRow
-	err := row.Scan(&i.State, &i.ImageID, &i.Failure)
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.State,
+		&i.ImageID,
+		&i.Failure,
+	)
 	return i, err
 }
 
@@ -197,8 +205,9 @@ func (q *Queries) InsertFilesystemImage(ctx context.Context, arg InsertFilesyste
 }
 
 const insertSnapshot = `-- name: InsertSnapshot :one
-insert into memory_snapshots (id, workspace_id, release_id, container_id, automatic, state, traceparent)
-values (coalesce($1::uuid, uuidv7()), $2, $3, $4, $5, 'pending', $6::text)
+insert into memory_snapshots (id, workspace_id, release_id, container_id, automatic, state, traceparent, processor)
+values (coalesce($1::uuid, uuidv7()), $2, $3, $4, $5, 'pending', $6::text,
+        $7)
 returning id, created_at
 `
 
@@ -209,6 +218,7 @@ type InsertSnapshotParams struct {
 	ContainerID *uuid.UUID
 	Automatic   bool
 	Traceparent *string
+	Processor   *string
 }
 
 type InsertSnapshotRow struct {
@@ -224,6 +234,7 @@ func (q *Queries) InsertSnapshot(ctx context.Context, arg InsertSnapshotParams) 
 		arg.ContainerID,
 		arg.Automatic,
 		arg.Traceparent,
+		arg.Processor,
 	)
 	var i InsertSnapshotRow
 	err := row.Scan(&i.ID, &i.CreatedAt)
@@ -246,7 +257,7 @@ func (q *Queries) LockSnapshot(ctx context.Context, arg LockSnapshotParams) erro
 
 const lockSnapshotSource = `-- name: LockSnapshotSource :one
 select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec,
-       h.checkpoints as host_checkpoints
+       h.checkpoints as host_checkpoints, h.processor as host_processor
 from containers c
 join releases r on r.id = c.release_id
 join workloads w on w.id = r.workload_id
@@ -269,6 +280,7 @@ type LockSnapshotSourceRow struct {
 	Kind            string
 	Spec            apitypes.WorkloadSpec
 	HostCheckpoints *bool
+	HostProcessor   *string
 }
 
 func (q *Queries) LockSnapshotSource(ctx context.Context, arg LockSnapshotSourceParams) (LockSnapshotSourceRow, error) {
@@ -283,6 +295,7 @@ func (q *Queries) LockSnapshotSource(ctx context.Context, arg LockSnapshotSource
 		&i.Kind,
 		&i.Spec,
 		&i.HostCheckpoints,
+		&i.HostProcessor,
 	)
 	return i, err
 }
@@ -392,8 +405,10 @@ func (q *Queries) RecordRestoreFailed(ctx context.Context, arg RecordRestoreFail
 const restoreSnapshot = `-- name: RestoreSnapshot :one
 select s.id, s.sha256::text as sha256, s.automatic, s.workspace_id
 from containers c
+left join hosts h on h.id = c.host_id
 join memory_snapshots s on s.id = c.snapshot_id
     or (c.snapshot_id is null and c.purpose = 'serve' and s.release_id = c.release_id and s.automatic
+        and s.processor is not distinct from h.processor
         and not exists (select 1 from previews p where p.release_id = c.release_id and p.changes_sha256 is not null))
 where c.id = $1 and s.state = 'available'
 order by (s.id = c.snapshot_id) desc, s.created_at desc
@@ -446,7 +461,7 @@ func (q *Queries) SnapshotForDelete(ctx context.Context, arg SnapshotForDeletePa
 }
 
 const snapshotOfWorkspace = `-- name: SnapshotOfWorkspace :one
-select s.id, s.release_id, s.state from memory_snapshots s where s.id = $1 and s.workspace_id = $2
+select s.id, s.release_id, s.state, coalesce(s.processor, '')::text as processor from memory_snapshots s where s.id = $1 and s.workspace_id = $2
 for share of s
 `
 
@@ -459,12 +474,18 @@ type SnapshotOfWorkspaceRow struct {
 	ID        uuid.UUID
 	ReleaseID uuid.UUID
 	State     string
+	Processor string
 }
 
 func (q *Queries) SnapshotOfWorkspace(ctx context.Context, arg SnapshotOfWorkspaceParams) (SnapshotOfWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, snapshotOfWorkspace, arg.ID, arg.WorkspaceID)
 	var i SnapshotOfWorkspaceRow
-	err := row.Scan(&i.ID, &i.ReleaseID, &i.State)
+	err := row.Scan(
+		&i.ID,
+		&i.ReleaseID,
+		&i.State,
+		&i.Processor,
+	)
 	return i, err
 }
 
@@ -547,12 +568,12 @@ func (q *Queries) SnapshotsOfDeletedWorkloads(ctx context.Context, rowLimit int3
 }
 
 const takeAutomaticSnapshots = `-- name: TakeAutomaticSnapshots :many
-insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, failure, finished_at, traceparent)
-select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true,
+insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, failure, finished_at, traceparent, processor)
+select distinct on (c.release_id, h.processor) c.workspace_id, c.release_id, c.id, true,
        case when h.checkpoints is false then 'failed' else 'pending' end,
        case when h.checkpoints is false then $1::text end,
        case when h.checkpoints is false then now() end,
-       $2::text
+       $2::text, h.processor
 from containers c
 join releases r on r.id = c.release_id
 join hosts h on h.id = c.host_id
@@ -562,11 +583,12 @@ where c.state = 'ready' and c.purpose = 'serve' and r.spec ? 'checkpoint'
   and not exists (
       select 1 from memory_snapshots s
       where s.release_id = c.release_id and s.automatic
-        and (s.state <> 'failed' or (h.checkpoints is false and s.container_id = c.id))
+        and (s.state <> 'failed' and s.processor is not distinct from h.processor
+             or h.checkpoints is false and s.container_id = c.id)
   )
-order by c.release_id, (h.checkpoints is false), c.ready_at, c.id
+order by c.release_id, h.processor, (h.checkpoints is false), c.ready_at, c.id
 limit 100
-on conflict (release_id) where automatic and state <> 'failed' do nothing
+on conflict (release_id, processor) where automatic and state <> 'failed' do nothing
 returning container_id::uuid as container_id, state, (select h.host_id from containers h where h.id = container_id)::uuid as host_id
 `
 

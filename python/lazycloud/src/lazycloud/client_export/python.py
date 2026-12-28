@@ -383,18 +383,18 @@ def _resource_lines(resource: Resource, *, symbol: str) -> list[str]:
     operations: list[str]
     match manifest.kind:
         case ResourceKind.function:
-            deployed = "_DeployedFunction"
+            deployed, typed = "_DeployedFunction", f"_DeployedFunction[{returns}]"
             settings = {"returns": returns}
             arguments = _arguments(call.parameters if call else (), types)
             operations = _function_lines(arguments, returns)
         case ResourceKind.endpoint:
-            deployed = "_DeployedEndpoint"
+            deployed, typed = "_DeployedEndpoint", f"_DeployedEndpoint[{returns}]"
             settings["methods"] = repr(manifest.methods)
             arguments = _arguments(call.parameters if call else (), types)
             settings["returns"] = returns
             operations = _endpoint_lines(arguments, returns)
         case ResourceKind.web:
-            deployed = "_DeployedWeb"
+            deployed = typed = "_DeployedWeb"
             operations = [_WEB_REQUEST]
         case _:
             assert_never(manifest.kind)
@@ -415,7 +415,7 @@ def _resource_lines(resource: Resource, *, symbol: str) -> list[str]:
         *body,
         "",
         "    def __init__(self) -> None:",
-        f"        self._deployed = {deployed}(",
+        f"        self._deployed: {typed} = {deployed}(",
         f"            {manifest.app!r},",
         f"            {manifest.name!r},",
         *[f"            {name}={value}," for name, value in settings.items()],

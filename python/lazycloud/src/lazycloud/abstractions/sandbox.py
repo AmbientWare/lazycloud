@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Mapping
+import threading
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Never
@@ -22,7 +24,7 @@ from lazycloud.abstractions.sandbox_process import (
     SandboxProcess,
     start_process,
 )
-from lazycloud.aio import AsyncTwin, threaded
+from lazycloud.aio import AsyncTwin, threaded, to_thread
 from lazycloud.clients.api import pages
 from lazycloud.clients.workloads import WorkloadsClient
 from lazycloud.contracts.api import (
@@ -30,7 +32,7 @@ from lazycloud.contracts.api import (
     NetworkPolicy,
     PodKind,
 )
-from lazycloud.control import ApiConnection, workloads_client
+from lazycloud.control import ApiConnection, valid_request, workloads_client
 from lazycloud.env import refuse_on_import
 from lazycloud.exceptions import (
     SandboxConnectionError,
@@ -39,6 +41,7 @@ from lazycloud.exceptions import (
 from lazycloud.programs import WorkloadSource
 from lazycloud.results import Network, ProcessInfo, SandboxInfo, SandboxStats
 from lazycloud.session.interrupts import stop_interrupted_container, uninterrupted
+from lazycloud.session.saving import save_image, save_snapshot
 from lazycloud.session.task import retry_transient
 
 if TYPE_CHECKING:
@@ -95,6 +98,11 @@ class Sandbox(Preparable, ContainerOptions):
         return self._start(CreateInstanceRequest(snapshot_id=snapshot_id), ready_timeout)
 
     @property
+    def aio(self) -> AsyncSandbox:
+        """The same definition for asyncio code."""
+        return AsyncSandbox(self)
+
+    @property
     def _client(self) -> WorkloadsClient:
         return WorkloadsClient(*self._connection.session(self._workspace))
 
@@ -116,6 +124,47 @@ class Sandbox(Preparable, ContainerOptions):
         except (OSError, SdkError) as exc:
             _stop_unready(client, container_id, exc)
         return instance
+
+
+class AsyncSandbox(AsyncTwin[Sandbox]):
+    __slots__ = ()
+
+    async def create(
+        self, *, release_id: str | None = None, ready_timeout: float | None = None
+    ) -> SandboxInstance:
+        return await _held(
+            lambda: self._twin.create(release_id=release_id, ready_timeout=ready_timeout)
+        )
+
+    async def create_from_snapshot(
+        self, snapshot_id: str, *, ready_timeout: float | None = None
+    ) -> SandboxInstance:
+        return await _held(
+            lambda: self._twin.create_from_snapshot(snapshot_id, ready_timeout=ready_timeout)
+        )
+
+    prepare = threaded(Sandbox.prepare)
+
+
+async def _held(create: Callable[[], SandboxInstance]) -> SandboxInstance:
+    import asyncio
+
+    created: list[SandboxInstance] = []
+    cancelled = threading.Event()
+
+    def run() -> SandboxInstance:
+        created.append(create())
+        if cancelled.is_set():
+            created[0].stop()
+        return created[0]
+
+    try:
+        return await to_thread(run)
+    except asyncio.CancelledError:
+        cancelled.set()
+        if created:
+            await asyncio.shield(to_thread(created[0].stop))
+        raise
 
 
 class SandboxDefinition(ContainerDefinition[Sandbox]):
@@ -228,8 +277,8 @@ class SandboxInstance(Container):
         allowed = list(allow_list or ())
         if block_network and allowed:
             raise ValueError("block_network cannot be combined with allow_list")
-        policy = NetworkPolicy.model_validate(
-            {"block_network": block_network, "allow_list": allowed}
+        policy = valid_request(
+            NetworkPolicy.model_validate, {"block_network": block_network, "allow_list": allowed}
         )
         return _network(self._client.set_network(self.id, policy))
 
@@ -239,11 +288,11 @@ class SandboxInstance(Container):
 
     def snapshot(self) -> str:
         """Save the sandbox's memory and files and return the id for `create_from_snapshot`."""
-        return self._client.snapshot(self.id).id
+        return save_snapshot(self._client, self.id).id
 
     def create_image(self) -> str:
         """Save the sandbox's files as an image and return its id, for ``Image(id=...)``."""
-        return self._client.create_filesystem_image(self.id).image_id
+        return save_image(self._client, self.id)
 
 
 class AsyncSandboxInstance(AsyncTwin[SandboxInstance]):
@@ -273,12 +322,23 @@ class AsyncSandboxInstance(AsyncTwin[SandboxInstance]):
         env: Mapping[str, str] | None = None,
         timeout: float | None = None,
     ) -> ProcessInfo:
-        process = (await self.start(command, cwd=cwd, env=env)).aio
-        try:
-            return await process.wait(timeout)
-        except TimeoutError:
+        import asyncio
+
+        starting = asyncio.ensure_future(self.start(command, cwd=cwd, env=env))
+
+        async def end() -> None:
+            process = (await starting).aio
             await process.kill()
             await process.wait(KILL_WAIT_SECONDS)
+
+        try:
+            return await (await asyncio.shield(starting)).aio.wait(timeout)
+        except TimeoutError:
+            await end()
+            raise
+        except asyncio.CancelledError:
+            with suppress(OSError, SdkError):
+                await asyncio.shield(end())
             raise
 
     async def run_code(
@@ -310,6 +370,13 @@ def connect_sandbox(
     return _connect(_workloads(workspace), id, limit)
 
 
+async def async_connect_sandbox(
+    id: str, *, ready_timeout: float | None = None, workspace: str | None = None
+) -> SandboxInstance:
+    """`connect_sandbox` for asyncio code."""
+    return await to_thread(connect_sandbox, id, ready_timeout=ready_timeout, workspace=workspace)
+
+
 def sandboxes(app: str | None = None, *, workspace: str | None = None) -> Iterator[SandboxInfo]:
     """The sandboxes of an app, or of every app without one, newest first."""
     client = _workloads(workspace)
@@ -317,14 +384,35 @@ def sandboxes(app: str | None = None, *, workspace: str | None = None) -> Iterat
         yield from page.sandboxes
 
 
+async def async_sandboxes(
+    app: str | None = None, *, workspace: str | None = None
+) -> AsyncIterator[SandboxInfo]:
+    """`sandboxes` for asyncio code."""
+    listed = sandboxes(app, workspace=workspace)
+    while (found := await to_thread(next, listed, None)) is not None:
+        yield found
+
+
 def get_sandbox_stats(app: str | None = None, *, workspace: str | None = None) -> SandboxStats:
     """Counts of the sandboxes of an app, or of every app without one."""
     return _workloads(workspace).sandbox_stats(app=app)
 
 
+async def async_get_sandbox_stats(
+    app: str | None = None, *, workspace: str | None = None
+) -> SandboxStats:
+    """`get_sandbox_stats` for asyncio code."""
+    return await to_thread(get_sandbox_stats, app, workspace=workspace)
+
+
 def delete_snapshot(id: str, *, workspace: str | None = None) -> None:
     """Delete a memory snapshot; refused while a sandbox restoring it has not started."""
     _workloads(workspace).delete_snapshot(id)
+
+
+async def async_delete_snapshot(id: str, *, workspace: str | None = None) -> None:
+    """`delete_snapshot` for asyncio code."""
+    await to_thread(delete_snapshot, id, workspace=workspace)
 
 
 def _workloads(workspace: str | None) -> WorkloadsClient:
@@ -361,9 +449,7 @@ def _stop_unready(client: WorkloadsClient, id: str, problem: Exception) -> Never
 
 
 def _network(policy: NetworkPolicy) -> Network:
-    return Network(
-        block_network=policy.block_network, allow_list=[item.root for item in policy.allow_list]
-    )
+    return Network(block_network=policy.block_network, allow_list=policy.allow_list)
 
 
 def _ready_timeout(value: float) -> float:
@@ -380,6 +466,7 @@ def _port(port: int) -> int:
 
 __all__ = [
     "AsyncComposeStack",
+    "AsyncSandbox",
     "AsyncSandboxDocker",
     "AsyncSandboxFiles",
     "AsyncSandboxInstance",
@@ -390,6 +477,10 @@ __all__ = [
     "SandboxFiles",
     "SandboxInstance",
     "SandboxProcess",
+    "async_connect_sandbox",
+    "async_delete_snapshot",
+    "async_get_sandbox_stats",
+    "async_sandboxes",
     "connect_sandbox",
     "delete_snapshot",
     "get_sandbox_stats",

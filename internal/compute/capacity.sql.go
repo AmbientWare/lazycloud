@@ -24,6 +24,7 @@ select h.id,
        h.market,
        h.gpu_type,
        h.gpu_count,
+       coalesce(h.processor, '')::text as processor,
        h.cpu_millis,
        h.memory_bytes,
        (h.cpu_millis - coalesce(used.cpu, 0))::bigint as free_cpu_millis,
@@ -64,6 +65,7 @@ type AvailableCapacityRow struct {
 	Market            *string
 	GpuType           string
 	GpuCount          int32
+	Processor         string
 	CpuMillis         cpu.Millis
 	MemoryBytes       int64
 	FreeCpuMillis     int64
@@ -98,6 +100,7 @@ func (q *Queries) AvailableCapacity(ctx context.Context, timeoutSeconds float64)
 			&i.Market,
 			&i.GpuType,
 			&i.GpuCount,
+			&i.Processor,
 			&i.CpuMillis,
 			&i.MemoryBytes,
 			&i.FreeCpuMillis,

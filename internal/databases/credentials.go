@@ -21,6 +21,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/database"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/secrets"
 )
@@ -278,6 +279,7 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 	if err != nil {
 		return fmt.Errorf("read the credentials of database %s: %w", root.ID, err)
 	}
+	var dropped []string
 	for _, c := range credentials {
 		password, err := d.secrets.Open(ctx, credentialBinding(c.ID), c.Password)
 		if err != nil {
@@ -300,8 +302,12 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 		for _, name := range names.all() {
 			value, held := values[name]
 			if !held {
-				if err := d.dropSecret(ctx, tx, q, workspace, root.Name, name); err != nil {
+				gone, err := d.dropSecret(ctx, tx, q, workspace, root.Name, name)
+				if err != nil {
 					return err
+				}
+				if gone {
+					dropped = append(dropped, name)
 				}
 				continue
 			}
@@ -310,7 +316,20 @@ func (d *Databases) project(ctx context.Context, tx pgx.Tx, q *Queries, root Loc
 			}
 		}
 	}
-	return nil
+	return d.refuseReceived(ctx, tx, workspace, dropped)
+}
+
+func (d *Databases) refuseReceived(ctx context.Context, tx pgx.Tx, workspace identity.WorkspaceID, dropped []string) error {
+	if len(dropped) == 0 {
+		return nil
+	}
+	receivers, err := d.secrets.Receivers(ctx, tx, workspace, dropped)
+	if err != nil || len(receivers) == 0 {
+		return err
+	}
+	r := receivers[0]
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+		"%s %s of app %s receives the secret %s, which this would remove; deploy it without the secret first", r.Use.Kind, r.Use.Workload, r.Use.App, r.Secret)}
 }
 
 func (d *Databases) publicID(ctx context.Context, q *Queries, workspace identity.WorkspaceID, alias string) (*uuid.UUID, error) {
@@ -324,30 +343,35 @@ func (d *Databases) publicID(ctx context.Context, q *Queries, workspace identity
 	return id, nil
 }
 
-func (d *Databases) dropCredentialSecrets(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, database string, name CredentialName) error {
+func (d *Databases) dropCredentialSecrets(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, database string, name CredentialName) ([]string, error) {
+	var dropped []string
 	for _, secret := range SecretsOf(database, name).all() {
-		if err := d.dropSecret(ctx, tx, q, workspace, database, secret); err != nil {
-			return err
+		gone, err := d.dropSecret(ctx, tx, q, workspace, database, secret)
+		if err != nil {
+			return nil, err
+		}
+		if gone {
+			dropped = append(dropped, secret)
 		}
 	}
-	return nil
+	return dropped, nil
 }
 
-func (d *Databases) dropSecret(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, database, secret string) error {
+func (d *Databases) dropSecret(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, database, secret string) (dropped bool, err error) {
 	names := SecretsOf(database, DefaultCredential)
 	rival := map[string]string{
 		names.ReadURL: readAlias(database), names.PublicURL: database + publicSuffix, names.PublicReadURL: readAlias(database) + publicSuffix,
 	}[secret]
 	if rival != "" {
 		if live, err := databaseLive(ctx, q, workspace, rival); err != nil || live {
-			return err
+			return false, err
 		}
 	}
-	err := d.secrets.DeleteDatabaseSecret(ctx, tx, workspace, secret)
-	if _, gone := errors.AsType[*secrets.NotFoundError](err); err != nil && !gone {
-		return err
+	err = d.secrets.DeleteDatabaseSecret(ctx, tx, workspace, secret)
+	if _, missing := errors.AsType[*secrets.NotFoundError](err); missing {
+		return false, nil
 	}
-	return nil
+	return err == nil, err
 }
 
 func databaseLive(ctx context.Context, q *Queries, workspace identity.WorkspaceID, name string) (bool, error) {
@@ -614,7 +638,7 @@ func (d *Databases) restartReceivers(ctx context.Context, tx pgx.Tx, q *Queries,
 		releases[n] = r.Release
 	}
 	slices.SortFunc(releases, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
-	return d.execution.ReplaceContainersOfReleases(ctx, tx, slices.Compact(releases))
+	return execution.ReplaceServingContainers(ctx, tx, slices.Compact(releases), nil)
 }
 
 func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.WorkspaceID, id ID, name CredentialName) error {
@@ -626,22 +650,17 @@ func (d *Databases) DeleteCredential(ctx context.Context, workspace identity.Wor
 		if c.IsDefault {
 			return ErrDefaultCredential
 		}
-		receivers, err := d.secrets.Receivers(ctx, tx, workspace, SecretsOf(row.Name, name).all())
-		if err != nil {
-			return err
-		}
-		if len(receivers) > 0 {
-			r := receivers[0]
-			return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-				"%s %s of app %s receives the secret %s; deploy it without the credential first", r.Use.Kind, r.Use.Workload, r.Use.App, r.Secret)}
-		}
 		if _, err := bumpCredentials(ctx, q, row.ID); err != nil {
 			return err
 		}
 		if err := q.DeleteCredential(ctx, c.ID); err != nil {
 			return fmt.Errorf("delete credential %s: %w", name, err)
 		}
-		return d.dropCredentialSecrets(ctx, tx, q, workspace, row.Name, name)
+		dropped, err := d.dropCredentialSecrets(ctx, tx, q, workspace, row.Name, name)
+		if err != nil {
+			return err
+		}
+		return d.refuseReceived(ctx, tx, workspace, dropped)
 	})
 }
 

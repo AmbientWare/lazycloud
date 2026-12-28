@@ -159,9 +159,7 @@ func (c platform) followBuild(ctx context.Context, build api.ImageBuild) (api.Im
 			}
 		}
 		var err error
-		build, err = retry(ctx, c.reads(), func() (api.ImageBuild, error) {
-			return fetch[api.ImageBuild](ctx, c, holding(apiRequest{method: http.MethodGet, path: []string{"image-builds", id}}, maxHold))
-		})
+		build, err = held[api.ImageBuild](ctx, c, maxHold, "image-builds", id)
 		if err != nil {
 			return build, err
 		}

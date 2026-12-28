@@ -9,7 +9,6 @@ from lazycloud._invocation import encode_arguments, prepare_arguments, serialize
 from lazycloud._shared.callables import DecoratedHandler, result_reader
 from lazycloud._shared.deployment_records import DEFAULT_FUNCTION_RETRIES
 from lazycloud._shared.deployments import DeploymentKind
-from lazycloud._shared.tasks import RetryPolicy
 from lazycloud.abstractions.deployable import Preparable, Previewable
 from lazycloud.abstractions.metadata import (
     HandlerDefinition,
@@ -19,8 +18,10 @@ from lazycloud.abstractions.metadata import (
     retry_policy_config,
     retry_policy_spec,
 )
+from lazycloud.abstractions.options import RetryPolicy
 from lazycloud.aio import to_thread
 from lazycloud.env import refuse_on_import
+from lazycloud.exceptions import ProgramError
 
 if TYPE_CHECKING:
     from lazycloud.abstractions.image import BuiltImage
@@ -36,24 +37,31 @@ class TypedHandler(DecoratedHandler, Generic[P, R]):
     _func: Callable[P, R]
     inputs: SchemaInput
     outputs: SchemaInput
+    _defined_at: str
 
     def local(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         """Run the function in this process."""
         if self.inputs is None:
             return serialize_result(self._func, self._func(*args, **kwargs), self.outputs)
-        return self._invoke(args, kwargs)
+        return self._answer(*self._prepare(args, kwargs))
 
-    def _invoke(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> R:
-        prepared_args, prepared_kwargs = prepare_arguments(self._func, args, kwargs, self.inputs)
-        result = self._func(*prepared_args, **prepared_kwargs)
-        return serialize_result(self._func, result, self.outputs)
+    def _prepare(
+        self, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        return prepare_arguments(self._func, args, kwargs, self.inputs)
+
+    def _answer(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> R:
+        return serialize_result(self._func, self._func(*args, **kwargs), self.outputs)
 
     def _contract(self, kind: DeploymentKind) -> ClientContract:
         from lazycloud.client_contracts import build_client_contract
 
-        return build_client_contract(
-            self._func, kind=kind, inputs=self.inputs, outputs=self.outputs
-        )
+        try:
+            return build_client_contract(
+                self._func, kind=kind, inputs=self.inputs, outputs=self.outputs
+            )
+        except ProgramError as exc:
+            raise ProgramError(f"{self._defined_at}{exc}", hint=exc.hint) from exc
 
 
 @dataclass(kw_only=True, eq=False)
@@ -97,8 +105,9 @@ class Function(Preparable, Previewable, TypedHandler[P, R], HandlerOptions):
         dropped connection resumes following the task; Ctrl-C, or a connection
         that cannot be restored, cancels it.
         """
+        encoded_args, encoded_kwargs = self._encoded(args, kwargs)
         caller = self._caller()
-        return caller.run(self._input(caller, args, kwargs))
+        return caller.run(caller.input(encoded_args, encoded_kwargs))
 
     async def async_remote(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         """`remote` for asyncio code."""
@@ -116,8 +125,9 @@ class Function(Preparable, Previewable, TypedHandler[P, R], HandlerOptions):
         The task is detached: Ctrl-C while waiting on the call leaves it running,
         unlike `.remote()` and `.map()`. Ctrl-C during the submit cancels it.
         """
+        encoded_args, encoded_kwargs = self._encoded(args, kwargs)
         caller = self._caller()
-        return caller.spawn([self._input(caller, args, kwargs)])[0]
+        return caller.spawn([caller.input(encoded_args, encoded_kwargs)])[0]
 
     @overload
     async def async_spawn(self, /, *args: P.args, **kwargs: P.kwargs) -> Call[R]: ...
@@ -159,19 +169,19 @@ class Function(Preparable, Previewable, TypedHandler[P, R], HandlerOptions):
     def _map_calls(self, inputs: Sequence[Any]) -> tuple[FunctionCaller[R], list[TaskInput]]:
         from lazycloud.session.calls import map_arguments
 
+        encoded = [self._encoded(map_arguments(value), {}) for value in inputs]
         caller = self._caller()
-        return caller, [self._input(caller, map_arguments(value), {}) for value in inputs]
+        return caller, [caller.input(args, kwargs) for args, kwargs in encoded]
 
     def _read_result(self, value: Any) -> R:
         if self.outputs is not None:
             return value
         return result_reader(self._func)(value)
 
-    def _input(
-        self, caller: FunctionCaller[R], args: tuple[Any, ...], kwargs: Mapping[str, Any]
-    ) -> TaskInput:
-        encoded_args, encoded_kwargs = encode_arguments(self._func, args, kwargs, self.inputs)
-        return caller.input(encoded_args, encoded_kwargs)
+    def _encoded(
+        self, args: tuple[Any, ...], kwargs: Mapping[str, Any]
+    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        return encode_arguments(self._func, args, kwargs, self.inputs)
 
     def _caller(self) -> FunctionCaller[R]:
         from lazycloud.session.calls import FunctionCaller, called_release

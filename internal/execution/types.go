@@ -143,6 +143,7 @@ type Failure struct {
 	Type      string      `json:"type,omitempty"`
 	Message   string      `json:"message"`
 	Traceback string      `json:"traceback,omitempty"`
+	Final     bool        `json:"-"`
 }
 
 // MaxPayloadBytes caps one task input or result.

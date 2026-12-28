@@ -220,24 +220,25 @@ func (q *Queries) DatabaseFacts(ctx context.Context, arg DatabaseFactsParams) (D
 }
 
 const databaseNodeFacts = `-- name: DatabaseNodeFacts :many
-select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, (f.id = root.primary_id)::bool as is_primary,
+select f.id, f.workspace_id, f.name, f.workload_id, f.block_volume_id, f.engine, f.major_version, f.mode, f.restored_from, f.created_at, f.announced_phase, f.announced_reason, f.desired_state, f.size, f.start_failures, f.container_id, f.container_state, f.superseded, f.draining, f.served, f.start_failure, f.volume_state, f.volume_gib, f.volume_target_gib, f.volume_failure_code, f.volume_failure_message, f.replica_of, f.high_availability, f.primary_id, f.sync_state, f.cluster_epoch, f.region, f.zone, root.id as root_id, (f.id = root.primary_id)::bool as is_primary,
        coalesce(rep.role, '')::text as reported_role,
        coalesce(rep.peer_connected, false)::bool as peer_connected,
        coalesce(rep.lag_bytes, 0)::bigint as lag_bytes
 from databases root
 join database_facts f on coalesce(f.replica_of, f.id) = root.id
 left join database_node_reports rep on rep.database_id = f.id and rep.container_id = f.container_id
-where root.workspace_id = $1 and root.id = $2 and root.replica_of is null and root.deleted_at is null
-order by f.replica_of nulls first, f.id
+where root.workspace_id = $1 and root.id = any($2::uuid[]) and root.replica_of is null and root.deleted_at is null
+order by root.id, is_primary desc, f.id
 `
 
 type DatabaseNodeFactsParams struct {
 	WorkspaceID uuid.UUID
-	ID          uuid.UUID
+	Ids         []uuid.UUID
 }
 
 type DatabaseNodeFactsRow struct {
 	DatabaseFact  DatabaseFact
+	RootID        uuid.UUID
 	IsPrimary     bool
 	ReportedRole  string
 	PeerConnected bool
@@ -245,7 +246,7 @@ type DatabaseNodeFactsRow struct {
 }
 
 func (q *Queries) DatabaseNodeFacts(ctx context.Context, arg DatabaseNodeFactsParams) ([]DatabaseNodeFactsRow, error) {
-	rows, err := q.db.Query(ctx, databaseNodeFacts, arg.WorkspaceID, arg.ID)
+	rows, err := q.db.Query(ctx, databaseNodeFacts, arg.WorkspaceID, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
@@ -287,6 +288,7 @@ func (q *Queries) DatabaseNodeFacts(ctx context.Context, arg DatabaseNodeFactsPa
 			&i.DatabaseFact.ClusterEpoch,
 			&i.DatabaseFact.Region,
 			&i.DatabaseFact.Zone,
+			&i.RootID,
 			&i.IsPrimary,
 			&i.ReportedRole,
 			&i.PeerConnected,

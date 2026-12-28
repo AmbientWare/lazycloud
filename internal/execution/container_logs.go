@@ -157,6 +157,21 @@ func (e *Execution) StreamReleaseLogs(ctx context.Context, listener *database.Li
 	}.Stream(ctx, listener, LogQuery{After: after, Follow: follow, Heartbeat: heartbeat}, emit)
 }
 
+func (e *Execution) StreamPreviewOutput(ctx context.Context, listener *database.Listener, workload, release uuid.UUID, query LogQuery, finished func(context.Context) (bool, error), emit func([]ContainerLogEntry) error) error {
+	return streamLines(ctx, listener, e.LogSettle, query, lineReader[ContainerLogEntry]{
+		channel: database.ChannelLogs, key: workload, finished: finished, pollFinished: time.Second,
+		writerOf: func(ctx context.Context, id int64) (int64, error) {
+			return e.queries.PreviewOutputCursor(ctx, PreviewOutputCursorParams{ID: id, ReleaseID: release})
+		},
+		after: func(ctx context.Context, cursor logPosition) ([]storedLine[ContainerLogEntry], error) {
+			rows, err := e.queries.PreviewOutputAfter(ctx, PreviewOutputAfterParams{
+				ReleaseID: release, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
+			})
+			return outputLines(rows), err
+		},
+	}, emit)
+}
+
 // StreamContainerOutput passes what a container wrote outside attempts from
 // where query starts to emit in batches. With follow it waits for more until
 // the container has stopped and its output is drained, or ctx ends, and

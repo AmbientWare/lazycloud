@@ -204,8 +204,9 @@ logger.
 ## Callbacks
 
 Functions, endpoints, web apps, and realtime handlers accept `callback_url`.
-LazyCloud calls that URL with an event each time the task changes state,
-so another system can react without polling. Endpoints and web apps call it
+LazyCloud calls that URL when an attempt fails and will be retried, with the
+status `retry`, and when the task ends, with its final status, so another
+system can react without polling. Endpoints and web apps call it
 once per request after the response ends, with the request's status code and
 response size; `task_id` is the request's `X-Request-Id`.
 

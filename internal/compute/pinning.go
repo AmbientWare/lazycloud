@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -61,6 +62,19 @@ func CheckMachineRuns(ctx context.Context, db DBTX, workspace uuid.UUID, spec ap
 		return &apitypes.Error{Code: apitypes.Conflict, Message: notTakingWork(machine, row.CapacityState)}
 	}
 	return nil
+}
+
+func CheckMachineRestores(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec, processor cpu.Processor) error {
+	if processor == "" {
+		return nil
+	}
+	machine, row, err := machinePin(ctx, db, workspace, spec)
+	if err != nil || machine == "" || row.Processor == "" || cpu.Processor(row.Processor) == processor {
+		return err
+	}
+	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+		"machine %q cannot restore the snapshot: it was taken on another kind of processor (%s) than the machine has (%s); start a new container instead",
+		machine, processor, row.Processor)}
 }
 
 func machinePin(ctx context.Context, db DBTX, workspace uuid.UUID, spec apitypes.WorkloadSpec) (string, PinnedMachineRow, error) {

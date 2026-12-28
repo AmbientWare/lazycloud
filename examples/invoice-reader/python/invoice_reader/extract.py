@@ -24,7 +24,7 @@ class ExtractionError(RuntimeError):
 
 def extract_invoice(text: str) -> Invoice | None:
     """The invoice in the text, or None when the model says it is not an invoice."""
-    client = OpenAI(timeout=30, max_retries=1)
+    client = OpenAI(timeout=40, max_retries=1)
     try:
         response = client.responses.parse(
             model=MODEL,

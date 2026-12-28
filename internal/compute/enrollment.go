@@ -193,6 +193,7 @@ type SessionOpen struct {
 	// Abilities is nil when the agent does not say; nothing is then refused
 	// for an ability the host may have.
 	Abilities *Abilities
+	Processor cpu.Processor
 	// SleepAttempt is the reserve stop the host last proved, nil when none;
 	// SleptSeconds how long it slept since, in this boot.
 	SleepAttempt *uuid.UUID
@@ -243,13 +244,17 @@ func (c *Compute) OpenSession(ctx context.Context, host HostID, open SessionOpen
 	if open.Abilities != nil {
 		runsDocker, checkpoints = &open.Abilities.Docker, &open.Abilities.Checkpoint
 	}
+	var processor *string
+	if open.Processor != "" {
+		processor = new(string(open.Processor))
+	}
 	var epoch int64
 	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		var err error
 		epoch, err = c.queries.WithTx(tx).OpenHostSession(ctx, OpenHostSessionParams{
 			ID: uuid.UUID(host), BootID: open.BootID, AgentVersion: open.AgentVersion,
 			AgentUpdatable: open.AgentUpdatable, AgentRejectedVersion: open.AgentRejected, AgentFeatures: featureNames(open.AgentFeatures),
-			RunsDocker: runsDocker, Checkpoints: checkpoints,
+			RunsDocker: runsDocker, Checkpoints: checkpoints, Processor: processor,
 			PeerAddress: open.PeerAddress, PodAddress: podAddress, PodCertificate: podCertificate,
 			CpuMillis: open.Capacity.CPUMillis, MemoryBytes: open.Capacity.MemoryBytes,
 			GpuType: open.Capacity.GPUType, GpuCount: gpus, DiskSlots: slots,

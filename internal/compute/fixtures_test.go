@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -99,6 +100,15 @@ func pendingContainer(t *testing.T, pool *pgxpool.Pool, workspace, release uuid.
 	return dbtest.One[uuid.UUID](t, pool, `
 insert into containers (workspace_id, release_id, workload_id, state, slots, cpu_millis, memory_bytes, gpu_count)
 select $1, $2, workload_id, 'pending', 1, $3, $4, release_gpus(spec) from releases where id = $2 returning id`, workspace, release, cpu, memory)
+}
+
+func pendingRestore(t *testing.T, pool *pgxpool.Pool, workspace, release uuid.UUID, processor cpu.Processor) uuid.UUID {
+	t.Helper()
+	return dbtest.One[uuid.UUID](t, pool, `
+with taken as (insert into memory_snapshots (workspace_id, release_id, state, size_bytes, sha256, finished_at, processor)
+               values ($1, $2, 'available', 1, repeat('a', 64), now(), nullif($3, '')) returning id)
+update containers set snapshot_id = taken.id from taken where containers.id = $4 returning containers.id`,
+		workspace, release, string(processor), pendingContainer(t, pool, workspace, release, 1000, gib))
 }
 
 type work struct {

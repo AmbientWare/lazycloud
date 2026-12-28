@@ -82,7 +82,8 @@ lazycloud workload scale web --containers 2
 ```
 
 The count holds until the next `scale`, with or without connections, so
-`--containers 0` keeps the pod down. `web.scale()` does the same from code.
+`--containers 0` keeps the pod down. A count your plan's container limit could never
+meet is refused. `web.scale()` does the same from code.
 
 ## Start a container on demand
 

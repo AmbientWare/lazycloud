@@ -77,8 +77,55 @@ Python, `lazycloud.Reply[Queued]{Body: queued, StatusCode: 202}` in Go. Its type
 parameter, as in `Reply[Queued]`, is what typed clients get. An error your function raises or returns answers `500`
 with the error's type and text in the body, so set a status yourself for a failure
 the caller should read differently. A request still unanswered at the endpoint's
-`timeout` gets `504`; see
+`timeout`, two minutes at most, gets `503`; see
 [Cap one attempt](/concepts/timeouts-and-retries#cap-one-attempt).
+
+## Read the request itself
+
+An endpoint can read the request it is answering: the method, path, query, headers and
+the body as it was sent. A webhook's signature is checked against that body, not against
+the parsed arguments:
+
+<CodeGroup>
+
+```python Python
+from lazycloud import Reply, current_request
+
+
+@app.endpoint(authorized=False, secrets=["WEBHOOK_KEY"])
+def hook(event: str) -> Reply:
+    request = current_request()
+    signature = request.headers.get("x-signature", [""])[0]
+    expected = hmac.new(os.environ["WEBHOOK_KEY"].encode(), request.body, "sha256").hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return Reply({"error": "bad signature"}, status_code=401)
+    return Reply({"received": event})
+```
+
+```go Go
+var hook = app.Endpoint("hook", func(ctx context.Context, in Event) (any, error) {
+	request := lazycloud.Request(ctx)
+	body, err := io.ReadAll(request.Body)
+	if err != nil {
+		return nil, err
+	}
+	mac := hmac.New(sha256.New, []byte(os.Getenv("WEBHOOK_KEY")))
+	mac.Write(body)
+	expected := hex.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(expected), []byte(request.Header.Get("X-Signature"))) {
+		return lazycloud.Reply[string]{Body: "bad signature", StatusCode: http.StatusUnauthorized}, nil
+	}
+	return Received{Event: in.Event}, nil
+}, lazycloud.EndpointOptions{
+	Environment: lazycloud.Environment{Secrets: []string{"WEBHOOK_KEY"}},
+	HTTPOptions: lazycloud.HTTPOptions{Authorized: new(false)},
+})
+```
+
+</CodeGroup>
+
+In Python each header and query name has a list of values, and header names match in any
+case.
 
 ## Choose the kind
 
@@ -262,7 +309,8 @@ var countWordsScaled = app.Endpoint("word-count-scaled", func(ctx context.Contex
 
 Two workers of eight requests make 16 per container, and the autoscaler adds a
 container per 16 in flight, up to 8. Past `max_pending_tasks`, 100 by default,
-requests get `429`. [Scaling](/concepts/scaling) covers choosing the numbers.
+requests get `429`; a few more can get in when many arrive at the same moment.
+[Scaling](/concepts/scaling) covers choosing the numbers.
 A [checkpoint](/concepts/cold-starts) lets new containers restore a warmed worker
 instead of rerunning `on_start`.
 

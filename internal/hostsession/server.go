@@ -446,7 +446,7 @@ func FailureIn(f *hostproto.TaskFailure) (execution.Failure, bool) {
 	case hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_USER_ERROR:
 		return execution.Failure{
 			Kind: execution.FailureUserError, Type: f.GetError().GetType(), Message: f.GetError().GetMessage(),
-			Traceback: f.GetError().GetTraceback(),
+			Traceback: f.GetError().GetTraceback(), Final: f.GetFinal(),
 		}, true
 	case hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_CRASHED:
 		return execution.CrashFailure(f.GetError().GetMessage()), true

@@ -15,6 +15,8 @@ import (
 const (
 	defaultFileMode      fs.FileMode = 0o644
 	defaultDirectoryMode fs.FileMode = 0o755
+
+	maxSandboxFileMiB = 64
 )
 
 // SandboxFiles reads and writes a sandbox's files.
@@ -44,7 +46,7 @@ func (f SandboxFiles) List(ctx context.Context, path string) ([]FileInfo, error)
 	return listed.Files, nil
 }
 
-// Read is a whole file.
+// Read is a whole file, of 64 MiB at most. A volume holds larger ones.
 func (f SandboxFiles) Read(ctx context.Context, path string) ([]byte, error) {
 	var data []byte
 	err := f.download(ctx, path, func(body io.Reader) error {
@@ -69,6 +71,9 @@ func (f SandboxFiles) download(ctx context.Context, path string, read func(io.Re
 	r := f.request(http.MethodGet, path, "files", "content")
 	r.hold = transferWait
 	response, err := f.conn.open(ctx, r, answerWait)
+	if hasCode(err, CodePayloadTooLarge) {
+		return tooLarge(path + " is")
+	}
 	if err != nil {
 		return err
 	}
@@ -77,7 +82,7 @@ func (f SandboxFiles) download(ctx context.Context, path string, read func(io.Re
 }
 
 // Write writes a whole file and the directories above it; mode is 0644 when
-// zero.
+// zero. The data is 64 MiB at most; a volume holds more.
 func (f SandboxFiles) Write(ctx context.Context, path string, data []byte, mode fs.FileMode) error {
 	return f.write(ctx, path, bytesContent(data), mode)
 }
@@ -93,13 +98,17 @@ func (f SandboxFiles) Upload(ctx context.Context, localPath, path string) error 
 }
 
 func (f SandboxFiles) write(ctx context.Context, path string, body content, mode fs.FileMode) error {
-	return f.put(ctx, path, body, mode)
-}
-
-func (f SandboxFiles) put(ctx context.Context, path string, body content, mode fs.FileMode) error {
+	if body.size > maxSandboxFileMiB<<20 {
+		return tooLarge(fmt.Sprintf("%s is %d bytes,", path, body.size))
+	}
 	r := withMode(f.request(http.MethodPut, path, "files", "content"), mode, defaultFileMode)
 	r.body, r.hold = body, transferWait
 	return f.conn.tell(ctx, r)
+}
+
+func tooLarge(measured string) error {
+	return &APIError{StatusCode: http.StatusRequestEntityTooLarge, Code: CodePayloadTooLarge, Message: fmt.Sprintf(
+		"%s more than the %d MiB a sandbox file can have; put a larger one in a volume", measured, maxSandboxFileMiB)}
 }
 
 func withMode(r apiRequest, mode, standard fs.FileMode) apiRequest {

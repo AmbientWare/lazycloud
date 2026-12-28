@@ -232,6 +232,31 @@ var laptop = map[string]func(context.Context) any{
 		must(box.RunCode(ctx, lazycloud.SandboxCode{Code: "print(1)", CWD: "/srv", Env: map[string]string{"A": "1"}}))
 		return services
 	},
+	"refusals": func(ctx context.Context) any {
+		box := must(lazycloud.ConnectSandbox(ctx, os.Args[2], 0))
+		ran := must(box.Start(ctx, lazycloud.SandboxCommand{Command: []string{"true"}}))
+		ended := []int{*must(ran.Wait(ctx)).ExitCode, *must(ran.Info(ctx)).ExitCode, *must(ran.Wait(ctx)).ExitCode}
+		large := filepath.Join(must(os.MkdirTemp("", "")), "model.pt")
+		check(os.WriteFile(large, nil, 0o600))
+		check(os.Truncate(large, 64<<20+1))
+		uploaded := box.Files.Upload(ctx, large, "models/model.pt")
+		_, downloaded := box.Files.Read(ctx, "models/model.pt")
+		_, docker := box.Docker.Images(ctx)
+		_, stopped := lazycloud.ConnectSandbox(ctx, os.Args[3], 0)
+		return map[string]any{
+			"ended": ended, "refused": []string{refusal(uploaded), refusal(downloaded)},
+			"said": []string{uploaded.Error(), downloaded.Error(), docker.Error(), stopped.Error()},
+		}
+	},
+	"saves": func(ctx context.Context) any {
+		box := must(lazycloud.ConnectSandbox(ctx, os.Args[2], 0))
+		saved := []string{must(box.Snapshot(ctx)), must(box.CreateImage(ctx))}
+		_, snapshot := box.Snapshot(ctx)
+		_, image := box.CreateImage(ctx)
+		return map[string]any{
+			"saved": saved, "refused": []string{refusal(snapshot), refusal(image)}, "said": []string{snapshot.Error(), image.Error()},
+		}
+	},
 	"images": func(ctx context.Context) any {
 		_, outside := (&lazycloud.Image{Include: []string{"../python/*"}}).Verify(ctx)
 		_, err := (&lazycloud.Image{Base: "not a reference"}).Build(ctx)
@@ -240,6 +265,19 @@ var laptop = map[string]func(context.Context) any{
 			"with_files": must((&lazycloud.Image{Include: []string{"app.*"}}).Verify(ctx)).Valid,
 			"outside":    refusal(outside), "built": err == nil, "why": failure != nil && failure.Reason != "",
 		}
+	},
+	"context": func(ctx context.Context) any {
+		folder := must(os.MkdirTemp("", ""))
+		check(os.Mkdir(filepath.Join(folder, "notes"), 0o755))
+		for name, content := range map[string]string{
+			"Dockerfile": "FROM busybox\nCOPY . /files\n", "run.sh": strings.Repeat("echo again\n", 1000),
+			"notes/a.txt": "alpha", "notes/ü.txt": "umlaut", "notes-1.txt": "",
+		} {
+			check(os.WriteFile(filepath.Join(folder, name), []byte(content), 0o600))
+			check(os.Chmod(filepath.Join(folder, name), 0o644))
+		}
+		check(os.Chmod(filepath.Join(folder, "run.sh"), 0o755))
+		return must((&lazycloud.Image{Dockerfile: filepath.Join(folder, "Dockerfile")}).Verify(ctx)).Valid
 	},
 	"disks": func(ctx context.Context) any {
 		disk := lazycloud.Disk{Name: "laptop-disk"}

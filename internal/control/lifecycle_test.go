@@ -248,9 +248,13 @@ func TestPlanDeploymentActions(t *testing.T) {
 	c := NewControl(pool)
 	deploy(t, c, ws, false, function("keep"), function("drop"))
 	deploy(t, c, ws, false, withConcurrency(function("keep"), 3))
-	req := apitypes.DeploymentPlanRequest{Workloads: []apitypes.DeploymentPlanWorkload{
-		{Kind: apitypes.WorkloadKindFunction, Name: "new"}, {Kind: apitypes.WorkloadKindFunction, Name: "keep"},
-	}}
+	unbuilt := func(name string) apitypes.WorkloadSpec {
+		spec := function(name)
+		spec.Source.Sha256 = strings.Repeat("0", 64)
+		spec.Image = apitypes.ImageSpec{ImageId: new("img_000000000000000000000000"), PythonVersion: spec.Image.PythonVersion}
+		return spec
+	}
+	req := apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{unbuilt("new"), unbuilt("keep")}}
 	plan, err := c.PlanDeployment(t.Context(), ws, "reports", req)
 	if err != nil {
 		t.Fatal(err)
@@ -278,13 +282,7 @@ func TestPlanDeploymentActions(t *testing.T) {
 	}
 
 	account(t, pool, ws, billing.TermsFree, true)
-	plan, err = c.PlanDeployment(t.Context(), ws, "reports", apitypes.DeploymentPlanRequest{Workloads: []apitypes.DeploymentPlanWorkload{
-		{Kind: apitypes.WorkloadKindFunction, Name: "keep"},
-		{
-			Kind: apitypes.WorkloadKindPod, PodKind: new(apitypes.PodKindDevbox), Name: "box",
-			Disks: &[]apitypes.DiskMountSpec{{Name: "box", SizeBytes: 1 << 30, MountPath: "/"}},
-		},
-	}})
+	plan, err = c.PlanDeployment(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{unbuilt("keep"), devbox("box", 1<<30)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +294,12 @@ func TestPlanDeploymentActions(t *testing.T) {
 	}
 	if len(gates) != 1 || !slices.Equal(gates["box"], []apitypes.DeploymentGate{apitypes.DiskMinimum, apitypes.DiskAllowance}) {
 		t.Fatalf("plan refusals %v", gates)
+	}
+
+	below := unbuilt("nightly")
+	below.Volumes = &[]apitypes.VolumeMountSpec{{Name: "a", MountPath: new("/mnt/a")}, {Name: "b", MountPath: new("/mnt/a/b")}}
+	if _, err := c.PlanDeployment(t.Context(), ws, "reports", apitypes.DeploymentRequest{Workloads: []apitypes.WorkloadSpec{below}}); apitypes.CodeOf(err) != apitypes.InvalidRequest {
+		t.Fatalf("a plan of a definition no deploy accepts: %v", err)
 	}
 }
 

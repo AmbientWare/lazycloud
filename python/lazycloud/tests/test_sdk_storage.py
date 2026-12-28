@@ -5,10 +5,20 @@ from pathlib import Path
 
 import pytest
 from lazycloud.abstractions.volume import MULTIPART_THRESHOLD_BYTES
-from lazycloud.exceptions import StorageTransferError
+from lazycloud.contracts.api import ErrorCode
+from lazycloud.exceptions import ApiError, StorageTransferError
 
 from lazycloud import Volume
-from tests.api_server import TEAM, ApiRequest, FakeApi, Reply, StreamAborted, json_reply
+from tests.api_server import (
+    TEAM,
+    ApiRequest,
+    FakeApi,
+    Reply,
+    StreamAborted,
+    error_reply,
+    json_reply,
+)
+from tests.cli import invoke_cli
 from tests.records import NOW
 
 
@@ -66,13 +76,17 @@ def test_a_part_whose_connection_drops_is_sent_again_and_the_upload_completes(
     assert fake_api.calls("POST", f"{TEAM}/volumes/files/uploads/abort") == []
 
 
+def _serve_file_urls(api: FakeApi) -> None:
+    api.route("POST", f"{TEAM}/volumes/files/files/url")(
+        lambda _: json_reply({"url": f"{api.url}/object", "expires_at": NOW})
+    )
+
+
 @pytest.mark.usefixtures("no_sleep")
 def test_an_interrupted_download_keeps_the_existing_file(fake_api: FakeApi, tmp_path: Path) -> None:
     destination = tmp_path / "notes"
     destination.write_bytes(b"original")
-    fake_api.route("POST", f"{TEAM}/volumes/files/files/url")(
-        lambda request: json_reply({"url": f"{fake_api.url}/object", "expires_at": NOW})
-    )
+    _serve_file_urls(fake_api)
 
     def broken() -> Iterator[bytes]:
         yield b"incomplete"
@@ -83,3 +97,32 @@ def test_an_interrupted_download_keeps_the_existing_file(fake_api: FakeApi, tmp_
         Volume("files").files.download("notes", destination)
     assert destination.read_bytes() == b"original"
     assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["read", "download"])
+def test_reading_a_missing_volume_file_raises_the_platforms_error(
+    fake_api: FakeApi, tmp_path: Path, read: bool
+) -> None:
+    files = Volume("files").files
+    _serve_file_urls(fake_api)
+    fake_api.route("GET", "/object")(lambda _: error_reply("not_found", "no file gone", 404))
+
+    with pytest.raises(ApiError, match="no file gone") as failed:
+        _ = files.read("gone") if read else files.download("gone", tmp_path / "gone")
+
+    assert failed.value.code is ErrorCode.not_found
+
+
+def test_a_file_copied_to_a_folder_of_a_volume_keeps_its_name(
+    fake_api: FakeApi, tmp_path: Path
+) -> None:
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    _serve_file_urls(fake_api)
+    fake_api.route("PUT", "/object")(lambda _: (200, {}, b""))
+
+    for destination in ("files/docs/", "files/docs"):
+        copied = invoke_cli("volume", "cp", str(tmp_path / "a.txt"), destination)
+        assert copied.exit_code == 0, copied.output
+
+    asked = fake_api.calls("POST", f"{TEAM}/volumes/files/files/url")
+    assert [request.json()["path"] for request in asked] == ["docs/a.txt", "docs"]

@@ -19,10 +19,11 @@ from lazycloud._shared.arguments import QueryValue, parse_json
 from lazycloud._shared.callables import DecoratedApplication
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.replies import Reply
+from lazycloud._shared.requests import HeaderValues, Request, answering
 from lazycloud._shared.serialization import is_tuple, to_json_value
 
 from runner import routed_output
-from runner.invocation import call_handler
+from runner.invocation import call_handler, prepare_arguments
 from runner.protocol_models import (
     HttpKind,
     HttpServing,
@@ -159,6 +160,10 @@ _WITHOUT_BODY = frozenset({204, 304})
 _BODY_HEADERS = frozenset({b"content-length", b"content-type"})
 
 
+class _ArgumentsRefusedError(Exception):
+    """The request's arguments were refused, and not those of a call the handler made."""
+
+
 class EndpointApp:
     def __init__(self, handler: Any, concurrency: int) -> None:
         self.handler = handler
@@ -183,19 +188,35 @@ class EndpointApp:
             args, kwargs = http_arguments(body, query)
         except ValueError as exc:
             return error_response(400, str(exc))
-        loop = asyncio.get_running_loop()
-        context = contextvars.copy_context()
+        request = Request(
+            method=scope["method"],
+            path=scope["path"],
+            query=query,
+            headers=HeaderValues(
+                (name.decode("latin-1"), value.decode("latin-1"))
+                for name, value in scope["headers"]
+            ),
+            body=body,
+        )
         handler = self.handler
 
-        def run() -> Any:
-            return context.run(call_handler, handler, args, kwargs)
+        def call() -> Any:
+            try:
+                prepared = prepare_arguments(handler, args, kwargs)
+            except InvalidInputError as exc:
+                raise _ArgumentsRefusedError(str(exc)) from exc
+            return call_handler(handler, *prepared)
 
         try:
-            result = await loop.run_in_executor(self.pool, run)
-            if inspect.isawaitable(result):
-                result = await result
-            status, headers, body = endpoint_response(result)
-        except InvalidInputError as exc:
+            with answering(request):
+                context = contextvars.copy_context()
+                result = await asyncio.get_running_loop().run_in_executor(
+                    self.pool, context.run, call
+                )
+                if inspect.isawaitable(result):
+                    result = await result
+            status, headers, answer = endpoint_response(result)
+        except _ArgumentsRefusedError as exc:
             return error_response(400, str(exc))
         except (asyncio.CancelledError, KeyboardInterrupt):
             raise
@@ -211,7 +232,7 @@ class EndpointApp:
         if status in _WITHOUT_BODY:
             headers = [item for item in headers if item[0] not in _BODY_HEADERS]
             return status, headers, b""
-        return status, headers, body
+        return status, headers, answer
 
 
 async def _lifespan(receive: Receive, send: Send) -> None:

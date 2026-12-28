@@ -31,18 +31,7 @@ func (e *RefusedError) Error() string {
 	return "the deploy is refused: " + strings.Join(lines, "; ")
 }
 
-func planned(spec apitypes.WorkloadSpec) apitypes.DeploymentPlanWorkload {
-	w := apitypes.DeploymentPlanWorkload{
-		Kind: spec.Kind, Name: spec.Name, Resources: &spec.Resources, Autoscaler: spec.Autoscaler,
-		Placement: spec.Placement, Disks: spec.Disks, Secrets: spec.Secrets,
-	}
-	if spec.Pod != nil {
-		w.PodKind = &spec.Pod.Kind
-	}
-	return w
-}
-
-func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, prune bool, workloads []apitypes.DeploymentPlanWorkload) (out []apitypes.DeploymentRefusal, growingDisks []string, err error) {
+func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, prune bool, workloads []apitypes.WorkloadSpec) (out []apitypes.DeploymentRefusal, growingDisks []string, err error) {
 	replacing := billing.Replacing{App: app, Prune: prune}
 	for _, w := range workloads {
 		replacing.Workloads = append(replacing.Workloads, billing.WorkloadKey{Kind: string(w.Kind), Name: w.Name})
@@ -51,15 +40,15 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, pru
 	if err != nil {
 		return nil, nil, err
 	}
-	add := func(w apitypes.DeploymentPlanWorkload, gate apitypes.DeploymentGate, message, remedy string) {
-		out = append(out, apitypes.DeploymentRefusal{Kind: w.Kind, Name: w.Name, Label: workloadLabel(w), Gate: gate, Message: message, Remedy: remedy})
+	add := func(w apitypes.WorkloadSpec, gate apitypes.DeploymentGate, message, remedy string) {
+		out = append(out, apitypes.DeploymentRefusal{Kind: w.Kind, Name: w.Name, Label: labelled(w), Gate: gate, Message: message, Remedy: remedy})
 	}
 	floors := make([]billing.WarmFloors, len(workloads))
 	var floor billing.WarmFloors
 	declared := map[string]int64{}
 	var named []string
 	for n, w := range workloads {
-		d := billing.DeclaredBy(w.Resources, w.Placement, w.Autoscaler)
+		d := billing.DeclaredBy(&w.Resources, w.Placement, w.Autoscaler)
 		for _, r := range allowance.Refusals(d) {
 			add(w, r.Gate, r.Message, r.Remedy)
 		}
@@ -67,15 +56,13 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, pru
 		floor = floor.Add(floors[n])
 		for _, d := range disksOf(w) {
 			declared[d.Name] = max(declared[d.Name], d.SizeBytes)
-			if devbox := w.PodKind != nil && *w.PodKind == apitypes.PodKindDevbox; devbox && d.MountPath == rootMountPath && d.SizeBytes < rootdisk.MinBytes {
+			if devbox := w.Pod != nil && w.Pod.Kind == apitypes.PodKindDevbox; devbox && d.MountPath == rootMountPath && d.SizeBytes < rootdisk.MinBytes {
 				add(w, apitypes.DiskMinimum,
 					fmt.Sprintf("the root disk %s is %s GiB, below the %s GiB a devbox needs", d.Name, rootdisk.GiB(d.SizeBytes), rootdisk.GiB(rootdisk.MinBytes)),
 					fmt.Sprintf("set root_disk to at least %s GiB", rootdisk.GiB(rootdisk.MinBytes)))
 			}
 		}
-		if w.Secrets != nil {
-			named = append(named, *w.Secrets...)
-		}
+		named = append(named, secrets.Used(w)...)
 	}
 	refused := allowance.FloorRefusals(floor)
 	for n, w := range workloads {
@@ -105,10 +92,7 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, pru
 		return nil, nil, err
 	}
 	for _, w := range workloads {
-		var lacks []string
-		if w.Secrets != nil {
-			lacks = slices.DeleteFunc(slices.Clone(*w.Secrets), func(name string) bool { return !slices.Contains(missing, name) })
-		}
+		lacks := slices.DeleteFunc(secrets.Used(w), func(name string) bool { return !slices.Contains(missing, name) })
 		if len(lacks) > 0 {
 			remedies := make([]string, len(lacks))
 			for i, name := range lacks {
@@ -125,11 +109,7 @@ func refusals(ctx context.Context, db DBTX, workspace uuid.UUID, app string, pru
 }
 
 func checkDeploy(ctx context.Context, db DBTX, workspace uuid.UUID, app string, prune bool, specs []apitypes.WorkloadSpec) error {
-	workloads := make([]apitypes.DeploymentPlanWorkload, len(specs))
-	for n, spec := range specs {
-		workloads[n] = planned(spec)
-	}
-	refused, growingDisks, err := refusals(ctx, db, workspace, app, prune, workloads)
+	refused, growingDisks, err := refusals(ctx, db, workspace, app, prune, specs)
 	if err != nil {
 		return err
 	}
@@ -144,7 +124,7 @@ func checkDeploy(ctx context.Context, db DBTX, workspace uuid.UUID, app string, 
 	return nil
 }
 
-func withoutDatabaseSecrets(workloads []apitypes.DeploymentPlanWorkload) []apitypes.DeploymentPlanWorkload {
+func withoutDatabaseSecrets(workloads []apitypes.WorkloadSpec) []apitypes.WorkloadSpec {
 	out := slices.Clone(workloads)
 	for n, w := range out {
 		if w.Secrets != nil {
@@ -205,7 +185,7 @@ func rootMount(disks *[]apitypes.DiskMountSpec) *apitypes.DiskMountSpec {
 	return nil
 }
 
-func disksOf(w apitypes.DeploymentPlanWorkload) []apitypes.DiskMountSpec {
+func disksOf(w apitypes.WorkloadSpec) []apitypes.DiskMountSpec {
 	if w.Disks == nil {
 		return nil
 	}

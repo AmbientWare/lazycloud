@@ -57,6 +57,7 @@ type gpuDevice struct {
 
 type detected struct {
 	architecture string
+	processor    cpu.Processor
 	topology     cpu.Topology
 	cpuMillis    cpu.Millis
 	memoryBytes  int64
@@ -72,7 +73,14 @@ func detect(ctx context.Context) (detected, error) {
 	if err != nil {
 		return detected{}, err
 	}
-	return detected{architecture: runtime.GOARCH, topology: topology, cpuMillis: topology.CPUMillis(), memoryBytes: memory, gpus: detectGPUs(ctx)}, nil
+	cpuinfo, err := os.ReadFile("/proc/cpuinfo")
+	if err != nil {
+		return detected{}, fmt.Errorf("read the processor: %w", err)
+	}
+	return detected{
+		architecture: runtime.GOARCH, processor: cpu.ParseProcessor(string(cpuinfo)), topology: topology,
+		cpuMillis: topology.CPUMillis(), memoryBytes: memory, gpus: detectGPUs(ctx),
+	}, nil
 }
 
 const cpuRoot = "/sys/devices/system/cpu"

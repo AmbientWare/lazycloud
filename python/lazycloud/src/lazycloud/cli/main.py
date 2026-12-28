@@ -15,10 +15,9 @@ from lazycloud._shared.client_version import (
 from lazycloud._terminal.streams import error_console, json_output_active, set_json_output
 from lazycloud.cli.apps import app_app
 from lazycloud.cli.artifacts import artifact_app
-from lazycloud.cli.components.errors import (
-    CLIENT_ERROR_POLICY,
-)
-from lazycloud.cli.components.output import CliContextState
+from lazycloud.cli.components.completion import CompletingGroup
+from lazycloud.cli.components.errors import CLIENT_ERROR_POLICY
+from lazycloud.cli.components.output import CliContextState, print_json_line
 from lazycloud.cli.components.runner import run_cli
 from lazycloud.cli.databases import database_app
 from lazycloud.cli.devbox import devbox_app
@@ -45,7 +44,7 @@ from lazycloud.cli.volumes import volume_app
 from lazycloud.cli.webhooks import webhook_app
 from lazycloud.cli.workloads import workload_app
 from lazycloud.cli.workspaces import workspace_app
-from lazycloud.self_update import installed_version
+from lazycloud.self_update import installed_version, upgrade_command
 
 _GLOBAL_FLAGS = ("--json", "--debug")
 
@@ -121,6 +120,7 @@ _GROUPS: tuple[tuple[str, typer.Typer], ...] = (
 
 def build_public_cli() -> typer.Typer:
     application = typer.Typer(
+        cls=CompletingGroup,
         help="Deploy, run, and manage workloads on LazyCloud.",
         context_settings={"help_option_names": ["-h", "--help"]},
         no_args_is_help=True,
@@ -164,7 +164,10 @@ def normalize_global_flags(args: list[str]) -> list[str]:
 
 def _print_version(requested: bool) -> None:
     if requested:
-        typer.echo(f"lazycloud {installed_version()}")
+        if json_output_active():
+            print_json_line({"version": installed_version()}, file=sys.stdout)
+        else:
+            typer.echo(f"lazycloud {installed_version()}")
         raise typer.Exit
 
 
@@ -201,7 +204,7 @@ def _public_cli_callback(
             notified = True
             error_console.print(
                 f"LazyCloud {current} is out of date; this server recommends {recommended}. "
-                "Run `lazycloud update` to upgrade.",
+                f"Run `{upgrade_command()}` to upgrade.",
                 markup=False,
                 soft_wrap=True,
             )

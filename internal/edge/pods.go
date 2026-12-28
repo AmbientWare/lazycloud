@@ -18,6 +18,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -25,8 +26,7 @@ import (
 )
 
 const (
-	// PodConnectTimeout bounds how long a connection waits for a cold pod.
-	PodConnectTimeout = 175 * time.Second
+	podConnectTimeout = 175 * time.Second
 	leaseRenewal      = 10 * time.Second
 )
 
@@ -236,7 +236,7 @@ func awaitPod(ctx context.Context, wake <-chan struct{}, deadline time.Time) err
 // release ends the hold.
 func (e *Edge) ConnectPod(ctx context.Context, workspace identity.WorkspaceID, workload uuid.UUID) (execution.ContainerID, uuid.UUID, func(), error) {
 	t := podTarget{workspace: workspace, workload: workload, release: &uuid.Nil}
-	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
+	container, host, err := e.podContainer(ctx, t, time.Now().Add(podConnectTimeout))
 	if err != nil {
 		return execution.ContainerID{}, uuid.Nil, nil, err
 	}
@@ -273,7 +273,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	}
 	defer body.release()
 	body.upgrade = r.Header.Get("Upgrade") != ""
-	container, host, err := e.podContainer(ctx, t, time.Now().Add(PodConnectTimeout))
+	container, host, err := e.podContainer(ctx, t, time.Now().Add(control.RequestTimeout))
 	if err != nil {
 		e.failPod(w, r, body.failure(ctx, err))
 		return

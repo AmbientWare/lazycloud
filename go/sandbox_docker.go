@@ -3,7 +3,6 @@ package lazycloud
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -325,8 +324,11 @@ func (d *SandboxDocker) wait(ctx context.Context) error {
 	waiting, stop := context.WithTimeout(ctx, dockerReadyTime)
 	defer stop()
 	for {
-		last := d.ask(waiting)
-		if last == nil {
+		problem, err := d.ask(waiting)
+		if err != nil {
+			return err
+		}
+		if problem == "" {
 			d.ready.Store(true)
 			return nil
 		}
@@ -336,16 +338,23 @@ func (d *SandboxDocker) wait(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return cause(ctx)
 		}
-		return &SandboxProcessError{ContainerID: d.sandbox.ID, Command: "docker", Err: fmt.Errorf("its daemon is not up after %s: %w", dockerReadyTime, last)}
+		return &SandboxProcessError{
+			ContainerID: d.sandbox.ID, Command: "docker", Err: fmt.Errorf("its daemon is not up after %s: %s", dockerReadyTime, problem),
+		}
 	}
 }
 
-func (d *SandboxDocker) ask(ctx context.Context) error {
+func (d *SandboxDocker) ask(ctx context.Context) (problem string, err error) {
 	ctx, stop := context.WithTimeout(ctx, dockerAskTime)
 	defer stop()
 	answer, err := d.sandbox.Run(ctx, dockerCommand("", "info"))
-	if err == nil && (answer.ExitCode == nil || *answer.ExitCode != 0) {
-		err = errors.New(strings.TrimSpace(answer.Stderr + answer.Stdout))
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return fmt.Sprintf("docker info did not end within %s", dockerAskTime), nil
+	case err != nil:
+		return "", err
+	case answer.ExitCode != nil && *answer.ExitCode == 0:
+		return "", nil
 	}
-	return err
+	return cmp.Or(strings.TrimSpace(answer.Stderr+answer.Stdout), "docker info failed"), nil
 }

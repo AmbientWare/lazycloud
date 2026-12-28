@@ -1,8 +1,10 @@
 package execution
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -369,6 +371,58 @@ func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
 	err := e.StreamWorkloadOutput(t.Context(), l, other.workspace, f.workload, LogQuery{}, func([]ContainerLogEntry) error { return nil })
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("output read from another workspace: %v; want not found", err)
+	}
+}
+
+func TestAPreviewsOutputIsWhatItsCallsAndContainersPrint(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := NewExecution(pool)
+	e.LogSettle = testkit.WaitLimit
+	l := listen(t, pool)
+	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
+	host, container := placedContainer(t, pool, f, ContainerReady, 1)
+	submit(t, e, f, 1)
+	claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim %v %v", claimed, err)
+	}
+	called := func(data string) {
+		t.Helper()
+		if err := e.AppendLogs(t.Context(), host, container, []LogLine{{Attempt: claimed[0].Attempt, Stream: LogStdout, Data: data, Time: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.AppendContainerLogs(t.Context(), host, container, printed("loaded")); err != nil {
+		t.Fatal(err)
+	}
+	called("called")
+	var got []string
+	var cursor int64
+	finished := func(context.Context) (bool, error) { return len(got) == 3, nil }
+	emit := func(batch []ContainerLogEntry) error {
+		for _, entry := range batch {
+			got, cursor = append(got, entry.Data), entry.ID
+		}
+		if len(batch) > 0 && len(got) == 2 {
+			called("called while followed")
+		}
+		return nil
+	}
+	ctx, stop := context.WithTimeout(t.Context(), testkit.WaitLimit)
+	defer stop()
+	if err := e.StreamPreviewOutput(ctx, l, f.workload, f.release, LogQuery{Follow: true, Heartbeat: testkit.WaitLimit}, finished, emit); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"loaded", "called", "called while followed"}; !slices.Equal(got, want) {
+		t.Fatalf("the preview's output %q, want %q", got, want)
+	}
+	if err := e.AppendContainerLogs(t.Context(), host, container, printed("stopping")); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	if err := e.StreamPreviewOutput(t.Context(), l, f.workload, f.release, LogQuery{After: cursor}, finished, emit); err != nil || !slices.Equal(got, []string{"stopping"}) {
+		t.Fatalf("output after the cursor %q, %v", got, err)
 	}
 }
 

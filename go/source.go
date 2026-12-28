@@ -357,7 +357,7 @@ func (s *directorySync) copyFile(ctx context.Context, _ int, name string) error 
 		return fmt.Errorf("read %s: %w", name, err)
 	}
 	source := localFile{file: file, path: name, size: info.Size()}
-	err = s.repeat(ctx, func() error { return s.files.put(ctx, name, source.content(0, source.size), info.Mode()) })
+	err = s.repeat(ctx, func() error { return s.files.write(ctx, name, source.content(0, source.size), info.Mode()) })
 	if _, changed := errors.AsType[*LocalFileChangedError](err); changed {
 		return nil
 	}

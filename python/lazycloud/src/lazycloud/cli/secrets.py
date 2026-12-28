@@ -107,12 +107,14 @@ def secret_show(
 ) -> None:
     client, selected = api_session(workspace)
     secret: Secret | SecretValue
+    used_by: dict[str, object] = {}
     if reveal:
         secret = client.get_secret_value(selected, name)
         payload = secret.model_dump(mode="json")
     else:
         secret = client.get_secret(selected, name)
         payload = _secret_payload(secret)
+        used_by = {"used by": [f"{item.app}.{item.name}" for item in secret.used_by]}
     emit(
         ctx,
         payload=payload,
@@ -122,6 +124,7 @@ def secret_show(
                     "name": secret.name,
                     "value": payload["value"],
                     "updated": timestamp(secret.updated_at),
+                    **used_by,
                 }
             ),
         ),

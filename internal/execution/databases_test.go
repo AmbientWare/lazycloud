@@ -246,7 +246,7 @@ func TestADatabaseThatCannotStartStopsStartingUntilItIsStartedAgain(t *testing.T
 		{name: "its engine exits before it is ready", fail: crash, starts: StartFailureLimit},
 		{name: "its engine cannot be run", fail: unrunnable, starts: StartFailureLimit},
 		{name: "its engine turns unhealthy soon after each start", fail: sicken(time.Second), starts: StartFailureLimit},
-		{name: "its engine turns unhealthy after serving a long time", fail: sicken(databaseSteadyAfter + time.Minute)},
+		{name: "its engine turns unhealthy after serving a long time", fail: sicken(databaseStartedAfter + time.Minute)},
 		{name: "its volume is lost", fail: waitFor("state = 'lost'"), starts: 1},
 		{name: "its volume carries a failure storage cannot retry past", fail: waitFor(failure), starts: 1},
 		{name: "its volume waits on something storage still checks", fail: waitFor(failure + ", blocked_at = now()"), starts: StartFailureLimit},

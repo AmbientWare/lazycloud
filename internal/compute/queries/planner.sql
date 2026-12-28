@@ -5,7 +5,7 @@ select pg_try_advisory_xact_lock(hashtextextended('capacity', 0))::bool as locke
 -- name: PlannerHosts :many
 select h.id, h.kind, h.connection_id, h.phase, h.phase_at, h.state, h.capacity_state,
        h.last_seen_at, h.session_epoch, h.region, h.availability_zone, h.availability_zone_id, h.instance_type,
-       h.market, h.gpu_type, h.gpu_count, h.cpu_millis, h.memory_bytes, h.hourly_micros,
+       h.market, h.gpu_type, h.gpu_count, coalesce(h.processor, '')::text as processor, h.cpu_millis, h.memory_bytes, h.hourly_micros,
        h.interruption_at, h.reserve_mode, h.hibernation_configured, h.spot_request_id, h.image_evidence,
        h.prepared_agent_version, h.rollout_bucket, h.updating_until, h.replaces,
        h.rightsize_refused_at, h.hands_back_at, h.stopped_at, h.database_pool,
@@ -55,7 +55,7 @@ order by h.id;
 -- name: PendingDemand :many
 with batch as (
     select c.id, c.workspace_id, c.release_id, c.workload_id, c.image_build_id, c.cpu_millis, c.memory_bytes, c.capacity_host_id,
-           c.traceparent, c.purpose, c.created_at
+           c.traceparent, c.purpose, c.created_at, c.snapshot_id
     from containers c
     where c.state = 'pending'
     order by c.created_at
@@ -71,6 +71,7 @@ select ws.connection_id, b.cpu_millis, b.memory_bytes,
        jsonb_array_length(coalesce(r.spec -> 'disks', '[]'::jsonb))::int as disks,
        sb.region as read_region, coalesce(vb.bytes, 0)::bigint as read_bytes,
        coalesce(b.purpose = 'serve' and release_packs(r.spec), false)::bool as packs,
+       coalesce(ms.processor, '')::text as processor,
        (d.id is not null)::bool as database,
        coalesce(r.spec -> 'pod' -> 'database' ->> 'size', '')::text as database_size,
        coalesce(dp.region, '')::text as database_region,
@@ -88,6 +89,7 @@ from batch b
 left join image_builds ib on ib.id = b.image_build_id
 left join workspaces ws on ws.id = b.workspace_id and ib.mirror is not true
 left join releases r on r.id = b.release_id
+left join memory_snapshots ms on ms.id = b.snapshot_id
 cross join lateral (select volume_read_bytes(b.workspace_id, r.spec -> 'volumes') as bytes) vb
 left join workspace_buckets sb on sb.workspace_id = b.workspace_id and vb.bytes is not null
 left join databases d on d.workload_id = b.workload_id
@@ -99,7 +101,7 @@ left join lateral (
     order by c.id desc limit 1
 ) ran on true
 where d.deleted_at is null
-group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
 order by 4, 5, 6, 2 desc, 3 desc;
 
 -- name: PoolHostsHeld :many
@@ -309,15 +311,15 @@ order by market;
 
 -- name: InsertRequestedHosts :exec
 insert into hosts (id, name, state, kind, provider, connection_id, phase, phase_message, cpu_millis, memory_bytes,
-                   gpu_type, gpu_count, region, availability_zone, availability_zone_id, instance_type, market,
+                   gpu_type, gpu_count, processor, region, availability_zone, availability_zone_id, instance_type, market,
                    hourly_micros, reserve_mode, replaces, holds_cpu_millis, holds_memory_bytes, holds_disks, margin_waived,
                    database_pool)
 select v.id, 'lazycloud-' || split_part(v.id::text, '-', 5), 'offline', v.kind, 'aws', v.connection_id, 'requested',
-       'Waiting for the machine to be launched', v.cpu_millis, v.memory_bytes, v.gpu_type, v.gpu_count, v.region,
+       'Waiting for the machine to be launched', v.cpu_millis, v.memory_bytes, v.gpu_type, v.gpu_count, nullif(v.processor, ''), v.region,
        v.availability_zone, v.availability_zone_id, v.instance_type, v.market, v.hourly_micros, v.reserve_mode,
        v.replaces, v.holds_cpu_millis, v.holds_memory_bytes, v.holds_disks, v.margin_waived, v.database_pool
 from jsonb_to_recordset(@hosts::jsonb) as v(
-    id uuid, kind text, connection_id uuid, cpu_millis bigint, memory_bytes bigint, gpu_type text, gpu_count integer,
+    id uuid, kind text, connection_id uuid, cpu_millis bigint, memory_bytes bigint, gpu_type text, gpu_count integer, processor text,
     region text, availability_zone text, availability_zone_id text, instance_type text, market text,
     hourly_micros bigint, reserve_mode text, replaces uuid, holds_cpu_millis bigint,
     holds_memory_bytes bigint, holds_disks smallint, margin_waived boolean, database_pool boolean);

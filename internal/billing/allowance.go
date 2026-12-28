@@ -165,19 +165,37 @@ func readHeldWarmFloors(ctx context.Context, q *Queries, p HeldWarmFloorsParams)
 // FloorRefusals refuse, in each pool the declared warm minimums hold, the
 // minimums that together with the account's others pass its limit.
 func (a Allowance) FloorRefusals(declared WarmFloors) [pools]*Refusal {
+	return a.poolRefusals(declared, func(total, limit int, unit string) (string, string) {
+		return fmt.Sprintf("min_containers across this account's workloads keeps %d %s running, more than the %d the plan allows", total, unit, limit),
+			fmt.Sprintf("lower min_containers until they keep %d fewer %s", total-limit, unit)
+	})
+}
+
+func (a Allowance) ScaleRefusal(scaled WarmFloors) error {
+	refused := a.poolRefusals(scaled, func(total, limit int, unit string) (string, string) {
+		return fmt.Sprintf("this scale and the account's warm minimums would keep %d %s running, more than the %d the plan allows", total, unit, limit),
+			fmt.Sprintf("scale to %d fewer %s", total-limit, unit)
+	})
+	for _, r := range refused {
+		if r != nil {
+			return &apitypes.Error{Code: apitypes.LimitReached, Message: r.sentence()}
+		}
+	}
+	return nil
+}
+
+func (a Allowance) poolRefusals(added WarmFloors, explain func(total, limit int, unit string) (message, remedy string)) [pools]*Refusal {
 	var out [pools]*Refusal
-	total := a.held.Add(declared)
+	total := a.held.Add(added)
 	for p := range pools {
 		limit := a.s.entitlements.poolLimit(p)
-		if declared[p] == 0 || total[p] <= limit {
+		if added[p] == 0 || total[p] <= limit {
 			continue
 		}
+		message, remedy := explain(total[p], limit, poolUnit(p))
 		out[p] = &Refusal{
-			Gate: apitypes.WarmFloor,
-			Message: fmt.Sprintf("min_containers across this account's workloads keeps %d %s running, more than the %d the plan allows",
-				total[p], poolUnit(p), limit),
-			Remedy: a.s.lift(func(e Entitlements) bool { return e.poolLimit(p) >= total[p] },
-				fmt.Sprintf("lower min_containers until they keep %d fewer %s", total[p]-limit, poolUnit(p))),
+			Gate: apitypes.WarmFloor, Message: message,
+			Remedy: a.s.lift(func(e Entitlements) bool { return e.poolLimit(p) >= total[p] }, remedy),
 		}
 	}
 	return out

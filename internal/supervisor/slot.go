@@ -18,6 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/runnerproto"
 )
 
@@ -443,7 +444,7 @@ func (p *runnerProcess) load(cfg *hostproto.Configure, concurrency int) *hostpro
 	}
 	p.terminate()
 	<-p.done
-	message := fmt.Sprintf("runner exited while loading the handler (%s)", describeExit(p.waitErr))
+	message := fmt.Sprintf("runner exited while loading the handler (%s); the container's logs have what it printed", describeExit(p.waitErr))
 	if !errors.Is(err, errRunnerClosed) {
 		message = fmt.Sprintf("runner protocol error: %v; %s", err, message)
 	}
@@ -477,6 +478,7 @@ func attemptOutcome(attempt string, frame runnerproto.Frame) (*hostproto.Attempt
 			Failure: &hostproto.TaskFailure{
 				Kind:  hostproto.AttemptFailureKind_ATTEMPT_FAILURE_KIND_USER_ERROR,
 				Error: runnerError(failed.Error),
+				Final: pick.Value(failed.Final),
 			},
 		}}, nil
 	case runnerproto.FrameLoad, runnerproto.FrameLoaded, runnerproto.FrameLoadFailed, runnerproto.FrameInvoke, runnerproto.FrameOutput:

@@ -49,7 +49,7 @@ func artifactOut(a Artifact) apitypes.Artifact {
 func (s *Storage) CreateArtifact(ctx context.Context, workspace identity.WorkspaceID, req apitypes.CreateArtifactRequest) (apitypes.ArtifactUpload, error) {
 	task, err := s.queries.ArtifactTask(ctx, ArtifactTaskParams{TaskID: req.TaskId, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.ArtifactUpload{}, ErrNotFound
+		return apitypes.ArtifactUpload{}, apitypes.Missing(ErrNotFound, "task %s", req.TaskId)
 	}
 	if err != nil {
 		return apitypes.ArtifactUpload{}, fmt.Errorf("read artifact task: %w", err)
@@ -116,7 +116,7 @@ func (s *Storage) CompleteArtifact(ctx context.Context, workspace identity.Works
 		if errors.Is(err, pgx.ErrNoRows) {
 			stored, err := q.StoredArtifact(ctx, StoredArtifactParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
+				return apitypes.Missing(ErrNotFound, "artifact %s", id)
 			}
 			out = artifactOut(stored)
 			return err
@@ -160,7 +160,7 @@ func (s *Storage) CompleteArtifact(ctx context.Context, workspace identity.Works
 func (s *Storage) GetArtifact(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID) (apitypes.Artifact, error) {
 	row, err := s.queries.StoredArtifact(ctx, StoredArtifactParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.Artifact{}, ErrNotFound
+		return apitypes.Artifact{}, apitypes.Missing(ErrNotFound, "artifact %s", id)
 	}
 	if err != nil {
 		return apitypes.Artifact{}, fmt.Errorf("read artifact: %w", err)
@@ -239,14 +239,14 @@ func (s *Storage) ArtifactSummary(ctx context.Context, workspace identity.Worksp
 func (s *Storage) PresignArtifact(ctx context.Context, workspace identity.WorkspaceID, id uuid.UUID, expiresSeconds *int, download bool) (apitypes.PresignedUrl, error) {
 	row, err := s.queries.StoredArtifact(ctx, StoredArtifactParams{ID: id, WorkspaceID: uuid.UUID(workspace)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.PresignedUrl{}, ErrNotFound
+		return apitypes.PresignedUrl{}, apitypes.Missing(ErrNotFound, "artifact %s", id)
 	}
 	if err != nil {
 		return apitypes.PresignedUrl{}, fmt.Errorf("read artifact: %w", err)
 	}
 	lifetime := min(presignLifetime(expiresSeconds), time.Until(*row.ExpiresAt))
 	if lifetime < time.Second {
-		return apitypes.PresignedUrl{}, ErrNotFound
+		return apitypes.PresignedUrl{}, apitypes.Missing(ErrNotFound, "artifact %s", id)
 	}
 	disposition := "inline"
 	if download {

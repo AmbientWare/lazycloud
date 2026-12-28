@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
+from queue import Empty, SimpleQueue
+from threading import Thread
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast, get_args
 from urllib.parse import urlencode
 
 from pydantic import JsonValue
 
 from lazycloud._shared.arguments import read_result
+from lazycloud._shared.requests import HeaderValues
 from lazycloud._shared.serialization import Reference, no_reference, to_json_value
 from lazycloud.control import ApiConnection
 from lazycloud.env import is_local
@@ -28,7 +32,8 @@ if TYPE_CHECKING:
 Via: TypeAlias = Literal["any", "preview", "deployed"]
 QueryParameters: TypeAlias = Mapping[str, object] | Iterable[tuple[str, object]]
 
-_REQUEST_MARGIN_SECONDS = 30.0
+_REQUEST_SECONDS = 120
+_ANSWER_MARGIN_SECONDS = 30.0
 _LOOKUP_SECONDS = 30.0
 
 lookup_connection = partial(ApiConnection, timeout_seconds=_LOOKUP_SECONDS)
@@ -52,29 +57,6 @@ class RequestTarget:
 
 
 DEPLOYED = RequestTarget("deployed")
-
-
-class ResponseHeaders(Mapping[str, list[str]]):
-    """The values of each header, by its name in any case."""
-
-    __slots__ = ("_values",)
-
-    def __init__(self, headers: Iterable[tuple[str, str]]) -> None:
-        self._values: dict[str, list[str]] = {}
-        for name, value in headers:
-            self._values.setdefault(name.lower(), []).append(value)
-
-    def __getitem__(self, name: str) -> list[str]:
-        return self._values[name.lower()]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._values)
-
-    def __len__(self) -> int:
-        return len(self._values)
-
-    def __repr__(self) -> str:
-        return repr(self._values)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +117,63 @@ def successful(response: Response) -> Response:
     raise ApiError(status_code=response.status_code, code=code, message=message)
 
 
+def past_platform_timeout(workload_timeout: int | None) -> float:
+    limit = _REQUEST_SECONDS if workload_timeout is None else workload_timeout
+    return limit + _ANSWER_MARGIN_SECONDS
+
+
+def send_within(
+    timeout: int | None,
+    connection: ApiConnection,
+    kind: Literal["endpoint", "web"],
+    app: str,
+    name: str,
+    *,
+    workspace: str | None,
+    method: str,
+    path: str = "",
+    query: QueryParameters | None = None,
+    headers: Mapping[str, object] | None = None,
+    body: bytes | str | None = None,
+    json: object | None = None,
+) -> Response:
+    """An HTTP client's own timeouts each bound one read, and none the lookup of the address."""
+    limit = _REQUEST_SECONDS if timeout is None else timeout
+    answered: SimpleQueue[Response | BaseException] = SimpleQueue()
+
+    def send() -> None:
+        try:
+            answered.put(
+                send_to_workload(
+                    connection,
+                    kind,
+                    app,
+                    name,
+                    workspace=workspace,
+                    timeout=limit,
+                    method=method,
+                    path=path,
+                    query=query,
+                    headers=headers,
+                    body=body,
+                    json=json,
+                )
+            )
+        except BaseException as exc:
+            answered.put(exc)
+
+    Thread(target=copy_context().run, args=(send,), name="lazycloud-request", daemon=True).start()
+    try:
+        answer = answered.get(timeout=limit)
+    except Empty:
+        raise ApiConnectionError(
+            method.upper(), f"{app}.{name}", f"no answer within {limit} seconds"
+        ) from None
+    if isinstance(answer, BaseException):
+        raise answer
+    return answer
+
+
 def send_to_workload(
     connection: ApiConnection,
     kind: Literal["endpoint", "web"],
@@ -142,7 +181,7 @@ def send_to_workload(
     name: str,
     *,
     workspace: str | None,
-    timeout: int | None,
+    timeout: float,
     target: RequestTarget = DEPLOYED,
     authorized: bool = True,
     method: str,
@@ -249,7 +288,7 @@ def _send_request(
     body: bytes | str | None = None,
     json: object | None = None,
     token: str | None,
-    timeout: int | None,
+    timeout: float,
 ) -> Response:
     import httpx
 
@@ -275,14 +314,14 @@ def _send_request(
             json=json,
             content=body,
             headers=request_headers,
-            timeout=httpx.Timeout(30.0, read=(timeout or 180) + _REQUEST_MARGIN_SECONDS),
+            timeout=httpx.Timeout(min(30.0, timeout), read=timeout),
             follow_redirects=False,
         )
     except httpx.HTTPError as exc:
         raise ApiConnectionError(method.upper(), address, str(exc) or type(exc).__name__) from exc
     return Response(
         status_code=response.status_code,
-        headers=ResponseHeaders(response.headers.multi_items()),
+        headers=HeaderValues(response.headers.multi_items()),
         body=response.content,
         url=str(response.url),
     )
@@ -298,8 +337,10 @@ __all__ = [
     "is_json",
     "lookup_connection",
     "parameter_texts",
+    "past_platform_timeout",
     "read_answer",
     "request_method",
     "send_to_workload",
+    "send_within",
     "successful",
 ]

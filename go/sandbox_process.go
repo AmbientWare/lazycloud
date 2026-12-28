@@ -7,6 +7,7 @@ import (
 	"iter"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
@@ -32,6 +33,11 @@ type SandboxProcess struct {
 
 	id      string
 	sandbox *SandboxInstance
+	ended   *atomic.Pointer[ProcessInfo]
+}
+
+func (s *SandboxInstance) process(id string, pid int, command string) *SandboxProcess {
+	return &SandboxProcess{PID: pid, Command: command, id: id, sandbox: s, ended: new(atomic.Pointer[ProcessInfo])}
 }
 
 // Start runs a command and returns without waiting for it.
@@ -56,7 +62,7 @@ func (s *SandboxInstance) Start(ctx context.Context, command SandboxCommand) (*S
 	if err != nil {
 		return nil, &SandboxProcessError{ContainerID: s.ID, Command: line, Err: err}
 	}
-	process := &SandboxProcess{PID: started.PID, Command: line, id: started.ProcessID, sandbox: s}
+	process := s.process(started.ProcessID, started.PID, line)
 	if ctx.Err() != nil {
 		return nil, errors.Join(cause(ctx), process.abandon(ctx))
 	}
@@ -110,14 +116,20 @@ func (s *SandboxInstance) Processes(ctx context.Context) ([]*SandboxProcess, err
 	}
 	processes := make([]*SandboxProcess, len(listed.Processes))
 	for n, found := range listed.Processes {
-		processes[n] = &SandboxProcess{PID: found.PID, Command: found.Command, id: found.ProcessID, sandbox: s}
+		processes[n] = s.process(found.ProcessID, found.PID, found.Command)
 	}
 	return processes, nil
 }
 
 func (p *SandboxProcess) read(ctx context.Context, hold time.Duration) (ProcessInfo, error) {
+	if ended := p.ended.Load(); ended != nil {
+		return *ended, nil
+	}
 	r := holding(p.sandbox.request(http.MethodGet, "processes", p.id), hold)
 	info, err := retry(ctx, p.sandbox.conn.reads(), func() (ProcessInfo, error) { return fetch[ProcessInfo](ctx, p.sandbox.conn, r) })
+	if err == nil && !info.Running {
+		p.ended.Store(&info)
+	}
 	return info, p.failure(err)
 }
 
@@ -129,7 +141,7 @@ func (p *SandboxProcess) failure(err error) error {
 }
 
 // Info is the process as it is now. The platform forgets one five minutes
-// after it exited.
+// after it exited; this value keeps the end it has seen.
 func (p *SandboxProcess) Info(ctx context.Context) (ProcessInfo, error) { return p.read(ctx, 0) }
 
 // Wait returns the process once it exited. When ctx ends first it keeps

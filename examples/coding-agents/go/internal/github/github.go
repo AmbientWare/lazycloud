@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-var client = &http.Client{Timeout: 30 * time.Second}
+var client = &http.Client{
+	Timeout:       30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // Repository is one repository, as owner/name, with a token that may write to
 // its contents, issues and pull requests.
@@ -79,7 +82,7 @@ func (r Repository) send(ctx context.Context, method, path string, body, into an
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= http.StatusBadRequest {
+	if response.StatusCode < 200 || response.StatusCode > 299 {
 		reason, _ := io.ReadAll(io.LimitReader(response.Body, 500))
 		return fmt.Errorf("GitHub answered %d: %s", response.StatusCode, reason)
 	}

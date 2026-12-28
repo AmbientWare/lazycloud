@@ -59,7 +59,7 @@ func (c *control) openPort(w http.ResponseWriter, r *http.Request) error {
 	if err := checkUpgrade(r); err != nil {
 		return err
 	}
-	target, err := dialTCP(r.Context(), "127.0.0.1", port)
+	target, err := dialTCP(r.Context(), port, net.IPv4(127, 0, 0, 1))
 	if err != nil {
 		return apiErr(http.StatusServiceUnavailable, apitypes.Unavailable, "nothing accepts connections on port %d: %v", port, err)
 	}
@@ -73,17 +73,22 @@ func (c *control) openPort(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func dialTCP(ctx context.Context, host string, port int) (*net.TCPConn, error) {
+func dialTCP(ctx context.Context, port int, addresses ...net.IP) (*net.TCPConn, error) {
 	ctx, cancel := context.WithTimeout(ctx, forwardDialTimeout)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
-	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
+	var refused []error
+	for _, address := range addresses {
+		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(address.String(), strconv.Itoa(port)))
+		if err != nil {
+			refused = append(refused, err)
+			continue
+		}
+		tcp, ok := conn.(*net.TCPConn)
+		if !ok {
+			_ = conn.Close()
+			return nil, fmt.Errorf("connect to %s:%d made a %T, not a TCP connection", address, port, conn)
+		}
+		return tcp, nil
 	}
-	tcp, ok := conn.(*net.TCPConn)
-	if !ok {
-		_ = conn.Close()
-		return nil, fmt.Errorf("connect to %s:%d made a %T, not a TCP connection", host, port, conn)
-	}
-	return tcp, nil
+	return nil, fmt.Errorf("connect: %w", errors.Join(refused...))
 }

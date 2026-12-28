@@ -12,7 +12,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from lazycloud.clients.api import is_transient
-from lazycloud.clients.workloads import WorkloadsClient
+from lazycloud.clients.workloads import WorkloadsClient, refuse_large_file
 from lazycloud.exceptions import DirectorySyncError, SdkError
 from lazycloud.session.task import retry_transient
 from lazycloud.source_sync import (
@@ -191,11 +191,16 @@ class ContainerWorkspaceSyncer(DirectorySync):
         if not path.resolve().is_relative_to(self.root):
             raise self.error(f"source file escapes the directory: {relative}")
         try:
+            found = path.stat()
+            refuse_large_file(relative, found.st_size)
             content = path.read_bytes()
-            mode = path.stat().st_mode & 0o777
         except FileNotFoundError:
             return
-        self._send(lambda: self._client.upload_file(self._container, relative, content, mode=mode))
+        self._send(
+            lambda: self._client.upload_file(
+                self._container, relative, content, mode=found.st_mode & 0o777
+            )
+        )
 
     def _delete(self, relative: str) -> None:
         self._send(lambda: self._client.delete_file(self._container, relative))

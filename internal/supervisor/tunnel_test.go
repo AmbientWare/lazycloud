@@ -296,7 +296,16 @@ func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
 		t.Fatalf("the sftp session that copied the file ended with exit status %s, want 0", status)
 	}
 
-	listener := testkit.Listen(t)
+	// Only the last address of the name listens, as a server on 127.0.0.1
+	// does where localhost is ::1 first.
+	addresses, err := net.DefaultResolver.LookupIPAddr(t.Context(), "localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(addresses[len(addresses)-1].String(), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer func() { _ = listener.Close() }()
 	go func() {
 		conn, err := listener.Accept()
@@ -305,7 +314,11 @@ func TestSSHSessionsExecShellSignalSFTPAndForwarding(t *testing.T) {
 			_ = conn.Close()
 		}
 	}()
-	forwarded, err := client.DialContext(context.Background(), "tcp", listener.Addr().String())
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarded, err := client.DialContext(context.Background(), "tcp", "localhost:"+port)
 	if err != nil {
 		t.Fatal(err)
 	}

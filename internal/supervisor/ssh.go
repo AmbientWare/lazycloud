@@ -453,12 +453,12 @@ func forwardLocal(ctx context.Context, nc ssh.NewChannel) {
 		_ = nc.Reject(ssh.ConnectionFailed, "invalid forwarding request")
 		return
 	}
-	address, err := containerLocalAddress(ctx, req.Host)
+	addresses, err := containerLocalAddresses(ctx, req.Host)
 	if err != nil {
 		_ = nc.Reject(ssh.Prohibited, err.Error())
 		return
 	}
-	target, err := dialTCP(ctx, address.String(), int(req.Port))
+	target, err := dialTCP(ctx, int(req.Port), addresses...)
 	if err != nil {
 		_ = nc.Reject(ssh.ConnectionFailed, err.Error())
 		return
@@ -481,7 +481,7 @@ func forwardLocal(ctx context.Context, nc ssh.NewChannel) {
 	<-discarded
 }
 
-func containerLocalAddress(ctx context.Context, host string) (net.IP, error) {
+func containerLocalAddresses(ctx context.Context, host string) ([]net.IP, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, fmt.Errorf("list container addresses: %w", err)
@@ -514,7 +514,7 @@ func containerLocalAddress(ctx context.Context, host string) (net.IP, error) {
 			return nil, fmt.Errorf("forwarding to %s is not permitted; only this container's addresses are reachable", host)
 		}
 	}
-	return candidates[0], nil
+	return candidates, nil
 }
 
 var sshSignals = map[string]unix.Signal{ //nolint:gochecknoglobals // constant table

@@ -56,6 +56,12 @@ where a.workspace_id = @workspace_id and a.state <> 'deleted' and not a.system a
   and s.name = any(@names::text[])
 order by a.name, w.kind, w.name;
 
+-- name: SecretsChangedAt :one
+select updated_at from secrets
+where workspace_id = @workspace_id and name = any(@names::text[]) and not starts_with(name, @database_prefix::text)
+order by updated_at desc
+limit 1;
+
 -- name: MissingSecrets :many
 -- The names the workspace holds no secret by.
 select n.name::text

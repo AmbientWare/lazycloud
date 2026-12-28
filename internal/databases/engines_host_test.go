@@ -55,6 +55,7 @@ type engineNode struct {
 	epoch            int
 	primary          *engineNode
 	standby, durable bool
+	sync             bool
 }
 
 func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
@@ -153,15 +154,18 @@ func (n *engineNode) secrets() string {
 }
 
 func (n *engineNode) env() []string {
-	standby, host, port := "0", "", "0"
+	standby, sync, host, port := "0", "0", "", "0"
 	if n.standby {
 		standby = "1"
+	}
+	if n.sync {
+		sync = "1"
 	}
 	if n.primary != nil {
 		host, port = n.primary.name, strconv.Itoa(n.b.e.port+10000)
 	}
 	return []string{
-		"LAZYCLOUD_DATABASE_ROLE=" + n.role, "LAZYCLOUD_DATABASE_EPOCH=" + strconv.Itoa(n.epoch), "LAZYCLOUD_DATABASE_SYNC=0",
+		"LAZYCLOUD_DATABASE_ROLE=" + n.role, "LAZYCLOUD_DATABASE_EPOCH=" + strconv.Itoa(n.epoch), "LAZYCLOUD_DATABASE_SYNC=" + sync,
 		"LAZYCLOUD_DATABASE_STANDBY=" + standby, "LAZYCLOUD_DATABASE_REBUILD=1",
 		"LAZYCLOUD_DATABASE_PRIMARY_HOST=" + host, "LAZYCLOUD_DATABASE_PRIMARY_PORT=" + port,
 	}
@@ -692,6 +696,36 @@ func (n *engineNode) cli(user, password string, args ...string) (string, error) 
 
 func (n *engineNode) valkeyAs(name string, args ...string) (string, error) {
 	return n.cli(name, n.b.credential(name).password, args...)
+}
+
+func TestAPostgresPrimaryFollowsItsOrdersWhileTheStandbyItRequiresIsAway(t *testing.T) {
+	b := newEngineBox(t, apitypes.Postgres)
+	owner := b.credentials[0].name
+	primary, standby := b.node("primary"), b.node("standby")
+	primary.direct("primary", 1, nil, true)
+	primary.run()
+	primary.mustApply()
+	standby.direct("standby", 1, primary, false)
+	standby.run()
+	primary.sync = true
+	primary.await("a standby that holds every commit", func() error {
+		primary.mustApply()
+		state, err := primary.status()
+		if err == nil && state["peer_sync"] != "1" {
+			err = fmt.Errorf("status %v", state)
+		}
+		return err
+	})
+	primary.mustAs(owner, "postgres", "create table kept (n int)")
+
+	standby.stop()
+	b.setCredential(testCredential{name: "reader", password: rand.Text(), id: uuid.NewString(), access: AccessReadOnly})
+	if out := primary.mustApply(); !strings.Contains(out, "credentials_applied=1") {
+		t.Fatalf("the primary took no credentials while its standby was away: %s", out)
+	}
+	primary.sync = false
+	primary.mustApply()
+	primary.mustAs(owner, "postgres", "insert into kept values (1)")
 }
 
 func TestValkeyCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) {

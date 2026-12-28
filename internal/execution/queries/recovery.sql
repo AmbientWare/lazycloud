@@ -84,7 +84,7 @@ where c.state = 'pending'
   and c.created_at < now() - make_interval(secs => @timeout_seconds::float8)
   and coalesce(r.spec -> 'placement' ->> 'machine', '') = ''
   and database_of(c.workload_id) is null
-  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
+  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer', 'processor') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
   and (c.created_at, c.id) > (@after_created_at::timestamptz, @after_id::uuid)
 order by c.created_at, c.id
 limit @batch_size;
@@ -95,5 +95,5 @@ left join hosts h on h.id = c.capacity_host_id
 where c.id = @id and c.state = 'pending'
   and c.created_at < now() - make_interval(secs => @timeout_seconds::float8)
   and database_of(c.workload_id) is null
-  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
+  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer', 'processor') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
 for update of c;

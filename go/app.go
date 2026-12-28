@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/debug"
 	"slices"
+	"strings"
 )
 
 // None is the input of a handler that takes nothing and the output of one
@@ -22,12 +26,16 @@ type App struct {
 	name      string
 	workloads []workload
 	problems  []error
+	defined   place
+	places    map[workload]place
 	prepared  preparedReleases
 }
 
 // NewApp names an app. The name is its stable identity in the workspace: a
 // short lowercase slug such as "billing" or "reporting_api".
-func NewApp(name string) *App { return &App{name: name} }
+func NewApp(name string) *App {
+	return &App{name: name, defined: definedAt()}
+}
 
 // Name returns the app's name.
 func (a *App) Name() string { return a.name }
@@ -43,10 +51,43 @@ func (a *App) register(w workload) {
 		k, n := other.identity()
 		return k == kind && n == name
 	}) {
-		a.problems = append(a.problems, fmt.Errorf("app %s defines the %s %q twice", a.name, kind, name))
+		a.problems = append(a.problems, definedAt().problem(fmt.Errorf("app %s defines the %s %q twice", a.name, kind, name)))
 		return
 	}
+	if a.places == nil {
+		a.places = map[workload]place{}
+	}
+	a.places[w] = definedAt()
 	a.workloads = append(a.workloads, w)
+}
+
+type place struct {
+	file string
+	line int
+}
+
+func definedAt() place {
+	for frame := range userFrames() {
+		return place{file: frame.File, line: frame.Line}
+	}
+	return place{}
+}
+
+func (p place) problem(err error) error {
+	if p.line == 0 {
+		return err
+	}
+	file := p.file
+	if directory, wdErr := os.Getwd(); wdErr == nil {
+		if relative, relErr := filepath.Rel(directory, file); relErr == nil && filepath.IsLocal(relative) {
+			file = relative
+		}
+	}
+	// The CLI builds with -trimpath, which names a file by its module's path.
+	if build, ok := debug.ReadBuildInfo(); ok {
+		file = strings.TrimPrefix(file, build.Main.Path+"/")
+	}
+	return fmt.Errorf("%s:%d: %w", file, p.line, err)
 }
 
 // Function is a handler that runs remotely, called through its methods.

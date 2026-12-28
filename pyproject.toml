@@ -55,7 +55,7 @@ ignore = ["B008"]
 [tool.ruff.lint.per-file-ignores]
 "python/lazycloud/src/lazycloud/contracts/api.py" = ["E501", "I001", "RUF012"]
 "python/lazycloud/src/lazycloud/contracts/app.py" = ["E501", "I001", "RUF012"]
-"python/runner/src/runner/protocol_models.py" = ["I001"]
+"python/runner/src/runner/protocol_models.py" = ["E501", "I001"]
 
 # Pydantic bindings for the language-neutral contracts. Regenerate with
 # `uv run --group dev datamodel-codegen --profile <name>`, for each name below.
@@ -73,6 +73,7 @@ enum-field-as-literal = "one"
 set-default-enum-member = true
 strict-nullable = true
 collapse-root-models = true
+collapse-constrained-root-models-as-annotated = true
 disable-timestamp = true
 type-mappings = ["string+byte=binary", "string+uuid=string"]
 formatters = ["ruff-format"]

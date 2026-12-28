@@ -14,6 +14,7 @@ from pydantic import ConfigDict, TypeAdapter, with_config
 from pydantic import ValidationError as PydanticValidationError
 from typing_extensions import TypedDict
 
+from lazycloud._shared.client_version import user_agent
 from lazycloud._shared.errors import InvalidInputError
 from lazycloud.json_contracts import JsonValue
 
@@ -22,9 +23,13 @@ if TYPE_CHECKING:
 
 
 class ValidationError(InvalidInputError, ValueError):
-    def __init__(self, message: str, field: str | None = None) -> None:
-        super().__init__(message)
+    def __init__(self, message: str, field: str | None = None, *, lasting: bool = True) -> None:
+        super().__init__(message, lasting=lasting)
         self.field = field
+
+    def within(self, name: str) -> ValidationError:
+        field = f"{name}.{self.field}" if self.field else name
+        return ValidationError(self.message, field=field, lasting=self.lasting)
 
     def __str__(self) -> str:
         return f"{self.field}: {self.message}" if self.field else self.message
@@ -50,6 +55,9 @@ class BinaryReader(Protocol):
     def read(self, size: int = -1) -> bytes: ...
 
     def seek(self, offset: int, whence: int = 0) -> int: ...
+
+
+FileValue = BinaryReader | TextPathLike | bytes | bytearray | memoryview
 
 
 @runtime_checkable
@@ -179,9 +187,17 @@ class File(SchemaField):
 
     def encode_input(self, value: Any) -> Any:
         if isinstance(value, str):
-            if _is_url(value) or not _is_file_path(value):
+            if _is_url(value):
                 return value
-        elif not isinstance(value, BinaryReader | TextPathLike | bytes | bytearray | memoryview):
+            if not _is_file_path(value):
+                try:
+                    _decode_base64(value, field=self.type)
+                except ValidationError as exc:
+                    raise ValidationError(
+                        f"{exc.message}: {value[:200]!r}", lasting=False
+                    ) from None
+                return value
+        elif not isinstance(value, FileValue):
             return value
         return base64.b64encode(_read_media_bytes(value, field=self.type)).decode("ascii")
 
@@ -367,15 +383,21 @@ class Object(SchemaField):
         if not isinstance(value, Mapping):
             return value
         values = TypeAdapter[dict[str, Any]](dict[str, Any]).validate_python(value)
-        return {
-            name: self.fields[name].encode_input(item) if name in self.fields else item
-            for name, item in values.items()
-        }
+        return Schema(self.fields).encode_input(values)
 
 
 @dataclass(frozen=True)
 class Schema:
     fields: dict[str, SchemaField] = field(default_factory=dict)
+
+    def encode_input(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        encoded = dict(values)
+        for name in self.fields.keys() & encoded.keys():
+            try:
+                encoded[name] = self.fields[name].encode_input(encoded[name])
+            except ValidationError as exc:
+                raise exc.within(name) from None
+        return encoded
 
     def validate(self, value: Mapping[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {}
@@ -385,8 +407,7 @@ class Schema:
             try:
                 result[name] = field_value.validate(value[name])
             except ValidationError as exc:
-                field = f"{name}.{exc.field}" if exc.field else name
-                raise ValidationError(exc.message, field=field) from None
+                raise exc.within(name) from None
             except PydanticValidationError as exc:
                 problems = "; ".join(error["msg"] for error in exc.errors(include_input=False))
                 raise ValidationError(problems, field=name) from None
@@ -437,17 +458,20 @@ def _download_bytes(url: str, *, field: str) -> bytes:
         with _url_binary_response(url) as response:
             return response.read()
     except urllib.error.HTTPError as exc:
-        raise ValidationError(f"failed to download {field} from URL: HTTP {exc.code}") from None
+        raise ValidationError(
+            f"failed to download {field} from URL: HTTP {exc.code}", lasting=False
+        ) from None
     except (urllib.error.URLError, OSError) as exc:
         raise ValidationError(
-            f"failed to download {field} from URL: {type(exc).__name__}"
+            f"failed to download {field} from URL: {type(exc).__name__}", lasting=False
         ) from None
 
 
 def _url_binary_response(url: str) -> UrlBinaryResponse:
     import urllib.request
 
-    response: object = urllib.request.urlopen(url)
+    request = urllib.request.Request(url, headers={"User-Agent": user_agent()})
+    response: object = urllib.request.urlopen(request)
     if not isinstance(response, UrlBinaryResponse):
         raise ValidationError("URL response does not provide binary content")
     return response
@@ -461,7 +485,8 @@ def _decode_base64(value: str, *, field: str) -> bytes:
         return base64.b64decode(payload, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValidationError(
-            f"{field} string must be an existing path, URL, or base64 encoded data"
+            f"{field} is not an existing path, a URL or base64 encoded data",
+            lasting=False,
         ) from exc
 
 
@@ -493,7 +518,9 @@ def _read_media_bytes(value: Any, *, field: str) -> bytes:
             try:
                 return Path(raw).expanduser().read_bytes()
             except OSError as exc:
-                raise ValidationError(f"failed to read {field} path: {exc.strerror}") from None
+                raise ValidationError(
+                    f"failed to read {field} {raw}: {exc.strerror}", lasting=False
+                ) from None
         return _decode_base64(raw, field=field)
     type_name = type(value).__name__
     msg = f"expected {field}, path, URL, base64 string, or bytes; got {type_name}"

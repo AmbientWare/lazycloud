@@ -13,6 +13,7 @@ import httpx
 from lazycloud.clients.api import (
     TRANSFER_ATTEMPTS,
     ApiClient,
+    _api_error,
     _query,
     is_transient,
     retry,
@@ -53,6 +54,7 @@ from lazycloud.contracts.api import (
     VolumeFilePage,
     VolumePage,
 )
+from lazycloud.control import valid_request
 from lazycloud.exceptions import ApiError, LocalFileChangedError, StorageTransferError
 
 _TRANSFER_TIMEOUT = httpx.Timeout(30.0, read=600.0, write=600.0)
@@ -80,7 +82,7 @@ class StorageClient:
             Volume,
             "POST",
             workspace_path(self.workspace, "volumes"),
-            body=CreateVolumeRequest(name=name),
+            body=valid_request(CreateVolumeRequest, name=name),
         )
 
     def delete_volume(self, name: str) -> None:
@@ -117,7 +119,9 @@ class StorageClient:
             VolumeFile,
             "POST",
             workspace_path(self.workspace, "volumes", volume, "files", "move"),
-            body=MoveVolumeFileRequest.model_validate({"from": source, "to": destination}),
+            body=valid_request(
+                MoveVolumeFileRequest.model_validate, {"from": source, "to": destination}
+            ),
         )
 
     def presign_volume_file(self, volume: str, request: PresignVolumeFileRequest) -> PresignedUrl:
@@ -200,7 +204,7 @@ class StorageClient:
         )
 
     def delete_artifacts(self, ids: Sequence[str]) -> list[str]:
-        request = DeleteArtifactsRequest(ids=list(ids))
+        request = valid_request(DeleteArtifactsRequest, ids=list(ids))
         return self.api._send(
             DeletedArtifacts,
             "POST",
@@ -231,7 +235,9 @@ class StorageClient:
         self.api._send(None, "DELETE", workspace_path(self.workspace, "queues", name))
 
     def put_queue_messages(self, name: str, messages: Sequence[bytes]) -> None:
-        request = PutQueueMessagesRequest(messages=[base64.b64encode(item) for item in messages])
+        request = valid_request(
+            PutQueueMessagesRequest, messages=[base64.b64encode(item) for item in messages]
+        )
         self.api._send(
             None, "POST", workspace_path(self.workspace, "queues", name, "messages"), body=request
         )
@@ -347,7 +353,11 @@ def _transfer(action: str, attempt: Callable[[], T]) -> T:
             transient=lambda exc: isinstance(exc, httpx.TransportError) or is_transient(exc),
             attempts=TRANSFER_ATTEMPTS,
         )
-    except (httpx.HTTPError, ApiError) as exc:
+    except ApiError as exc:
+        if exc.code is not None:
+            raise
+        raise StorageTransferError(action, str(exc)) from exc
+    except httpx.HTTPError as exc:
         raise StorageTransferError(action, str(exc) or type(exc).__name__) from exc
 
 
@@ -365,11 +375,7 @@ def _file_range(source: Path, offset: int, size: int) -> Iterator[bytes]:
 
 def _check_transfer(response: httpx.Response) -> None:
     if response.status_code >= 300:
-        raise ApiError(
-            status_code=response.status_code,
-            code=None,
-            message=response.text[:500],
-        )
+        raise _api_error(response)
 
 
 __all__ = [

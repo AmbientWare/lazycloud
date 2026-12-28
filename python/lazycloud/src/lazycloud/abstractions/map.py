@@ -7,7 +7,7 @@ from typing import Any
 
 from lazycloud.clients.api import pages
 from lazycloud.contracts.api import ErrorCode, SetMapEntryRequest
-from lazycloud.control import StorageObject
+from lazycloud.control import StorageObject, valid_request
 from lazycloud.exceptions import ApiError
 from lazycloud.values import decode_value, encode_value
 
@@ -37,7 +37,9 @@ class Map(StorageObject, MutableMapping[str, Any]):
         """Write a key that expires after `ttl` seconds, at most 7 days; 0 never expires."""
         if not 0 <= ttl <= MAX_MAP_TTL:
             raise ValueError(f"a map entry's ttl must be from 0 to {MAX_MAP_TTL} seconds")
-        request = SetMapEntryRequest(value=base64.b64encode(encode_value(value)), ttl_seconds=ttl)
+        request = valid_request(
+            SetMapEntryRequest, value=base64.b64encode(encode_value(value)), ttl_seconds=ttl
+        )
         self._client.set_map_entry(self.name, key, request)
 
     def get(self, key: str, default: Any = None) -> Any:

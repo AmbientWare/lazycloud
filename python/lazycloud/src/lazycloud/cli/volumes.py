@@ -16,7 +16,9 @@ from lazycloud.cli.components.errors import ClientError
 from lazycloud.cli.components.options import WorkspaceOption, YesOption
 from lazycloud.cli.components.output import emit, emit_deleted, emit_list, table
 from lazycloud.cli.components.prompts import confirm_destructive
+from lazycloud.contracts.api import ErrorCode
 from lazycloud.control import storage_client
+from lazycloud.exceptions import ApiError
 
 VOLUME_SCHEME = "lazycloud://"
 
@@ -25,6 +27,7 @@ volume_app = typer.Typer(help="Manage volumes and their files.")
 _VOLUME_PATH = "A path in a volume, as my-volume/data/a.csv."
 NameArgument = Annotated[str, typer.Argument(metavar="NAME", help="Name of the volume.")]
 PathArgument = Annotated[str, typer.Argument(metavar="PATH", help=_VOLUME_PATH)]
+_ONE_REMOTE = f"one side must be a volume path, written {VOLUME_SCHEME}my-volume/data"
 _EITHER_SIDE = f"A local path, or a volume path as {VOLUME_SCHEME}my-volume/data."
 
 
@@ -140,13 +143,28 @@ def volume_cp(
             ),
         )
         return
-    selected_destination = destination_remote or parse_remote_path(destination)
-    copied = _upload_to_remote(source, selected_destination, workspace=workspace)
+    if destination_remote is None:
+        if destination.startswith(("/", ".", "~")):
+            raise typer.BadParameter(f"{source} and {destination} are both local; {_ONE_REMOTE}")
+        destination_remote = parse_remote_path(destination)
+    try:
+        copied = _upload_to_remote(
+            source, destination_remote, into_folder=destination.endswith("/"), workspace=workspace
+        )
+    except ApiError as exc:
+        if exc.code is not ErrorCode.not_found:
+            raise
+        raise ClientError(
+            f"there is no volume named {destination_remote.volume_name}",
+            type="not_found",
+            title="Volume not found",
+            hint=f"`lazycloud volume create` makes one. For `volume cp`, {_ONE_REMOTE}.",
+        ) from exc
     emit(
         ctx,
-        payload={"source": source, "destination": selected_destination.full_path, "copied": copied},
+        payload={"source": source, "destination": destination_remote.full_path, "copied": copied},
         view=result_card(
-            {"destination": selected_destination.full_path, "files": len(copied)},
+            {"destination": destination_remote.full_path, "files": len(copied)},
             title="Upload complete",
             tone="success",
         ),
@@ -238,6 +256,7 @@ def _upload_to_remote(
     source: str,
     destination: RemoteVolumePath,
     *,
+    into_folder: bool,
     workspace: str | None,
 ) -> list[str]:
     matches = _local_matches(source)
@@ -246,7 +265,12 @@ def _upload_to_remote(
     copied: list[str] = []
     volume = Volume(destination.volume_name, workspace=workspace)
     for match in matches:
-        target = _upload_destination(match, destination, multiple=len(matches) > 1)
+        by_name = (
+            len(matches) > 1
+            or destination.relative_path == "."
+            or (into_folder and match.is_file())
+        )
+        target = PurePosixPath(destination.relative_path, match.name if by_name else "")
         for file in _files_of(match):
             path = str(PurePosixPath(target, file.relative_to(match)))
             volume.files.upload(file, path)
@@ -266,17 +290,6 @@ def _local_matches(source: str) -> list[Path]:
         return sorted(Path(item).resolve() for item in glob.glob(expanded, recursive=True))
     path = Path(expanded).resolve()
     return [path] if path.exists() else []
-
-
-def _upload_destination(
-    source: Path,
-    destination: RemoteVolumePath,
-    *,
-    multiple: bool,
-) -> str:
-    if multiple or destination.relative_path == ".":
-        return str(PurePosixPath(destination.relative_path, source.name))
-    return destination.relative_path
 
 
 def _download_destination(source: RemoteVolumePath, destination: str) -> Path:

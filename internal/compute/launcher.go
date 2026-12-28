@@ -24,6 +24,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/pick"
@@ -261,6 +262,7 @@ func walkPools(p Policy, h ClaimHostActionsRow, waiters []HostWaitersRow, in Off
 		need.Disks += int(w.Disks)
 		need.Preemptible = need.Preemptible || w.Preemptible
 		need.Region, need.Zone = cmp.Or(need.Region, w.Region), cmp.Or(need.Zone, w.Zone)
+		need.Processor = cmp.Or(need.Processor, cpu.Processor(w.Processor))
 		need.Read = cmp.Or(need.Read, VolumeReadOf(w.ReadRegion, w.ReadBytes))
 	}
 	hibernate, reserve := h.ReserveMode != nil && ReserveMode(*h.ReserveMode) == ReserveHibernate, h.ReserveMode != nil
@@ -316,7 +318,7 @@ func (c *Compute) movePool(ctx context.Context, h ClaimHostActionsRow, next Flee
 		n, err := q.MoveLaunchPool(ctx, MoveLaunchPoolParams{
 			ID: h.ID, Token: h.ActionToken, InstanceType: next.Type.Name, Region: next.Region,
 			AvailabilityZone: next.Zone, AvailabilityZoneID: next.ZoneID, HourlyMicros: &next.HourlyMicros,
-			CpuMillis: next.Usable.CPUMillis, MemoryBytes: next.Usable.MemoryBytes,
+			CpuMillis: next.Usable.CPUMillis, MemoryBytes: next.Usable.MemoryBytes, Processor: string(next.Type.Processor),
 			LeaseSeconds: lease.Seconds(),
 		})
 		if err != nil {

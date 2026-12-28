@@ -77,6 +77,14 @@ def cpus(cpu_millis: int) -> str:
     return f"{int(count) if count.is_integer() else count} CPU"
 
 
+def dollars(nanos: int, *, places: int = 2) -> str:
+    amount = nanos / 1_000_000_000
+    least: float = 10**-places
+    if 0 < amount < least:
+        return f"less than ${least:,.{places}f}"
+    return f"${amount:,.{places}f}"
+
+
 def duration(seconds: float) -> str:
     total = max(0, int(seconds))
     if total < 60:
@@ -123,6 +131,7 @@ def _flatten_fields(
 
 __all__ = [
     "cell",
+    "dollars",
     "duration",
     "fields",
     "label",

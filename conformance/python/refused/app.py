@@ -48,6 +48,10 @@ DEFINITIONS: dict[str, Callable[[], object]] = {
     "bucket_keys": lambda: function(
         volumes=[lazycloud.CloudBucket("assets", "/assets", access_key="KEY", secret_key="")]
     )(),
+    "volume_path": lambda: function(volumes=[lazycloud.Volume("assets", "assets")])(),
+    "bucket_path": lambda: function(
+        volumes=[lazycloud.CloudBucket("assets", "assets", access_key="KEY", secret_key="SECRET")]
+    )(),
     "root_disk": lambda: app.pod("server", disks=[lazycloud.Disk("state", mount_path="/")]),
     "gpu_model": function(gpu="T5"),
     "pod_name": lambda: app.pod("two words"),

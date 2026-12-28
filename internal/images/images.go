@@ -519,7 +519,7 @@ func (i *Images) upsert(ctx context.Context, q *Queries, workspace identity.Work
 func (i *Images) workspaceImage(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id string) (Image, error) {
 	row, err := q.WorkspaceImage(ctx, WorkspaceImageParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Image{}, ErrNotFound
+		return Image{}, apitypes.Missing(ErrNotFound, "image %s", id)
 	}
 	if err != nil {
 		return Image{}, fmt.Errorf("read image: %w", err)
@@ -551,7 +551,7 @@ func (i *Images) Get(ctx context.Context, workspace identity.WorkspaceID, id str
 func (i *Images) BuildSecrets(ctx context.Context, workspace identity.WorkspaceID, id string) ([]string, error) {
 	names, err := i.queries.WorkspaceImageBuildSecrets(ctx, WorkspaceImageBuildSecretsParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
+		return nil, apitypes.Missing(ErrNotFound, "image %s", id)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read image build secrets: %w", err)
@@ -641,7 +641,7 @@ func (i *Images) GetBuild(ctx context.Context, listener *database.Listener, work
 	for {
 		row, err := i.queries.WorkspaceBuild(ctx, WorkspaceBuildParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Build{}, ErrNotFound
+			return Build{}, apitypes.Missing(ErrNotFound, "image build %s", id)
 		}
 		if err != nil {
 			return Build{}, fmt.Errorf("read build: %w", err)
@@ -680,7 +680,7 @@ func (i *Images) StreamLogs(ctx context.Context, listener *database.Listener, wo
 	finished := func(ctx context.Context) (bool, error) {
 		build, err := i.queries.WorkspaceBuild(ctx, WorkspaceBuildParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, ErrNotFound
+			return false, apitypes.Missing(ErrNotFound, "image build %s", id)
 		}
 		if err != nil {
 			return false, fmt.Errorf("read build: %w", err)

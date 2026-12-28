@@ -2,6 +2,7 @@ package compute
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
@@ -13,6 +14,7 @@ import (
 type CatalogType struct {
 	Name          string
 	Architecture  string
+	Processor     cpu.Processor
 	Topology      cpu.Topology
 	MemoryBytes   int64
 	GPU           string
@@ -193,19 +195,46 @@ func rootDiskMicros(region string, gib, mibps int64) int64 {
 	return (gib*r.gp3GiBMonth + (mibps-baselineMiBps)*r.gp3MiBpsMonth + 719) / 720
 }
 
+func processorOf(instanceType string) cpu.Processor {
+	const amd, intel = "AuthenticAMD", "GenuineIntel"
+	family, size, _ := strings.Cut(instanceType, ".")
+	virtual := size != "metal"
+	switch family {
+	case "c6a", "m6a", "r6a", "g6", "gr6", "g6e", "p5": // Milan
+		return cpu.X86(amd, 25, 1, virtual)
+	case "g5": // Rome
+		return cpu.X86(amd, 23, 49, virtual)
+	case "c7i", "m7i", "r7i": // Sapphire Rapids
+		return cpu.X86(intel, 6, 143, virtual)
+	case "g7e": // Emerald Rapids
+		return cpu.X86(intel, 6, 207, virtual)
+	case "c6i": // Ice Lake
+		return cpu.X86(intel, 6, 106, virtual)
+	case "g4dn", "p4d": // Cascade Lake
+		return cpu.X86(intel, 6, 85, virtual)
+	case "r7g": // Graviton3
+		return cpu.ARM(0x41, 0xd40)
+	}
+	return ""
+}
+
 func FleetCatalog() []CatalogType {
 	cpuType := func(name string, vcpus int, memGiB int64, hibernates bool, prices [4]int64) CatalogType {
-		return CatalogType{Name: name, Architecture: "amd64", Topology: twoPerCore(vcpus), MemoryBytes: memGiB * gib, Hibernates: hibernates, prices: prices}
+		return CatalogType{
+			Name: name, Architecture: "amd64", Processor: processorOf(name), Topology: twoPerCore(vcpus), MemoryBytes: memGiB * gib,
+			Hibernates: hibernates, prices: prices,
+		}
 	}
 	gpu := func(name string, vcpus int, memGiB int64, model string, cards int, prices [4]int64) CatalogType {
 		return CatalogType{
-			Name: name, Architecture: "amd64", Topology: twoPerCore(vcpus), MemoryBytes: memGiB * gib, GPU: model, GPUCount: cards,
-			InstanceStore: true, prices: prices,
+			Name: name, Architecture: "amd64", Processor: processorOf(name), Topology: twoPerCore(vcpus), MemoryBytes: memGiB * gib,
+			GPU: model, GPUCount: cards, InstanceStore: true, prices: prices,
 		}
 	}
 	pool := func(name string, vcpus int, memGiB int64, ebs IOLimit, prices [4]int64) CatalogType {
 		return CatalogType{
-			Name: name, Architecture: "arm64", Topology: onePerCore(vcpus), MemoryBytes: memGiB * gib, DatabasePool: true, EBS: ebs, prices: prices,
+			Name: name, Architecture: "arm64", Processor: processorOf(name), Topology: onePerCore(vcpus), MemoryBytes: memGiB * gib,
+			DatabasePool: true, EBS: ebs, prices: prices,
 		}
 	}
 	return []CatalogType{

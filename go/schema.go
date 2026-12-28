@@ -88,6 +88,9 @@ func memberFields(f reflect.StructField) ([]field, error) {
 	default:
 		return nil, fmt.Errorf("the args tag %q is not position or rest", result.place)
 	}
+	if result.place == placeRest {
+		result.required = false
+	}
 	if name == "" {
 		result.name = f.Name
 	}
@@ -185,6 +188,17 @@ func isInteger(kind reflect.Kind) bool { return kind >= reflect.Int && kind <= r
 
 func isFloat(kind reflect.Kind) bool { return kind == reflect.Float32 || kind == reflect.Float64 }
 
+var errBytes = errors.New("bytes cannot be sent as JSON; put a file in a volume and pass its path")
+
+func refusingBytes() *json.Marshalers {
+	return json.MarshalToFunc(func(_ *jsontext.Encoder, value any) error {
+		if isBytes(reflect.TypeOf(value).Elem()) {
+			return errBytes
+		}
+		return errors.ErrUnsupported
+	})
+}
+
 type jsonSchema = map[string]any
 
 type schemaBuilder struct {
@@ -241,7 +255,7 @@ func (b *schemaBuilder) value(t reflect.Type, hints schemaHints) (jsonSchema, er
 		inner, err := b.value(t.Elem(), hints)
 		return jsonSchema{"anyOf": []jsonSchema{inner, {"type": "null"}}}, err
 	case isBytes(t):
-		return nil, errors.New("bytes cannot be sent as JSON; put a file in a volume and pass its path")
+		return nil, errBytes
 	case (kind == reflect.Slice || kind == reflect.Array) && !ownsJSON(t):
 		items, err := b.value(t.Elem(), hints)
 		schema := jsonSchema{"type": "array", "items": items}
@@ -397,8 +411,13 @@ func clientContract(in, out reflect.Type, describeResult func(reflect.Type) (jso
 	} else {
 		fields, err := structFields(in)
 		problems = append(problems, err)
+		fields, err = inCallOrder(fields)
+		problems = append(problems, err)
 		for _, f := range fields {
 			parameter, err := clientParameter(f)
+			if err == nil && parameter.Kind == api.Either && fields[0].place != placeByName {
+				parameter.Kind = api.Keyword
+			}
 			if err != nil {
 				problems = append(problems, fmt.Errorf("parameter %s: %w", f.name, err))
 			}
@@ -413,16 +432,41 @@ func clientContract(in, out reflect.Type, describeResult func(reflect.Type) (jso
 	return contract, errors.Join(problems...)
 }
 
+func inCallOrder(fields []field) ([]field, error) {
+	var placed, named []field
+	for _, f := range fields {
+		switch {
+		case f.place == placeByName:
+			named = append(named, f)
+		case len(placed) > 0 && placed[len(placed)-1].place == placeRest:
+			return nil, fmt.Errorf("parameter %s: the field tagged args:\"rest\" before it takes every position left", f.name)
+		case f.place == placeRest && (f.goType.Kind() != reflect.Slice || ownsJSON(f.goType)):
+			return nil, fmt.Errorf("parameter %s: a field tagged args:\"rest\" is a slice, not a %s", f.name, f.goType)
+		default:
+			placed = append(placed, f)
+		}
+	}
+	return slices.Concat(placed, named), nil
+}
+
 func clientParameter(f field) (api.ClientParameter, error) {
 	parameter := api.ClientParameter{Name: f.name, Required: f.required, Kind: api.Either}
-	schema, err := newSchemaBuilder().whole(f.goType, f.hints)
+	described := f.goType
+	switch f.place {
+	case placeByName:
+	case placeByPosition:
+		parameter.Kind = api.Positional
+	case placeRest:
+		parameter.Kind, parameter.Required, described = api.RestPositional, true, f.goType.Elem()
+	}
+	schema, err := newSchemaBuilder().whole(described, f.hints)
 	if err != nil {
 		return parameter, err
 	}
 	if parameter.JSONSchema, err = encodeSchema(schema); err != nil {
 		return parameter, err
 	}
-	if f.required {
+	if parameter.Required {
 		return parameter, nil
 	}
 	absent, err := f.absent()

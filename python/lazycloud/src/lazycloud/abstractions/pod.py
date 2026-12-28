@@ -5,8 +5,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from pydantic import ValidationError
-
 from lazycloud._shared.commands import command_words
 from lazycloud._shared.deployment_records import DEFAULT_POD_CPU
 from lazycloud._shared.deployments import DeploymentKind, workload_label
@@ -14,7 +12,7 @@ from lazycloud._shared.disks import DISK_ROOT_MOUNT_PATH, validate_disk_name
 from lazycloud.abstractions.deployable import Deployable, Preparable
 from lazycloud.abstractions.disk import Disk, disk_mounts
 from lazycloud.abstractions.metadata import OptionsDefinition, WorkloadOptions
-from lazycloud.control import WorkspaceObject
+from lazycloud.control import WorkspaceObject, valid_request
 from lazycloud.env import refuse_on_import
 from lazycloud.exceptions import ProgramError, SdkError
 
@@ -204,7 +202,6 @@ class Pod(Preparable, Deployable, ContainerOptions):
         It runs `release_id`, or else the working tree. `command` and `keep_warm` replace
         the pod's own; a `keep_warm` of -1 keeps it until it is stopped.
         """
-        from lazycloud._shared.options import option_problems
         from lazycloud.contracts.api import CreateInstanceRequest
 
         refuse_on_import("starting a pod")
@@ -219,10 +216,7 @@ class Pod(Preparable, Deployable, ContainerOptions):
             fields["command"] = words
         if keep_warm is not None:
             fields["keep_warm_seconds"] = keep_warm
-        try:
-            request = CreateInstanceRequest.model_validate(fields)
-        except ValidationError as exc:
-            raise ValueError(option_problems(exc)) from exc
+        request = valid_request(CreateInstanceRequest.model_validate, fields)
         client = self._client
         instance = client.create_instance(request)
         return PodInstance(

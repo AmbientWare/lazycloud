@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -40,8 +41,13 @@ func checkKind(spec apitypes.WorkloadSpec) error {
 	return nil
 }
 
+// RequestTimeout is the longest an HTTP request may wait for its answer to
+// start. Cloudflare, which every workload's address goes through, drops a
+// request that has none after 125 seconds.
+const RequestTimeout = 2 * time.Minute
+
 const (
-	httpTimeoutSeconds  = 180
+	httpTimeoutSeconds  = int(RequestTimeout / time.Second)
 	httpKeepWarmSeconds = 180
 	defaultRoute        = "/"
 	hostnameRouteKey    = "http_routes_hostname_key"
@@ -58,10 +64,10 @@ func resolveHTTP(spec apitypes.WorkloadSpec, out *apitypes.WorkloadSpec) error {
 	if !h.Kind.Valid() {
 		return invalidSpec(spec, fmt.Sprintf("unknown http kind %q", h.Kind))
 	}
-	if spec.TimeoutSeconds == nil {
-		out.TimeoutSeconds = new(httpTimeoutSeconds)
-	}
+	out.TimeoutSeconds = new(pick.Or(spec.TimeoutSeconds, httpTimeoutSeconds))
 	switch {
+	case *out.TimeoutSeconds > httpTimeoutSeconds:
+		return invalidSpec(spec, fmt.Sprintf("a request may take at most %d seconds; for longer work, stream the answer or call a function", httpTimeoutSeconds))
 	case spec.Cron != nil:
 		return invalidSpec(spec, "schedules apply to functions, not HTTP workloads")
 	case spec.InProcess != nil && *spec.InProcess:

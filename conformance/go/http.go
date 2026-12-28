@@ -139,6 +139,10 @@ var _ = app.Endpoint("reply", func(ctx context.Context, in replying) (any, error
 	switch in.Kind {
 	case "bytes":
 		return []byte("raw"), nil
+	case "signed":
+		request := lazycloud.Request(ctx)
+		body, err := io.ReadAll(request.Body)
+		return request.Header.Get("X-Signature") + " " + string(body), err
 	case "custom":
 		return lazycloud.Reply[string]{StatusCode: http.StatusCreated, Headers: http.Header{"X-Kind": {"custom"}, "content-type": {"text/html"}}, Body: "<p>"}, nil
 	case "created":

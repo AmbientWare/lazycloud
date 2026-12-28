@@ -55,6 +55,43 @@ func TestResumeAndUnchangedRedeployRestartAStoppedRelease(t *testing.T) {
 	}
 }
 
+func TestARedeployReplacesContainersHoldingOldSecrets(t *testing.T) {
+	t.Parallel()
+	pool, ws := fixture(t)
+	c := NewControl(pool)
+	dbtest.Exec(t, pool, `insert into secrets (workspace_id, name, key_id, wrapped_key, nonce, ciphertext, updated_at)
+values ($1, 'API_KEY', 'k', '\x00', '\x000000000000000000000000', '\x00', now() - interval '1 hour')`, uuid.UUID(ws))
+	spec := function("summarize")
+	spec.Secrets = &[]string{"API_KEY"}
+	release := deploy(t, c, ws, false, spec).Releases[0].Id
+	host := dbtest.NewHost(t, pool, 64000, 1<<36)
+	container := func(purpose string) uuid.UUID {
+		return dbtest.One[uuid.UUID](t, pool, `
+insert into containers (workspace_id, release_id, workload_id, purpose, state, host_id, slots, cpu_millis, memory_bytes, assigned_at)
+select $1, id, workload_id, $4, 'ready', $3, 1, 1000, 1 << 29, now() from releases where id = $2 returning id`, uuid.UUID(ws), release, host, purpose)
+	}
+	serving, shell := container("serve"), container("shell")
+	for _, step := range []struct {
+		name, change, want string
+	}{
+		{"with the secret unchanged", "", "ready"},
+		{"after the secret changed", "update secrets set updated_at = now()", "draining"},
+	} {
+		if step.change != "" {
+			dbtest.Exec(t, pool, step.change)
+		}
+		if again := deploy(t, c, ws, false, spec).Releases[0].Id; again != release {
+			t.Fatalf("a redeploy %s made release %s, want %s reused", step.name, again, release)
+		}
+		if state := dbtest.One[string](t, pool, "select state from containers where id = $1", serving); state != step.want {
+			t.Errorf("a redeploy %s left the container %s, want %s", step.name, state, step.want)
+		}
+		if state := dbtest.One[string](t, pool, "select state from containers where id = $1", shell); state != "ready" {
+			t.Errorf("a redeploy %s left the open shell %s", step.name, state)
+		}
+	}
+}
+
 func stopStarting(t *testing.T, pool *pgxpool.Pool, release uuid.UUID) {
 	t.Helper()
 	dbtest.Exec(t, pool, `

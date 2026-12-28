@@ -23,7 +23,7 @@ import (
 const maxWebhooks = 20
 
 // ErrNotFound means the workspace has no such webhook.
-var ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not found"}
+var ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "webhook not found"}
 
 // ErrLimit means the workspace already holds maxWebhooks webhooks.
 var ErrLimit error = &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf("a workspace holds at most %d webhooks", maxWebhooks)}

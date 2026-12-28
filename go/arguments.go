@@ -22,12 +22,22 @@ type callArguments struct {
 	query  map[string][]string
 }
 
-type invalidInputError struct{ message string }
+type invalidInputError struct {
+	message string
+	passing bool
+}
 
 func (e invalidInputError) Error() string { return e.message }
 
+// refusalOf is the runner's own refusal of a call's arguments, which arrives
+// bare; an error of a handler may wrap the refusal of a call it made.
+func refusalOf(err error) (invalidInputError, bool) {
+	refused, ok := err.(invalidInputError) //nolint:errorlint // A wrapped one is another call's.
+	return refused, ok
+}
+
 func invalidInput(format string, args ...any) error {
-	return invalidInputError{fmt.Sprintf(format, args...)}
+	return invalidInputError{message: fmt.Sprintf(format, args...)}
 }
 
 type handlerCall func(context.Context, callArguments) (any, error)
@@ -370,10 +380,12 @@ func argumentError(name string, err error) error {
 			message = "Input should be a valid " + typeName(semantic.GoType)
 		}
 	}
-	if invalid, ok := errors.AsType[invalidInputError](err); ok {
+	invalid, ok := errors.AsType[invalidInputError](err)
+	if ok {
 		message = invalid.message
 	}
-	return invalidInput("invalid argument %s: %s", path, message)
+	invalid.message = fmt.Sprintf("invalid argument %s: %s", path, message)
+	return invalid
 }
 
 func typeName(t reflect.Type) string {

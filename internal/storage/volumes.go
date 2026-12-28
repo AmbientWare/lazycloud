@@ -53,7 +53,7 @@ func (s *Storage) CreateVolume(ctx context.Context, workspace identity.Workspace
 func (s *Storage) GetVolume(ctx context.Context, workspace identity.WorkspaceID, name string) (apitypes.Volume, error) {
 	row, err := s.queries.ActiveVolume(ctx, ActiveVolumeParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.Volume{}, ErrNotFound
+		return apitypes.Volume{}, apitypes.Missing(ErrNotFound, "volume %s", name)
 	}
 	if err != nil {
 		return apitypes.Volume{}, fmt.Errorf("read volume: %w", err)
@@ -119,7 +119,7 @@ func (s *Storage) DeleteVolume(ctx context.Context, workspace identity.Workspace
 		q := s.queries.WithTx(tx)
 		id, err := q.LockActiveVolume(ctx, LockActiveVolumeParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "volume %s", name)
 		}
 		if err != nil {
 			return fmt.Errorf("lock volume: %w", err)
@@ -156,13 +156,10 @@ type Mount struct {
 
 // MountPath is where a volume spec mounts in the container.
 func MountPath(spec apitypes.VolumeMountSpec) string {
-	if spec.MountPath == nil || *spec.MountPath == "" {
+	if spec.MountPath == nil {
 		return path.Join(DefaultVolumeRoot, spec.Name)
 	}
-	if path.IsAbs(*spec.MountPath) {
-		return path.Clean(*spec.MountPath)
-	}
-	return path.Join(DefaultVolumeRoot, *spec.MountPath)
+	return path.Clean(*spec.MountPath)
 }
 
 // MountVolumes records that container mounts the platform volumes in specs,
@@ -219,7 +216,7 @@ func (s *Storage) MountVolumes(ctx context.Context, workspace identity.Workspace
 func (s *Storage) volumeFiles(ctx context.Context, workspace identity.WorkspaceID, name string) (bucketClient, string, error) {
 	row, err := s.queries.ActiveVolume(ctx, ActiveVolumeParams{WorkspaceID: uuid.UUID(workspace), Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return bucketClient{}, "", ErrNotFound
+		return bucketClient{}, "", apitypes.Missing(ErrNotFound, "volume %s", name)
 	}
 	if err != nil {
 		return bucketClient{}, "", fmt.Errorf("read volume: %w", err)
@@ -341,7 +338,7 @@ func (s *Storage) statKey(ctx context.Context, bucket bucketClient, prefix, rel 
 		return apitypes.VolumeFile{}, fmt.Errorf("stat volume directory: %w", err)
 	}
 	if len(out.Contents) == 0 {
-		return apitypes.VolumeFile{}, ErrNotFound
+		return apitypes.VolumeFile{}, apitypes.Missing(ErrNotFound, "file %s", rel)
 	}
 	return dirOut(rel), nil
 }
@@ -417,7 +414,7 @@ func (s *Storage) MoveVolumeFile(ctx context.Context, workspace identity.Workspa
 		return apitypes.VolumeFile{}, err
 	}
 	if len(objects) == 0 {
-		return apitypes.VolumeFile{}, ErrNotFound
+		return apitypes.VolumeFile{}, apitypes.Missing(ErrNotFound, "file %s", from)
 	}
 	keys := make([]string, len(objects))
 	for n, o := range objects {
@@ -559,8 +556,10 @@ func ValidateVolumes(specs []apitypes.VolumeMountSpec) error {
 				func(segment string) bool { return segment == "" || segment == "." || segment == ".." })) {
 				return apitypes.Invalid("cloud bucket %s: prefix %q must be key segments each ending in /, none empty, . or ..", spec.Name, p)
 			}
-			if _, err := CloudBucketLocation(*b); err != nil {
+			if _, err := CloudBucketLocation(*b); errors.Is(err, ErrNoRegion) {
 				return apitypes.Invalid("cloud bucket %s: name its region, or the endpoint of an S3-compatible store", spec.Name)
+			} else if err != nil {
+				return apitypes.Invalid("cloud bucket %s: %s", spec.Name, err)
 			}
 		}
 		target := MountPath(spec)

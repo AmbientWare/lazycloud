@@ -201,7 +201,7 @@ func (e *Execution) advanceTasks(ctx context.Context, tx pgx.Tx, live []liveOutc
 		switch {
 		case o.PlatformStopped || preempted && task.Preemptions+1 < MaxPreemptions:
 			requeue.DelaySeconds = append(requeue.DelaySeconds, 0)
-		case policy.Retries(failure.Kind, int(task.AttemptCount), int(task.MaxAttempts)):
+		case !failure.Final && policy.Retries(failure.Kind, int(task.AttemptCount), int(task.MaxAttempts)):
 			requeue.DelaySeconds = append(requeue.DelaySeconds, policy.NextAttemptDelay(int(task.AttemptCount)+1).Seconds())
 		default:
 			if preempted {

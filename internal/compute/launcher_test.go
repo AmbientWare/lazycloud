@@ -374,6 +374,22 @@ values ($1, $2, (select workload_id from releases where id = $2), 'pending', 1, 
 		}
 	})
 
+	t.Run("the next pool has the processor its waiter's snapshot was taken on", func(t *testing.T) {
+		t.Parallel()
+		o, emulator := refusedOnce(t)
+		spotQuote(t, o, "us-east-2", "use2-az1", "m7i.2xlarge", 100000)
+		spotQuote(t, o, "us-east-2", "use2-az2", "m6a.2xlarge", 110000)
+		spotQuote(t, o, "us-east-2", "use2-az2", "r7i.2xlarge", 150000)
+		host := requestedAs(t, o, "m7i.2xlarge", compute.MarketSpot, "holds_cpu_millis = 1000, holds_memory_bytes = 1::bigint << 30")
+		dev := newWorkspace(t, o.pool, "dev", newUser(t, o.pool, "alice@example.com"))
+		intel, _ := compute.CatalogTypeNamed("m7i.2xlarge")
+		waiting := pendingRestore(t, o.pool, dev, newRelease(t, o.pool, dev, `{}`), intel.Processor)
+		dbtest.Exec(t, o.pool, "update containers set capacity_host_id = $2, capacity_wait = 'provisioning' where id = $1", waiting, uuid.UUID(host))
+		if calls := moved(t, o, emulator); calls[1].Form.Get("InstanceType") != "r7i.2xlarge" {
+			t.Fatalf("moved to %q, want r7i.2xlarge over the cheaper type with another processor", pool(calls[1]))
+		}
+	})
+
 	t.Run("a rightsize tries only its own pool and keeps the host it would replace", func(t *testing.T) {
 		t.Parallel()
 		o, emulator := refusedOnce(t)

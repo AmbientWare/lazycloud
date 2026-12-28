@@ -32,7 +32,7 @@ func (v *volumes) bucketSpec(name string, group []*hostproto.VolumeMount) (mount
 	}
 	return mountSpec{
 		what: "the mount of cloud bucket " + b.GetBucket(), creds: creds, source: b.GetBucket() + ":" + shared, endpoint: b.GetEndpoint(), region: b.GetRegion(),
-		pathStyle: b.GetForcePathStyle(), readOnly: readOnly,
+		pathStyle: b.GetForcePathStyle(), readOnly: readOnly, usersBucket: true,
 	}, dirs, nil
 }
 

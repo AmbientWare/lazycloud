@@ -300,19 +300,45 @@ func TestRotatingACredentialReplacesTheContainersThatReceiveItsSecretsOnceItsNod
 	}
 }
 
-func TestACredentialIsNotDeletedWhileAWorkloadReceivesItsSecrets(t *testing.T) {
+func TestADatabaseKeepsTheSecretsADeployedWorkloadReceives(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	db := f.postgres()
-	if _, err := f.databases.CreateCredential(t.Context(), f.ws, db.ID, "reporting", databases.AccessReadOnly); err != nil {
-		t.Fatal(err)
+	of := func(credential databases.CredentialName) databases.CredentialSecrets {
+		return databases.SecretsOf("orders", credential)
 	}
-	f.receiving("api", databases.SecretsOf("orders", "reporting").URL)
-	var refused *apitypes.Error
-	if err := f.databases.DeleteCredential(t.Context(), f.ws, db.ID, "reporting"); !errors.As(err, &refused) || refused.Code != apitypes.Conflict {
-		t.Fatalf("delete: %v, want a conflict", err)
-	}
-	if c := f.credential(db, "reporting"); c.Name != "reporting" || !f.secretHeld(databases.SecretsOf("orders", "reporting").URL) {
-		t.Errorf("after the refused delete: %+v, want the credential and its URL secret kept", c)
+	for name, tc := range map[string]struct {
+		receives string
+		remove   func(*fixture, databases.ID) error
+	}{
+		"a credential deleted": {of("reporting").URL, func(f *fixture, id databases.ID) error {
+			return f.databases.DeleteCredential(f.t.Context(), f.ws, id, "reporting")
+		}},
+		"high availability turned off": {of("reporting").ReadURL, func(f *fixture, id databases.ID) error {
+			_, err := f.databases.Update(f.t.Context(), f.ws, id, databases.UpdateRequest{HighAvailability: new(false)})
+			return err
+		}},
+		"the database deleted": {of(databases.DefaultCredential).URL, func(f *fixture, id databases.ID) error {
+			_, err := f.databases.Delete(f.t.Context(), f.ws, id, false)
+			return err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			db := f.create(apitypes.Postgres, true)
+			if _, err := f.databases.CreateCredential(t.Context(), f.ws, db.ID, "reporting", databases.AccessReadOnly); err != nil {
+				t.Fatal(err)
+			}
+			f.receiving("api", tc.receives)
+			if err := tc.remove(f, db.ID); apitypes.CodeOf(err) != apitypes.Conflict {
+				t.Fatalf("got %v, want a conflict", err)
+			}
+			if got := f.get(db.ID); !got.HighAvailability || f.credential(db, "reporting").Name != "reporting" || !f.secretHeld(tc.receives) {
+				t.Errorf("after the refusal: %+v, want the database, its credential and the secret kept", got)
+			}
+			dbtest.Exec(t, f.pool, "update workloads set desired_state = 'deleted' where name = 'api'")
+			if err := tc.remove(f, db.ID); err != nil || f.secretHeld(tc.receives) {
+				t.Errorf("once no workload receives it: %v, and the secret is held %t; want it gone", err, f.secretHeld(tc.receives))
+			}
+		})
 	}
 }

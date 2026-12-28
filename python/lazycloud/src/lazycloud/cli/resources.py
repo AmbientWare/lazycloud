@@ -64,8 +64,10 @@ from lazycloud.control import (
     api_client,
     api_session,
     resolve_control_client_config,
+    valid_request,
     workloads_client,
 )
+from lazycloud.session.saving import save_snapshot
 from lazycloud.terminal import Terminal
 
 container_app = typer.Typer(help="Inspect and manage containers.")
@@ -169,7 +171,7 @@ def cloud_connect_aws(
     fields: dict[str, object] = {"account_id": account_id}
     if role_arn is not None:
         fields["role_arn"] = role_arn
-    response = _account().connect_aws(AwsConnectionRequest.model_validate(fields))
+    response = _account().connect_aws(valid_request(AwsConnectionRequest.model_validate, fields))
     _emit_authorization(ctx, response, title="AWS authorization required")
 
 
@@ -183,7 +185,9 @@ def cloud_reconnect(
 ) -> None:
     """Start replacement authorization for the connected account."""
     response = _account().reconnect_aws(
-        AwsReconnectRequest(role_arn=role_arn) if role_arn is not None else AwsReconnectRequest()
+        valid_request(AwsReconnectRequest, role_arn=role_arn)
+        if role_arn is not None
+        else AwsReconnectRequest()
     )
     _emit_authorization(ctx, response, title="Replacement authorization required")
 
@@ -598,7 +602,7 @@ def snapshot_create(
     workspace: WorkspaceOption = None,
 ) -> None:
     client = workloads_client(workspace)
-    snapshot = client.snapshot(parse_id(container_id, "CONTAINER_ID"))
+    snapshot = save_snapshot(client, parse_id(container_id, "CONTAINER_ID"))
     emit(
         ctx,
         payload=snapshot.model_dump(mode="json"),
@@ -686,7 +690,8 @@ def machine_update(
     serves: ServesOption,
 ) -> None:
     response = _account().update_machine(
-        machine, MachineUpdate.model_validate({"workspaces": list(dict.fromkeys(serves))})
+        machine,
+        valid_request(MachineUpdate.model_validate, {"workspaces": list(dict.fromkeys(serves))}),
     )
     emit(
         ctx,
@@ -752,8 +757,9 @@ def machine_join(
         raise typer.BadParameter("--service-manager and --service-name need --background")
 
     response = _account().join_command(
-        MachineJoinRequest.model_validate(
-            {"name": name, "workspaces": list(dict.fromkeys(serves)), "gpu": gpu or []}
+        valid_request(
+            MachineJoinRequest.model_validate,
+            {"name": name, "workspaces": list(dict.fromkeys(serves)), "gpu": gpu or []},
         )
     )
     command = build_machine_join_command(

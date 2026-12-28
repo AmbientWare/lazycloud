@@ -91,7 +91,8 @@ func TestRemotePrintsTheCallsOutputAndReturnsItsValue(t *testing.T) {
 			platform := newPlatform(t, routes)
 			var output bytes.Buffer
 			sum, err := add().Remote(WithRemoteOutput(t.Context(), &output), addInput{A: 1, B: 2})
-			if err != nil || sum != 3 || output.String() != "one\ntwo\n" {
+			printed, ended, _ := strings.Cut(output.String(), "✓")
+			if err != nil || sum != 3 || printed != "one\ntwo\n" || !strings.Contains(ended, taskNumber(1)+" succeeded") {
 				t.Fatalf("got %d, %v, output %q", sum, err, output.String())
 			}
 			runs := platform.calls(addRun)

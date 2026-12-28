@@ -35,7 +35,7 @@ func (q RangeQuery) width() time.Duration {
 func (o *Observability) WorkloadPerformance(ctx context.Context, ws identity.WorkspaceID, workload uuid.UUID, q RangeQuery) (apitypes.WorkloadPerformance, error) {
 	if _, err := o.queries.WorkloadInWorkspace(ctx, WorkloadInWorkspaceParams{ID: workload, WorkspaceID: uuid.UUID(ws)}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return apitypes.WorkloadPerformance{}, ErrNotFound
+			return apitypes.WorkloadPerformance{}, apitypes.Missing(ErrNotFound, "workload %s", workload)
 		}
 		return apitypes.WorkloadPerformance{}, fmt.Errorf("read workload: %w", err)
 	}

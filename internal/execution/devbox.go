@@ -44,13 +44,13 @@ func (e *Execution) PodView(ctx context.Context, workspace identity.WorkspaceID,
 		ID: workload, WorkspaceID: uuid.UUID(workspace), StartFailureLimit: StartFailureLimit,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PodView{}, ErrNotFound
+		return PodView{}, apitypes.Missing(ErrNotFound, "pod %s", workload)
 	}
 	if err != nil {
 		return PodView{}, fmt.Errorf("read pod: %w", err)
 	}
 	if row.Kind != string(apitypes.WorkloadKindPod) {
-		return PodView{}, ErrNotFound
+		return PodView{}, apitypes.Missing(ErrNotFound, "pod %s", workload)
 	}
 	out := PodView{
 		Workload: row.ID, Name: row.Name, App: row.AppName, Ambiguous: row.SameName > 1,

@@ -190,7 +190,10 @@ func (e *Execution) timeOutPending(ctx context.Context, logger *slog.Logger) err
 				return false, err
 			}
 			message := fmt.Sprintf("no machine that fits was available within %s", timeout)
-			if compute.CapacityWait(container.Wait) == compute.WaitQuota && container.Connected {
+			switch wait := compute.CapacityWait(container.Wait); {
+			case wait == compute.WaitProcessor:
+				message += "; " + wait.CustomerMessage()
+			case wait == compute.WaitQuota && container.Connected:
 				message += "; your AWS account's vCPU quota is reached, raise it in AWS Service Quotas, linked from your AWS connection"
 			}
 			return true, e.containerExited(ctx, tx, ContainerID(container.ID), ContainerExit{Reason: StopStartFailed, Message: message})

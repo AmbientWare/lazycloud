@@ -16,7 +16,7 @@ import (
 
 const responsesURL = "https://api.openai.com/v1/responses"
 
-var client = &http.Client{Timeout: 60 * time.Second}
+var client = &http.Client{Timeout: 40 * time.Second}
 
 type request struct {
 	Model        string    `json:"model"`

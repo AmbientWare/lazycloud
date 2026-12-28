@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -93,8 +94,8 @@ func TestDescribeReportsEveryDefinitionErrorAtOnce(t *testing.T) {
 		t.Fatal("a program with definition errors was described")
 	}
 	for _, workload := range []string{"takes_bytes", "takes_text", "bad_default", "two_images", "points", "hides", "never_runs", "box", "sends_files"} {
-		if !strings.Contains(stderr, `"`+workload+`"`) {
-			t.Errorf("no problem names %s", workload)
+		if !regexp.MustCompile(`program_test\.go:\d+: app demo, \w+ "` + workload + `"`).MatchString(stderr) {
+			t.Errorf("no problem names %s and its place", workload)
 		}
 	}
 	if t.Failed() {

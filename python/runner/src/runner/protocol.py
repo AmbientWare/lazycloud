@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from runner import routed_output
 from runner.handler_loading import load_handler
 from runner.hooks import run_startup_hooks, run_stop_hooks, run_task_hooks, startup_context
-from runner.invocation import invoke_handler
+from runner.invocation import call_handler, prepare_arguments, resolve
 from runner.protocol_models import (
     Arguments,
     Failed,
@@ -213,24 +213,30 @@ class _Attempts:
         started = time.monotonic()
         with task_context(invoke.task_id, root, invoke.deadline):
             run_task_hooks(self._hooks, LifecycleHookName.on_running, context)
+            accepted = False
             try:
-                args, kwargs = _decode_arguments(payload)
-                result = invoke_handler(self._handler, args, kwargs)
+                args, kwargs = prepare_arguments(self._handler, *_decode_arguments(payload))
+                accepted = True
+                result = resolve(call_handler(self._handler, args, kwargs))
                 encoded = _encode_result(result)
             except (KeyboardInterrupt, ProtocolError):
                 raise
             except BaseException as exc:
                 if invoke.deadline is not None and datetime.now(UTC) >= invoke.deadline:
                     return None
+                final = not accepted and isinstance(exc, InvalidInputError) and exc.lasting
                 failure = replace(
                     context,
                     duration=time.monotonic() - started,
                     error=exc,
-                    retrying=invoke.retry_on_error,
+                    retrying=invoke.retry_on_error and not final,
                 )
                 self._run_failure_hooks(failure)
                 failed = Failed(
-                    type="failed", attempt_id=invoke.attempt_id, error=_runner_error(exc)
+                    type="failed",
+                    attempt_id=invoke.attempt_id,
+                    error=_runner_error(exc),
+                    final=final,
                 )
                 return failed, b""
             done = replace(context, duration=time.monotonic() - started)

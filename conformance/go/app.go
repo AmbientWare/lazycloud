@@ -113,6 +113,20 @@ var _ = app.Function("defaults", func(_ context.Context, in optional) ([]*int, e
 	return []*int{&in.Required, &in.Valued, in.Nulled}, nil
 }, standard)
 
+type amounts struct {
+	Start  int   `json:"start" args:"position"`
+	Values []int `json:"values" args:"rest"`
+	Scale  int   `json:"scale" default:"1"`
+}
+
+var _ = app.Function("tally", func(_ context.Context, in amounts) (int, error) {
+	sum := in.Start
+	for _, value := range in.Values {
+		sum += value
+	}
+	return sum * in.Scale, nil
+}, standard)
+
 type given struct {
 	Whole  *int            `json:"whole,omitzero"`
 	Number *float64        `json:"number,omitzero"`
@@ -223,6 +237,10 @@ var pick = app.Function("pick", func(_ context.Context, in position) (int, error
 
 var _ = app.Function("opaque", func(context.Context, lazycloud.None) (any, error) { return func() {}, nil }, once)
 
+var _ = app.Function("hidden_bytes", func(context.Context, lazycloud.None) (any, error) {
+	return map[string]any{"thumbnails": []any{[]byte("raw")}}, nil
+}, once)
+
 type exit struct {
 	Code int `json:"code"`
 }
@@ -308,6 +326,13 @@ var _ = app.Function("unsteady", func(ctx context.Context, in unsteadiness) (str
 		OnRunning: report("on_running"), OnSuccess: report("on_success"), OnError: report("on_error"),
 		OnRetry: report("on_retry"), OnFailure: report("on_failure"), OnFinish: report("on_finish"),
 	},
+})
+
+var _ = app.Function("awaited", func(_ context.Context, in upload) (string, error) {
+	return hex.EncodeToString(in.File.Data), nil
+}, lazycloud.FunctionOptions{
+	Resources: small, KeepWarm: warm, Retries: new(1), RetryDelay: 10 * time.Millisecond,
+	Hooks: lazycloud.Hooks{OnRunning: report("on_running")},
 })
 
 var _ = app.Function("persistent", func(context.Context, lazycloud.None) (lazycloud.None, error) {

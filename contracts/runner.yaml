@@ -195,6 +195,12 @@ components:
         type: { type: string, enum: [failed] }
         attempt_id: { type: string }
         error: { $ref: "#/components/schemas/RunnerError" }
+        final:
+          description: >-
+            The handler does not accept the arguments, so no attempt can
+            succeed and none is retried.
+          type: boolean
+          default: false
 
     Output:
       description: >-

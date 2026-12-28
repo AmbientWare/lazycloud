@@ -80,7 +80,7 @@ class GitHub:
         params: dict[str, str] | None = None,
     ) -> httpx.Response:
         response = self._http.request(method, path, json=json, params=params)
-        if response.is_error:
+        if not response.is_success:
             raise GitHubError(f"GitHub answered {response.status_code}: {response.text[:500]}")
         return response
 

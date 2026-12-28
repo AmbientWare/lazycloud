@@ -128,6 +128,36 @@ def test_a_shell_waits_for_its_container_and_bridges_the_terminal(fake_api: Fake
         )
 
 
+@pytest.mark.parametrize("typed", [b"exit 4\n", b"exit 4", b""])
+def test_a_shell_whose_input_ends_is_told_so_until_it_exits(
+    fake_api: FakeApi, typed: bytes
+) -> None:
+    fake_api.route("POST", f"/v1/workspaces/team/containers/{CONTAINER}/connect")(
+        lambda _: json_reply(instance())
+    )
+    received = bytearray()
+
+    def handler(connection: ServerConnection) -> None:
+        while received.count(b"\x04") < 2:
+            message = connection.recv(timeout=30)
+            if isinstance(message, bytes):
+                received.extend(message)
+        connection.send(json.dumps({"type": "exit", "code": 4}))
+
+    script = [typed, b""] if typed else [b""]
+    with shell_server(handler) as (url, _):
+        status = shell_of_container(
+            workloads_client(None),
+            CONTAINER,
+            interactive=InteractiveShell(
+                connector=redirect_to(url), terminal=ScriptedTerminal(script)
+            ),
+        )
+
+    assert status == 4
+    assert bytes(received) == (b"exit 4\n" if typed else b"") + b"\x04\x04"
+
+
 @pytest.mark.parametrize("pressed", ["create", "wait"])
 def test_ctrl_c_before_a_standalone_shell_attaches_stops_its_container(
     fake_api: FakeApi, pressed: str

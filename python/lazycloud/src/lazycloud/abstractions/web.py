@@ -13,6 +13,7 @@ from lazycloud.abstractions.http_calls import (
     RequestTarget,
     Response,
     Via,
+    past_platform_timeout,
     send_to_workload,
 )
 from lazycloud.abstractions.http_workload import HttpDefinition, HttpOptions
@@ -126,7 +127,7 @@ class TargetedWeb:
             web._app,
             web.name,
             workspace=web._workspace,
-            timeout=web.timeout,
+            timeout=past_platform_timeout(web.timeout),
             target=self._target,
             authorized=web.authorized,
             method=method,

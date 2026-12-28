@@ -5,22 +5,29 @@ import (
 	jsonv2 "encoding/json/v2"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/AmbientWare/lazycloud-go/internal/api"
 )
 
 func encodeStored(kind, name string, value any) ([]byte, error) {
-	data, err := jsonv2.Marshal(value)
+	data, err := jsonv2.Marshal(value, jsonv2.WithMarshalers(refusingBytes()))
 	if err != nil {
 		return nil, fmt.Errorf("encode a value for %s %s: %w", kind, name, err)
 	}
 	return data, nil
 }
 
+const maxShownValueBytes = 4096
+
 func decodeStored[T any](kind, name string, data []byte) (T, error) {
 	var value T
 	if err := jsonv2.Unmarshal(data, &value, exactValues()); err != nil {
-		return value, fmt.Errorf("%s %s holds a value that is not a %T: %w", kind, name, value, err)
+		shown := strings.ToValidUTF8(string(data[:min(len(data), maxShownValueBytes)]), "")
+		if len(data) > maxShownValueBytes {
+			shown += fmt.Sprintf("... (%d bytes)", len(data))
+		}
+		return value, fmt.Errorf("%s %s holds a value that is not a %T: %w: %s", kind, name, value, err, shown)
 	}
 	return value, nil
 }
@@ -41,6 +48,7 @@ func (q Queue[T]) Put(ctx context.Context, value T) error {
 }
 
 // Pop removes and returns the oldest value, or false when the queue is empty.
+// One that is not a T is removed too; the error has the start of its JSON.
 func (q Queue[T]) Pop(ctx context.Context) (T, bool, error) {
 	return q.first(ctx, apiRequest{method: http.MethodPost, path: q.path("pop")})
 }

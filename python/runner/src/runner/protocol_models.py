@@ -82,6 +82,12 @@ class Failed(BaseModel):
     type: Literal["failed"]
     attempt_id: str
     error: RunnerError
+    final: Annotated[
+        bool,
+        Field(
+            description="The handler does not accept the arguments, so no attempt can succeed and none is retried."
+        ),
+    ] = False
 
 
 class Stream(StrEnum):

@@ -1,6 +1,7 @@
 -- name: LockContainer :one
 select c.id, c.release_id, c.image_build_id, c.state, c.host_id, c.volume_wait_at, c.volume_ready_at, c.ready_at, c.changes_sha256,
-       coalesce((select w.kind from workloads w where w.id = c.workload_id), '')::text as workload_kind
+       coalesce((select w.kind from workloads w where w.id = c.workload_id), '')::text as workload_kind,
+       (database_of(c.workload_id) is not null)::bool as database
 from containers c where c.id = @id
 for update of c;
 
@@ -30,14 +31,6 @@ update releases
 set start_failures = case when @final::bool then greatest(start_failures + 1, @start_failure_limit::int) else start_failures + 1 end
 where id = @id
 returning start_failures;
-
--- name: ClearServedDatabaseStartFailures :exec
-update releases r
-set start_failures = 0
-from containers c
-where c.id = @container_id and r.id = c.release_id and r.start_failures <> 0
-  and database_of(r.workload_id) is not null
-  and c.ready_at <= now() - make_interval(secs => @steady_seconds::float8);
 
 -- name: LockGivenUpReleases :many
 select r.id from releases r

@@ -146,7 +146,7 @@ a whole number in the currency's smallest unit, so 1,234.50 USD is `123450`.
 
 A [function](/concepts/functions) is code that runs in a cloud container.
 `read-invoice` takes the name you gave the file and the name it has in the
-volume. A failed call gets two more attempts, and the
+volume. A failed call gets one more attempt, and the
 [autoscaler](/concepts/scaling#more-containers) adds a container per four
 queued PDFs, up to five.
 
@@ -162,8 +162,8 @@ queued PDFs, up to five.
     concurrency=4,
     autoscaler=Autoscaler(max_containers=5, tasks_per_container=4),
     max_pending_tasks=2 * MAX_FOLDER_FILES,
-    timeout=90,
-    retries=2,
+    timeout=50,
+    retries=1,
     retry_delay=10,
     secrets=[OPENAI_API_KEY.name],
     volumes=[PDFS],
@@ -191,8 +191,8 @@ var readInvoice = app.Function("read-invoice", func(ctx context.Context, in read
 	Concurrency:     4,
 	Autoscaler:      &lazycloud.Autoscaler{MaxContainers: new(5), TasksPerContainer: 4},
 	MaxPendingTasks: 2 * maxFolderFiles,
-	Timeout:         90 * time.Second,
-	Retries:         new(2),
+	Timeout:         50 * time.Second,
+	Retries:         new(1),
 	RetryDelay:      10 * time.Second,
 	Secrets:         []string{openAIKey.Name},
 	Volumes:         []lazycloud.VolumeMount{pdfs},
@@ -324,7 +324,7 @@ affected.
 # invoice_reader/extract.py
 def extract_invoice(text: str) -> Invoice | None:
     """The invoice in the text, or None when the model says it is not an invoice."""
-    client = OpenAI(timeout=30, max_retries=1)
+    client = OpenAI(timeout=40, max_retries=1)
     try:
         response = client.responses.parse(
             model=MODEL,
@@ -491,8 +491,8 @@ func safeCell(text string) string {
 
 A [web app](/concepts/endpoints#serve-an-existing-fastapi-app) requires an access
 token by default, so the routes hold no auth code. The upload route makes a remote
-call to `read-invoice`, which runs the deployed function and waits for the row. The
-six-minute timeout leaves room for all three attempts.
+call to `read-invoice`, which runs the deployed function and waits for the row. Two
+minutes, the most a request may take, leave room for both attempts.
 
 <CodeGroup>
 
@@ -507,8 +507,8 @@ service = app.web(
     volumes=[PDFS],
     concurrency=8,
     keep_warm=60,
-    # An upload waits for every attempt of its read-invoice call.
-    timeout=360,
+    # An upload waits for both attempts of its read-invoice call.
+    timeout=120,
 )(api)
 ```
 
@@ -520,8 +520,8 @@ var _ = app.Web("invoices", web.New(rows, pdfs.Path(), readRemotely), lazycloud.
 	Volumes:     []lazycloud.VolumeMount{pdfs},
 	Concurrency: 8,
 	KeepWarm:    new(time.Minute),
-	// An upload waits for every attempt of its read-invoice call.
-	Timeout: 6 * time.Minute,
+	// An upload waits for both attempts of its read-invoice call.
+	Timeout: 2 * time.Minute,
 })
 ```
 

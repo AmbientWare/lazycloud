@@ -175,6 +175,7 @@ func targets(hosts []compute.HostCapacity) []string {
 func requirement(c PendingContainersRow) compute.Requirement {
 	return compute.Requirement{
 		Workspace: c.WorkspaceID, Connection: c.ConnectionID, Machine: c.Machine, Region: c.Region, Zone: c.Zone,
+		Processor:   cpu.Processor(c.Processor),
 		Preemptible: c.Preemptible, GPUs: c.Gpus, GPUCount: int(c.GpuCount),
 		CPUMillis: c.CpuMillis, MemoryBytes: c.MemoryBytes, Disks: int(c.Disks), Prefer: (*compute.HostID)(c.WarmDiskHost),
 		Read: compute.VolumeReadOf(c.ReadRegion, c.ReadBytes), Packs: c.Packs, Database: c.DatabaseID != nil,

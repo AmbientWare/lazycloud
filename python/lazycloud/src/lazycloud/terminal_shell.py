@@ -18,6 +18,9 @@ from lazycloud.exceptions import SdkError
 
 SHELL_DEFAULT_TERM = "xterm-256color"
 _MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+_END_OF_FILE = b"\x04"
+_FIRST_END_SECONDS = 0.25
+_MAX_END_SECONDS = 5.0
 
 
 class ShellWebSocket(Protocol):
@@ -55,9 +58,14 @@ class ShellTerminal(Protocol):
     def take_resize(self) -> bool: ...
 
 
+def _standard_input() -> int:
+    # A process started with its input closed has no stdin object.
+    return sys.stdin.fileno() if sys.stdin else os.open(os.devnull, os.O_RDONLY)
+
+
 @dataclass(slots=True)
 class LocalShellTerminal:
-    input_fd: int = field(default_factory=lambda: sys.stdin.fileno())
+    input_fd: int = field(default_factory=_standard_input)
     output_fd: int = field(default_factory=lambda: sys.stdout.fileno())
     _resize_requested: bool = field(default=False, init=False)
     _signal_exit_code: int | None = field(default=None, init=False)
@@ -103,11 +111,12 @@ class LocalShellTerminal:
         return (max(dimensions.columns, 1), max(dimensions.lines, 1))
 
     def read(self, timeout_seconds: float) -> bytes | None:
-        if os.name == "nt":
+        if os.name != "nt":
+            readable, _, _ = select.select([self.input_fd], [], [], timeout_seconds)
+            if not readable:
+                return None
+        elif os.isatty(self.input_fd):
             return self._read_windows(timeout_seconds)
-        readable, _, _ = select.select([self.input_fd], [], [], timeout_seconds)
-        if not readable:
-            return None
         return os.read(self.input_fd, 64 * 1024)
 
     def write(self, data: bytes) -> None:
@@ -195,7 +204,8 @@ class InteractiveShell:
 
     def _bridge(self, websocket: ShellWebSocket, check_health: Callable[[], None] | None) -> int:
         state = _ServerState()
-        input_open = True
+        ended: _EndedInput | None = None
+        last = b"\n"
         with self.terminal.activate():
             while state.exit_code is None:
                 if check_health is not None:
@@ -207,14 +217,17 @@ class InteractiveShell:
                     columns, rows = self.terminal.size()
                     message = json.dumps({"type": "resize", "cols": columns, "rows": rows})
                     self._send(websocket, message, state)
-                if input_open:
-                    data = self.terminal.read(self.poll_interval_seconds)
-                    if data == b"":
-                        input_open = False
-                    elif data:
-                        self._send(websocket, data, state)
-                else:
+                if ended is not None:
                     time.sleep(self.poll_interval_seconds)
+                    if ended.is_due():
+                        self._send(websocket, _END_OF_FILE, state)
+                elif data := self.terminal.read(self.poll_interval_seconds):
+                    self._send(websocket, data, state)
+                    last = data[-1:]
+                elif data is not None:
+                    ended = _EndedInput()
+                    if last not in b"\r\n":
+                        self._send(websocket, b"\n", state)
                 self._receive_available(websocket, state)
         return state.exit_code
 
@@ -243,6 +256,26 @@ class InteractiveShell:
         attached, self.on_attached = self.on_attached, None
         if attached is not None:
             attached()
+
+
+@dataclass(slots=True)
+class _EndedInput:
+    """When to type the end of file again.
+
+    A terminal cannot be closed for reading: each end of file ends one read, of whatever
+    program reads then, and is lost while the shell changes the terminal's mode.
+    """
+
+    pause: float = _FIRST_END_SECONDS
+    due: float = field(default_factory=time.monotonic)
+
+    def is_due(self) -> bool:
+        now = time.monotonic()
+        if now < self.due:
+            return False
+        self.due = now + self.pause
+        self.pause = min(self.pause * 2, _MAX_END_SECONDS)
+        return True
 
 
 @dataclass(slots=True)

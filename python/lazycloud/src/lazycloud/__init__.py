@@ -9,17 +9,16 @@ from lazycloud.progress import progress
 
 if TYPE_CHECKING:
     from lazycloud import schema
-    from lazycloud._shared.autoscaling import Autoscaler
     from lazycloud._shared.gpu import GpuType
     from lazycloud._shared.image_building.authoring import Architecture
     from lazycloud._shared.lifecycle import AttemptContext, StartupContext
     from lazycloud._shared.replies import Reply
+    from lazycloud._shared.requests import Request
     from lazycloud._shared.task_context import (
         current_root_task_id,
         current_task_deadline,
         current_task_id,
     )
-    from lazycloud._shared.tasks import Backoff, RetryKind, RetryPolicy
     from lazycloud.abstractions.app import App
     from lazycloud.abstractions.artifact import Artifact, SavedArtifact
     from lazycloud.abstractions.database import (
@@ -31,11 +30,12 @@ if TYPE_CHECKING:
         get_database_options,
     )
     from lazycloud.abstractions.disk import Disk, disks
-    from lazycloud.abstractions.endpoint import Endpoint, TargetedEndpoint
+    from lazycloud.abstractions.endpoint import Endpoint, TargetedEndpoint, current_request
     from lazycloud.abstractions.function import Function
     from lazycloud.abstractions.http_calls import Response, Via
     from lazycloud.abstractions.image import Image, ImageVerification, images
     from lazycloud.abstractions.map import MAX_MAP_TTL, Map
+    from lazycloud.abstractions.options import Autoscaler, Backoff, RetryKind, RetryPolicy
     from lazycloud.abstractions.pod import (
         Checkpoint,
         Container,
@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from lazycloud.abstractions.queue import Queue
     from lazycloud.abstractions.sandbox import (
         AsyncComposeStack,
+        AsyncSandbox,
         AsyncSandboxDocker,
         AsyncSandboxFiles,
         AsyncSandboxInstance,
@@ -56,6 +57,10 @@ if TYPE_CHECKING:
         SandboxFiles,
         SandboxInstance,
         SandboxProcess,
+        async_connect_sandbox,
+        async_delete_snapshot,
+        async_get_sandbox_stats,
+        async_sandboxes,
         connect_sandbox,
         delete_snapshot,
         get_sandbox_stats,
@@ -204,16 +209,15 @@ if TYPE_CHECKING:
     from lazycloud.terminal import remote_output
 
 _MODULES: dict[str, tuple[str, ...]] = {
-    "lazycloud._shared.autoscaling": ("Autoscaler",),
     "lazycloud._shared.gpu": ("GpuType",),
     "lazycloud._shared.image_building.authoring": ("Architecture",),
     "lazycloud._shared.lifecycle": ("AttemptContext", "StartupContext"),
+    "lazycloud._shared.requests": ("Request",),
     "lazycloud._shared.task_context": (
         "current_root_task_id",
         "current_task_deadline",
         "current_task_id",
     ),
-    "lazycloud._shared.tasks": ("Backoff", "RetryKind", "RetryPolicy"),
     "lazycloud.abstractions.app": ("App",),
     "lazycloud.abstractions.artifact": ("Artifact", "SavedArtifact"),
     "lazycloud.abstractions.database": (
@@ -225,16 +229,18 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "get_database_options",
     ),
     "lazycloud.abstractions.disk": ("Disk", "disks"),
-    "lazycloud.abstractions.endpoint": ("Endpoint", "TargetedEndpoint"),
+    "lazycloud.abstractions.endpoint": ("Endpoint", "TargetedEndpoint", "current_request"),
     "lazycloud.abstractions.function": ("Function",),
     "lazycloud._shared.replies": ("Reply",),
     "lazycloud.abstractions.http_calls": ("Response", "Via"),
     "lazycloud.abstractions.image": ("Image", "ImageVerification", "images"),
     "lazycloud.abstractions.map": ("MAX_MAP_TTL", "Map"),
+    "lazycloud.abstractions.options": ("Autoscaler", "Backoff", "RetryKind", "RetryPolicy"),
     "lazycloud.abstractions.pod": ("Checkpoint", "Container", "HealthCheck", "Pod", "PodInstance"),
     "lazycloud.abstractions.queue": ("Queue",),
     "lazycloud.abstractions.sandbox": (
         "AsyncComposeStack",
+        "AsyncSandbox",
         "AsyncSandboxDocker",
         "AsyncSandboxFiles",
         "AsyncSandboxInstance",
@@ -245,6 +251,10 @@ _MODULES: dict[str, tuple[str, ...]] = {
         "SandboxFiles",
         "SandboxInstance",
         "SandboxProcess",
+        "async_connect_sandbox",
+        "async_delete_snapshot",
+        "async_get_sandbox_stats",
+        "async_sandboxes",
         "connect_sandbox",
         "delete_snapshot",
         "get_sandbox_stats",
@@ -404,6 +414,7 @@ __all__ = [
     "ArtifactNotFoundError",
     "ArtifactState",
     "AsyncComposeStack",
+    "AsyncSandbox",
     "AsyncSandboxDocker",
     "AsyncSandboxFiles",
     "AsyncSandboxInstance",
@@ -507,6 +518,7 @@ __all__ = [
     "RemoteTaskError",
     "ReplacedFiles",
     "Reply",
+    "Request",
     "Response",
     "RetryKind",
     "RetryPolicy",
@@ -554,7 +566,12 @@ __all__ = [
     "WorkloadState",
     "Workloads",
     "WorkspaceNotFoundError",
+    "async_connect_sandbox",
+    "async_delete_snapshot",
+    "async_get_sandbox_stats",
+    "async_sandboxes",
     "connect_sandbox",
+    "current_request",
     "current_root_task_id",
     "current_task_deadline",
     "current_task_id",

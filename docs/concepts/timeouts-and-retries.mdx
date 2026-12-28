@@ -59,10 +59,12 @@ an attempt past its limit ends as a `timeout` failure, which the retry policy ca
 follow with another. A queued call also waits up to `timeout` for a
 container.
 
-Endpoints, web apps, and realtime handlers default to three minutes per request, and
-the limit covers both the wait for a free slot and the start of the answer. A
-request that gets no slot in time answers `503`, and one your code didn't answer in
-time `504`.
+Endpoints, web apps, and realtime handlers get two minutes per request, by default and
+at most. The limit covers the wait for a free slot and the start of the answer, and a
+request past it answers `503`, saying which of the two ran out. A
+[stream](/concepts/streaming#stream-a-response) that has started may run longer. For other
+long work, [submit it to a function](/concepts/functions#submit-work-in-the-background)
+and return its task ID.
 
 A function can see when its attempt ends, to save its progress or to skip work that
 won't fit:

@@ -17,7 +17,10 @@ log = logging.getLogger("hooked")
 log.addHandler(logging.StreamHandler(sys.stderr))
 log.setLevel(logging.INFO)
 
+from lazycloud import App
+from lazycloud._shared.errors import InvalidInputError
 from lazycloud._shared.task_context import current_task_deadline
+from lazycloud.schema import File, Schema
 
 
 def record(ctx):
@@ -31,6 +34,19 @@ def time_left(ctx=None):
 
 def overrun():
     raise TimeoutError("noticed the deadline")
+
+
+def told(ctx):
+    print("retrying" if ctx.retrying else "ended")
+
+
+def counted(count: int):
+    raise InvalidInputError("a call this handler made was refused")
+
+
+@App("hooked").function(inputs=Schema({"file": File()}))
+def opened(file):
+    pass
 
 
 def loud():
@@ -105,3 +121,26 @@ def test_a_logger_set_up_at_import_and_raw_bytes_reach_their_attempts_output(
 
     assert output == {"stdout": b"raw bytes\n", "stderr": b"logged\n"}
     assert runner.receive()[0]["type"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    ("handler", "args", "final"),
+    [
+        ("counted", ["many"], True),
+        ("counted", [], True),
+        ("opened", [3], True),
+        ("opened", ["http://127.0.0.1:1/report.csv"], False),
+        ("counted", [3], False),
+    ],
+)
+def test_only_arguments_the_handler_can_never_take_end_the_task_at_once(
+    workdir: Path, start_runner: StartRunner, handler: str, args: list[object], final: bool
+) -> None:
+    runner = start_runner(workdir)
+    _load(runner, f"hooked:{handler}", hooks={"on_error": ["hooked:told"]})
+
+    _invoke(runner, "a", args, retry_on_error=True)
+
+    header, _ = runner.receive()
+    assert (header["type"], header["final"]) == ("failed", final)
+    assert runner.close()[1].split() == ["ended" if final else "retrying"]

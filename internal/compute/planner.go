@@ -45,9 +45,10 @@ const (
 	WaitReturning    CapacityWait = "returning"
 	WaitCooldown     CapacityWait = "cooldown"
 	// WaitQuota means the vCPU quotas leave no room for an offer that could.
-	WaitQuota   CapacityWait = "quota"
-	WaitMargin  CapacityWait = "margin"
-	WaitNoOffer CapacityWait = "no_offer"
+	WaitQuota     CapacityWait = "quota"
+	WaitMargin    CapacityWait = "margin"
+	WaitProcessor CapacityWait = "processor"
+	WaitNoOffer   CapacityWait = "no_offer"
 )
 
 func (w CapacityWait) OperatorMessage() string {
@@ -74,17 +75,22 @@ func (w CapacityWait) OperatorMessage() string {
 		return "vCPU quota reached"
 	case WaitMargin:
 		return "no offer keeps the purchase margin"
+	case WaitProcessor:
+		return "no type has the processor its memory snapshot was taken on"
 	case WaitNoOffer:
 	}
 	return "no offer fits"
 }
 
 func (w CapacityWait) CustomerMessage() string {
-	if w == WaitNone {
+	switch w {
+	case WaitNone:
 		return ""
-	}
-	if w == WaitProvisioning {
+	case WaitProvisioning:
 		return "a machine is starting for it"
+	case WaitProcessor:
+		return "a memory snapshot restores only on the kind of processor it was taken on, and no machine it may run on has one"
+	case WaitLimit, WaitBatch, WaitDeferred, WaitDemand, WaitKeep, WaitReturning, WaitCooldown, WaitQuota, WaitMargin, WaitNoOffer:
 	}
 	return "no machine that fits is available yet"
 }
@@ -228,26 +234,27 @@ type fleetWrites struct {
 }
 
 type requestedHost struct {
-	ID                 uuid.UUID    `json:"id"`
-	Kind               HostKind     `json:"kind"`
-	ConnectionID       *uuid.UUID   `json:"connection_id"`
-	CPUMillis          cpu.Millis   `json:"cpu_millis"`
-	MemoryBytes        int64        `json:"memory_bytes"`
-	GPUType            string       `json:"gpu_type"`
-	GPUCount           int          `json:"gpu_count"`
-	Region             string       `json:"region"`
-	AvailabilityZone   string       `json:"availability_zone"`
-	AvailabilityZoneID string       `json:"availability_zone_id"`
-	InstanceType       string       `json:"instance_type"`
-	Market             Market       `json:"market"`
-	HourlyMicros       int64        `json:"hourly_micros"`
-	ReserveMode        *ReserveMode `json:"reserve_mode"`
-	Replaces           *uuid.UUID   `json:"replaces"`
-	HoldsCPUMillis     *cpu.Millis  `json:"holds_cpu_millis"`
-	HoldsMemoryBytes   *int64       `json:"holds_memory_bytes"`
-	HoldsDisks         *int         `json:"holds_disks"`
-	MarginWaived       bool         `json:"margin_waived"`
-	DatabasePool       bool         `json:"database_pool"`
+	ID                 uuid.UUID     `json:"id"`
+	Kind               HostKind      `json:"kind"`
+	ConnectionID       *uuid.UUID    `json:"connection_id"`
+	CPUMillis          cpu.Millis    `json:"cpu_millis"`
+	MemoryBytes        int64         `json:"memory_bytes"`
+	GPUType            string        `json:"gpu_type"`
+	GPUCount           int           `json:"gpu_count"`
+	Processor          cpu.Processor `json:"processor"`
+	Region             string        `json:"region"`
+	AvailabilityZone   string        `json:"availability_zone"`
+	AvailabilityZoneID string        `json:"availability_zone_id"`
+	InstanceType       string        `json:"instance_type"`
+	Market             Market        `json:"market"`
+	HourlyMicros       int64         `json:"hourly_micros"`
+	ReserveMode        *ReserveMode  `json:"reserve_mode"`
+	Replaces           *uuid.UUID    `json:"replaces"`
+	HoldsCPUMillis     *cpu.Millis   `json:"holds_cpu_millis"`
+	HoldsMemoryBytes   *int64        `json:"holds_memory_bytes"`
+	HoldsDisks         *int          `json:"holds_disks"`
+	MarginWaived       bool          `json:"margin_waived"`
+	DatabasePool       bool          `json:"database_pool"`
 }
 
 type coolRow struct {
@@ -391,7 +398,8 @@ func planOwner(p Policy, s FleetSnapshot, cooldown time.Duration) (FleetPlan, []
 			}
 			h := s.Hosts[i]
 			missed := OfferCooldown{Region: h.Region, InstanceType: h.InstanceType, Market: h.Market, Until: s.Now.Add(cooldown)}
-			if !h.Usable.Covers(reservedShape(g.Need)) && !slices.ContainsFunc(cools, func(o OfferCooldown) bool { return o == missed }) {
+			misses := !h.Usable.Covers(reservedShape(g.Need)) || !g.Need.runsOn(h.Processor)
+			if misses && !slices.ContainsFunc(cools, func(o OfferCooldown) bool { return o == missed }) {
 				cools = append(cools, missed)
 			}
 		}
@@ -455,7 +463,7 @@ func (ps *fleetPass) apply(plan FleetPlan, acct account) (map[int]uuid.UUID, err
 func requested(id uuid.UUID, acct account, o FleetOffer, a FleetAction) requestedHost {
 	h := requestedHost{
 		ID: id, Kind: acct.kind(), ConnectionID: acct.connection, CPUMillis: o.Usable.CPUMillis, MemoryBytes: o.Usable.MemoryBytes,
-		GPUType: o.Type.GPU, GPUCount: o.Type.GPUCount, Region: o.Region, AvailabilityZone: o.Zone, AvailabilityZoneID: o.ZoneID,
+		GPUType: o.Type.GPU, GPUCount: o.Type.GPUCount, Processor: o.Type.Processor, Region: o.Region, AvailabilityZone: o.Zone, AvailabilityZoneID: o.ZoneID,
 		InstanceType: o.Type.Name, Market: o.Market, HourlyMicros: o.HourlyMicros, MarginWaived: a.Reason == ReasonSpotWait,
 	}
 	if !a.Holds.Empty() {

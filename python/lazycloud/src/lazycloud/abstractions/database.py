@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, ClassVar, Literal, TypeAlias
 
 from lazycloud._shared.disks import DISK_NAME_PATTERN
 from lazycloud._shared.resources import parse_mebibytes
-from lazycloud.control import databases_client
+from lazycloud.control import databases_client, valid_request
 from lazycloud.exceptions import (
     ConfigurationError,
     DatabaseNotFoundError,
@@ -74,7 +74,7 @@ def database_request(
         DatabaseMode,
     )
 
-    request = CreateDatabaseRequest(name=name, size=size)
+    request = valid_request(CreateDatabaseRequest, name=name, size=size)
     if disk_gib is not None:
         request.disk_gib = disk_gib
     if high_availability:
@@ -116,7 +116,7 @@ def database_update_request(
         raise ValueError(
             "a database update names a size, disk, disk_limit, high_availability or public"
         )
-    return UpdateDatabaseRequest.model_validate(changes)
+    return valid_request(UpdateDatabaseRequest.model_validate, changes)
 
 
 def status_text(database: api.Database) -> str:
@@ -471,7 +471,9 @@ class DatabaseDeclaration:
 def credential_request(name: str, access: str) -> api.CreateDatabaseCredentialRequest:
     from lazycloud.contracts.api import CreateDatabaseCredentialRequest
 
-    return CreateDatabaseCredentialRequest.model_validate({"name": name, "access": access})
+    return valid_request(
+        CreateDatabaseCredentialRequest.model_validate, {"name": name, "access": access}
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -633,7 +635,11 @@ def wait_ready(
                     f"after {timeout:g} seconds"
                 )
             step.update(f"{database.name} · {status_text(database)}")
-            time.sleep(READY_POLL_SECONDS)
+            time.sleep(
+                READY_POLL_SECONDS
+                if deadline is None
+                else min(READY_POLL_SECONDS, max(0.0, deadline - time.monotonic()))
+            )
             database = retry_transient(
                 lambda: client.get_database(database_id),
                 seconds=TRANSIENT_BUDGET_SECONDS

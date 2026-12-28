@@ -209,12 +209,12 @@ function SandboxActions({ record }: { record: Schemas["Container"] }) {
       />
       {image.data ? (
         <span className="flex basis-full items-center justify-end gap-1 text-xs text-muted-foreground">
-          Image <CopyId value={image.data.image_id} />
+          Image <CopyId value={image.data} />
         </span>
       ) : null}
       {memory.data ? (
         <span className="flex basis-full items-center justify-end gap-1 text-xs text-muted-foreground">
-          Snapshot <CopyId value={memory.data.id} />
+          Snapshot <CopyId value={memory.data} />
         </span>
       ) : null}
       <ActionError error={actionError} className="basis-full text-right" />

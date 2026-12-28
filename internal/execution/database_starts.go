@@ -18,21 +18,7 @@ const (
 	// cleanly before its container is killed.
 	DatabaseStopGrace   = 2 * time.Minute
 	databaseDrainMargin = time.Minute
-	databaseSteadyAfter = 10 * time.Minute
 )
-
-func (e *Execution) clearServedDatabaseStartFailures(ctx context.Context, q *Queries, row LockContainerRow) error {
-	if row.ReadyAt == nil {
-		return nil
-	}
-	err := q.ClearServedDatabaseStartFailures(ctx, ClearServedDatabaseStartFailuresParams{
-		ContainerID: row.ID, SteadySeconds: databaseSteadyAfter.Seconds(),
-	})
-	if err != nil {
-		return fmt.Errorf("clear a served database's start failures: %w", err)
-	}
-	return nil
-}
 
 // StartHoldKind is why a database's next container is not ready.
 type StartHoldKind string

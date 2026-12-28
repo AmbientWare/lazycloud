@@ -20,7 +20,7 @@ const maxCallGraph = 2000
 func (o *Observability) TaskCallGraph(ctx context.Context, ws identity.WorkspaceID, id execution.TaskID) (apitypes.TaskCallGraph, error) {
 	root, err := o.queries.TaskRoot(ctx, TaskRootParams{ID: uuid.UUID(id), WorkspaceID: uuid.UUID(ws)})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.TaskCallGraph{}, ErrNotFound
+		return apitypes.TaskCallGraph{}, apitypes.Missing(ErrNotFound, "task %s", id)
 	}
 	if err != nil {
 		return apitypes.TaskCallGraph{}, fmt.Errorf("read task root: %w", err)

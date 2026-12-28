@@ -118,8 +118,10 @@ func (e *Execution) ApplyReport(ctx context.Context, host compute.HostID, report
 			}
 			if state == ContainerStarting && !row.buildContainer() {
 				release := *row.ReleaseID
-				if err := q.ResetStartFailures(ctx, release); err != nil {
-					return fmt.Errorf("reset start failures: %w", err)
+				if !row.pod() {
+					if err := q.ResetStartFailures(ctx, release); err != nil {
+						return fmt.Errorf("reset start failures: %w", err)
+					}
 				}
 				if err := database.Notify(ctx, tx, database.ChannelExecution, release.String()); err != nil {
 					return err
@@ -169,7 +171,7 @@ func (e *Execution) drainUnhealthy(ctx context.Context, tx pgx.Tx, row LockConta
 	if err != nil {
 		return fmt.Errorf("drain unhealthy container: %w", err)
 	}
-	if err := e.clearServedDatabaseStartFailures(ctx, q, row); err != nil {
+	if err := clearFailuresOfStarted(ctx, q, row); err != nil {
 		return err
 	}
 	if _, err := q.CountStartFailure(ctx, CountStartFailureParams{ID: *row.ReleaseID, StartFailureLimit: StartFailureLimit}); err != nil {

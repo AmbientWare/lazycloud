@@ -17,7 +17,10 @@ import (
 
 const resendURL = "https://api.resend.com/emails"
 
-var client = &http.Client{Timeout: 20 * time.Second}
+var client = &http.Client{
+	Timeout:       20 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // Email sends through Resend.
 type Email struct {
@@ -82,7 +85,7 @@ func post(ctx context.Context, address string, header http.Header, message any) 
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode >= http.StatusBadRequest {
+	if response.StatusCode < 200 || response.StatusCode > 299 {
 		reason, _ := io.ReadAll(io.LimitReader(response.Body, 200))
 		return fmt.Errorf("it answered %d: %s", response.StatusCode, reason)
 	}

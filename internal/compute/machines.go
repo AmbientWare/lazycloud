@@ -242,7 +242,7 @@ func (c *Compute) WorkspaceMachines(ctx context.Context, workspace identity.Work
 func (c *Compute) machine(ctx context.Context, id HostID) (Machine, error) {
 	row, err := c.queries.MachineByID(ctx, uuid.UUID(id))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Machine{}, ErrNotFound
+		return Machine{}, apitypes.Missing(ErrNotFound, "machine %s", uuid.UUID(id))
 	}
 	if err != nil {
 		return Machine{}, fmt.Errorf("read machine: %w", err)

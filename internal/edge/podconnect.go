@@ -75,7 +75,7 @@ func (s *Server) ConnectPod(stream grpc.BidiStreamingServer[hostproto.PodConnect
 	if err != nil {
 		return podConnectError(err)
 	}
-	container, podHost, err := e.podContainer(ctx, target, time.Now().Add(PodConnectTimeout))
+	container, podHost, err := e.podContainer(ctx, target, time.Now().Add(podConnectTimeout))
 	if err != nil {
 		return podConnectError(err)
 	}

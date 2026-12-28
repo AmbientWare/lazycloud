@@ -1,6 +1,6 @@
 -- name: LockSnapshotSource :one
 select c.id, c.host_id, c.release_id::uuid as release_id, c.state, c.purpose, w.kind, r.spec,
-       h.checkpoints as host_checkpoints
+       h.checkpoints as host_checkpoints, h.processor as host_processor
 from containers c
 join releases r on r.id = c.release_id
 join workloads w on w.id = r.workload_id
@@ -9,8 +9,9 @@ where c.id = @id and c.workspace_id = @workspace_id
 for share of c;
 
 -- name: InsertSnapshot :one
-insert into memory_snapshots (id, workspace_id, release_id, container_id, automatic, state, traceparent)
-values (coalesce(sqlc.narg('id')::uuid, uuidv7()), @workspace_id, @release_id, @container_id, @automatic, 'pending', sqlc.narg('traceparent')::text)
+insert into memory_snapshots (id, workspace_id, release_id, container_id, automatic, state, traceparent, processor)
+values (coalesce(sqlc.narg('id')::uuid, uuidv7()), @workspace_id, @release_id, @container_id, @automatic, 'pending', sqlc.narg('traceparent')::text,
+        sqlc.narg('processor'))
 returning id, created_at;
 
 -- name: SnapshotView :one
@@ -48,12 +49,12 @@ where s.id in (
 returning s.id;
 
 -- name: TakeAutomaticSnapshots :many
-insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, failure, finished_at, traceparent)
-select distinct on (c.release_id) c.workspace_id, c.release_id, c.id, true,
+insert into memory_snapshots (workspace_id, release_id, container_id, automatic, state, failure, finished_at, traceparent, processor)
+select distinct on (c.release_id, h.processor) c.workspace_id, c.release_id, c.id, true,
        case when h.checkpoints is false then 'failed' else 'pending' end,
        case when h.checkpoints is false then @host_cannot::text end,
        case when h.checkpoints is false then now() end,
-       sqlc.narg('traceparent')::text
+       sqlc.narg('traceparent')::text, h.processor
 from containers c
 join releases r on r.id = c.release_id
 join hosts h on h.id = c.host_id
@@ -63,18 +64,21 @@ where c.state = 'ready' and c.purpose = 'serve' and r.spec ? 'checkpoint'
   and not exists (
       select 1 from memory_snapshots s
       where s.release_id = c.release_id and s.automatic
-        and (s.state <> 'failed' or (h.checkpoints is false and s.container_id = c.id))
+        and (s.state <> 'failed' and s.processor is not distinct from h.processor
+             or h.checkpoints is false and s.container_id = c.id)
   )
-order by c.release_id, (h.checkpoints is false), c.ready_at, c.id
+order by c.release_id, h.processor, (h.checkpoints is false), c.ready_at, c.id
 limit 100
-on conflict (release_id) where automatic and state <> 'failed' do nothing
+on conflict (release_id, processor) where automatic and state <> 'failed' do nothing
 returning container_id::uuid as container_id, state, (select h.host_id from containers h where h.id = container_id)::uuid as host_id;
 
 -- name: RestoreSnapshot :one
 select s.id, s.sha256::text as sha256, s.automatic, s.workspace_id
 from containers c
+left join hosts h on h.id = c.host_id
 join memory_snapshots s on s.id = c.snapshot_id
     or (c.snapshot_id is null and c.purpose = 'serve' and s.release_id = c.release_id and s.automatic
+        and s.processor is not distinct from h.processor
         and not exists (select 1 from previews p where p.release_id = c.release_id and p.changes_sha256 is not null))
 where c.id = @container_id and s.state = 'available'
 order by (s.id = c.snapshot_id) desc, s.created_at desc
@@ -85,7 +89,7 @@ update memory_snapshots set state = 'failed', failure = 'restore failed: ' || @r
 where id = @id and automatic and state = 'available';
 
 -- name: SnapshotOfWorkspace :one
-select s.id, s.release_id, s.state from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id
+select s.id, s.release_id, s.state, coalesce(s.processor, '')::text as processor from memory_snapshots s where s.id = @id and s.workspace_id = @workspace_id
 for share of s;
 
 -- name: LockSnapshot :exec
@@ -135,7 +139,7 @@ where f.id = @id and f.state = 'publishing' and c.id = f.container_id and c.id =
 returning f.id, f.workspace_id;
 
 -- name: FilesystemImageView :one
-select state, image_id, failure from filesystem_images where id = @id;
+select id, workspace_id, state, image_id, failure from filesystem_images where id = @id;
 
 -- name: FailStaleFilesystemImages :many
 update filesystem_images f

@@ -2,6 +2,7 @@ package lazycloud
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/hex"
@@ -20,8 +21,10 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -31,9 +34,14 @@ import (
 const (
 	maxEndpointBody       = 16 << 20
 	maxRealtimeMessage    = 16 << 20
+	maxCloseReasonBytes   = 123 // RFC 6455, section 5.5.
 	waitingMessages       = 16
 	idleConnectionTimeout = 10 * time.Minute
-	requestHeaderTimeout  = 30 * time.Second
+	// Proxies on the way drop a connection that carries nothing. These are the
+	// times the Python runner's server uses.
+	pingInterval         = 20 * time.Second
+	pingTimeout          = 20 * time.Second
+	requestHeaderTimeout = 30 * time.Second
 )
 
 func serveHTTP(c *connection, work loadedWork, kind runnerproto.HttpKind, listener net.Listener) (int, error) {
@@ -172,8 +180,8 @@ func logFailure(ctx context.Context, err error) {
 type requestKey struct{}
 
 // Request is the HTTP request an endpoint answers, or the one that opened a
-// realtime handler's connection: its headers, path and query. An endpoint's
-// body was read into the handler's input. It is nil in any other context.
+// realtime handler's connection. Its Body holds an endpoint's body as it was
+// sent, which a signature is checked against. It is nil in any other context.
 func Request(ctx context.Context) *http.Request {
 	request, _ := ctx.Value(requestKey{}).(*http.Request)
 	return request
@@ -214,7 +222,7 @@ func answer(r *http.Request, call handlerCall) (int, http.Header, []byte) {
 		header = withContentType(header, contentType)
 		return body, err
 	})
-	if invalid, ok := err.(invalidInputError); ok { //nolint:errorlint // A handler's own error may wrap one from a call it made.
+	if invalid, ok := refusalOf(err); ok {
 		return errorResponse(http.StatusBadRequest, invalid.message)
 	}
 	if err != nil {
@@ -266,6 +274,7 @@ func requestArguments(r *http.Request) (callArguments, error) {
 	if len(body) > maxEndpointBody {
 		return arguments, fmt.Errorf("request body exceeds %d bytes", maxEndpointBody)
 	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	if len(body) > 0 {
 		payload := jsontext.Value(body)
 		if !payload.IsValid() {
@@ -367,7 +376,9 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 		sending, unsendable := context.WithCancel(peer)
 		defer unsendable()
 		messages := make(chan []byte, waitingMessages)
+		var queue fullness
 		var reading sync.WaitGroup
+		reading.Go(func() { keepAlive(peer, socket, &queue) })
 		reading.Go(func() {
 			defer close(messages)
 			defer left()
@@ -382,6 +393,13 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 				}
 				select {
 				case messages <- data:
+					continue
+				default:
+				}
+				queue.filled()
+				select {
+				case messages <- data:
+					queue.drained()
 				case <-sending.Done():
 					gone()
 					return
@@ -428,6 +446,11 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 			if answered && listening.Err() != nil {
 				continue
 			}
+			if refused, ok := refusalOf(err); ok {
+				reason := strings.ToValidUTF8(refused.message[:min(len(refused.message), maxCloseReasonBytes)], "")
+				_ = socket.Close(websocket.StatusInvalidFramePayloadData, reason)
+				return
+			}
 			if err != nil {
 				logFailure(peer, err)
 				_ = socket.Close(websocket.StatusInternalError, "the handler failed")
@@ -437,15 +460,59 @@ func realtimeHandler[In, Out any](handler func(context.Context, In) (Out, error)
 	})
 }
 
+// fullness counts each time the queue of messages fills and drains, so its
+// count is odd while the queue is full and nothing reads the socket.
+type fullness struct{ changes atomic.Int64 }
+
+func (f *fullness) filled()  { f.changes.Add(1) }
+func (f *fullness) drained() { f.changes.Add(1) }
+
+func (f *fullness) wasFullSince(before int64) bool {
+	return before%2 == 1 || f.changes.Load() != before
+}
+
+func keepAlive(peer context.Context, socket *websocket.Conn, queue *fullness) {
+	for pause(peer, pingInterval) == nil {
+		before := queue.changes.Load()
+		err := ping(peer, socket)
+		switch {
+		case err == nil:
+		case !errors.Is(err, context.DeadlineExceeded) || peer.Err() != nil:
+			return
+		case !queue.wasFullSince(before):
+			_ = socket.Close(websocket.StatusInternalError, "keepalive ping timeout")
+			return
+		}
+	}
+}
+
+func ping(peer context.Context, socket *websocket.Conn) error {
+	ctx, stop := context.WithTimeout(peer, pingTimeout)
+	defer stop()
+	for {
+		// The library gives up sooner while a long message is being sent.
+		err := socket.Ping(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			return err //nolint:wrapcheck // Only its kind is read.
+		}
+	}
+}
+
 func readMessage[In any](ctx context.Context, d *decoder, data []byte) (In, error) {
 	var in In
 	switch in := any(&in).(type) {
 	case *None:
 	case *string:
+		if !utf8.Valid(data) {
+			return *new(In), invalidInput("invalid argument message: it is not UTF-8 text")
+		}
 		*in = string(data)
 	case *[]byte:
 		*in = data
 	default:
+		if !jsontext.Value(data).IsValid() {
+			return *new(In), invalidInput("invalid argument message: it is not JSON")
+		}
 		if err := json.Unmarshal(data, in, d.options(ctx)); err != nil {
 			return *new(In), argumentError("message", err)
 		}

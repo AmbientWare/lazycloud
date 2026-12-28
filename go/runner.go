@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"net/http"
 	"os"
@@ -371,7 +372,9 @@ func (w loadedWork) run(terminated context.Context, invoke *runnerproto.Invoke, 
 	if limited.Err() != nil {
 		return nil, nil
 	}
-	about.Retrying = valueOr(invoke.RetryOnError, false)
+	invalid, refused := refusalOf(err)
+	final := refused && !invalid.passing
+	about.Retrying = valueOr(invoke.RetryOnError, false) && !final
 	w.runHooks(ctx, onError, about)
 	if about.Retrying {
 		w.runHooks(ctx, onRetry, about)
@@ -379,7 +382,7 @@ func (w loadedWork) run(terminated context.Context, invoke *runnerproto.Invoke, 
 		w.runHooks(ctx, onFailure, about)
 	}
 	w.runHooks(ctx, onFinish, about)
-	return runnerproto.Failed{Type: runnerproto.FailedTypeFailed, AttemptId: invoke.AttemptId, Error: runnerError(err)}, nil
+	return runnerproto.Failed{Type: runnerproto.FailedTypeFailed, AttemptId: invoke.AttemptId, Error: runnerError(err), Final: new(final)}, nil
 }
 
 func (w loadedWork) runHooks(ctx context.Context, event string, about AttemptContext) {
@@ -398,7 +401,7 @@ func encodeResult(ctx context.Context, result any) ([]byte, error) {
 	if _, none := result.(None); none {
 		return []byte("null"), nil
 	}
-	encoded, err := json.Marshal(result, savingFiles(ctx))
+	encoded, err := json.Marshal(result, json.WithMarshalers(json.JoinMarshalers(savingFiles(ctx), refusingBytes())))
 	if err != nil {
 		return nil, fmt.Errorf("a %T return value cannot be sent as JSON: %w", result, err)
 	}
@@ -441,17 +444,27 @@ func recovered[T any](run func() (T, error)) (result T, err error) {
 }
 
 func userStack() string {
+	var stack strings.Builder
+	for frame := range userFrames() {
+		_, _ = fmt.Fprintf(&stack, "\n%s\n\t%s:%d", frame.Function, frame.File, frame.Line)
+	}
+	return stack.String()
+}
+
+func userFrames() iter.Seq[runtime.Frame] {
 	callers := make([]uintptr, 128)
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers)])
 	sdk := reflect.TypeFor[App]().PkgPath() + "."
-	var stack strings.Builder
-	for {
-		frame, more := frames.Next()
-		if !strings.HasPrefix(frame.Function, "runtime.") && !strings.HasPrefix(frame.Function, sdk) {
-			_, _ = fmt.Fprintf(&stack, "\n%s\n\t%s:%d", frame.Function, frame.File, frame.Line)
-		}
-		if !more {
-			return stack.String()
+	return func(yield func(runtime.Frame) bool) {
+		for more := true; more; {
+			var frame runtime.Frame
+			frame, more = frames.Next()
+			if frame.PC == 0 || strings.HasPrefix(frame.Function, "runtime.") || strings.HasPrefix(frame.Function, sdk) {
+				continue
+			}
+			if !yield(frame) {
+				return
+			}
 		}
 	}
 }
@@ -460,9 +473,9 @@ type failureReport struct{ kind, message, stack string }
 
 func reportOf(err error) failureReport {
 	// fmt survives an Error method that panics, such as one on a nil pointer.
-	report := failureReport{message: fmt.Sprint(err)}
+	report := failureReport{kind: "error", message: fmt.Sprint(err)}
 	_, _ = recovered(func() (None, error) {
-		report.kind = errorType(err)
+		report.kind = cmp.Or(errorType(err), "error")
 		if panicked, ok := errors.AsType[*panicError](err); ok {
 			report.stack = panicked.stack
 		}
@@ -471,12 +484,7 @@ func reportOf(err error) failureReport {
 	return report
 }
 
-func (r failureReport) summary() string {
-	if r.kind == "" {
-		return r.message
-	}
-	return r.kind + ": " + r.message
-}
+func (r failureReport) summary() string { return r.kind + ": " + r.message }
 
 func (r failureReport) traceback() string {
 	if r.stack == "" {
@@ -492,7 +500,7 @@ func errorType(err error) string {
 	if err == nil {
 		return ""
 	}
-	if _, invalid := err.(invalidInputError); invalid { //nolint:errorlint // The refusal itself, not an error that wraps one.
+	if _, refused := refusalOf(err); refused {
 		return "InvalidInputError"
 	}
 	name := strings.TrimPrefix(fmt.Sprintf("%T", err), "*")

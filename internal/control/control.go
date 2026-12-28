@@ -25,6 +25,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/pick"
 	"github.com/AmbientWare/lazycloud/internal/schedules"
+	"github.com/AmbientWare/lazycloud/internal/secrets"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
@@ -34,19 +35,15 @@ var ErrNotFound error = &apitypes.Error{Code: apitypes.NotFound, Message: "not f
 
 var ErrNothingToDeploy error = apitypes.Invalid("a deploy needs at least one workload unless it prunes")
 
-func workloadLabel(w apitypes.DeploymentPlanWorkload) string {
-	kind := string(w.Kind)
-	switch {
-	case w.Kind == apitypes.WorkloadKindWeb:
-		kind = "web app"
-	case w.PodKind != nil:
-		kind = string(*w.PodKind)
-	}
-	return kind + " " + w.Name
-}
-
 func labelled(spec apitypes.WorkloadSpec) string {
-	return workloadLabel(planned(spec))
+	kind := string(spec.Kind)
+	switch {
+	case spec.Kind == apitypes.WorkloadKindWeb:
+		kind = "web app"
+	case spec.Pod != nil:
+		kind = string(spec.Pod.Kind)
+	}
+	return kind + " " + spec.Name
 }
 
 func invalidSpec(spec apitypes.WorkloadSpec, reason string) error {
@@ -150,6 +147,24 @@ func resolveFunction(spec apitypes.WorkloadSpec) (resolvedFunction, error) {
 	return resolvedFunction{spec: resolved, digest: digest[:], source: source}, nil
 }
 
+func resolveFunctions(specs []apitypes.WorkloadSpec) ([]resolvedFunction, error) {
+	out := make([]resolvedFunction, len(specs))
+	seen := map[string]bool{}
+	for n, spec := range specs {
+		key := workloadKey(spec)
+		if seen[key] {
+			return nil, invalidSpec(spec, "listed more than once")
+		}
+		seen[key] = true
+		f, err := resolveFunction(spec)
+		if err != nil {
+			return nil, err
+		}
+		out[n] = f
+	}
+	return out, nil
+}
+
 func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedFunction, version *int32) (InsertReleaseRow, error) {
 	row, err := q.InsertRelease(ctx, InsertReleaseParams{
 		WorkloadID: workload, Version: version,
@@ -164,10 +179,8 @@ func addRelease(ctx context.Context, q *Queries, workload uuid.UUID, f resolvedF
 // admit refuses functions a deploy may not hold, then returns their app,
 // created when missing, once every source is registered.
 func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, prune bool, functions []resolvedFunction) (UpsertAppRow, error) {
-	for _, f := range functions {
-		if f.spec.Pod != nil && f.spec.Pod.Kind == apitypes.PodKindDatabase {
-			return UpsertAppRow{}, invalidSpec(f.spec, "a database is created as a database, not deployed")
-		}
+	if err := refuseDatabases(functions); err != nil {
+		return UpsertAppRow{}, err
 	}
 	appRow, err := ensureApp(ctx, tx, q, workspace, app, false, prune, functions)
 	if errors.Is(err, errAppOfOtherKind) {
@@ -177,6 +190,15 @@ func admit(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.Worksp
 		return UpsertAppRow{}, err
 	}
 	return appRow, requireSources(ctx, q, workspace, functions)
+}
+
+func refuseDatabases(functions []resolvedFunction) error {
+	for _, f := range functions {
+		if f.spec.Pod != nil && f.spec.Pod.Kind == apitypes.PodKindDatabase {
+			return invalidSpec(f.spec, "a database is created as a database, not deployed")
+		}
+	}
+	return nil
 }
 
 func ensureApp(ctx context.Context, tx pgx.Tx, q *Queries, workspace identity.WorkspaceID, app string, system, prune bool, functions []resolvedFunction) (UpsertAppRow, error) {
@@ -231,23 +253,13 @@ func (c *Control) Deploy(ctx context.Context, workspace identity.WorkspaceID, ap
 	}
 	ctx, span := telemetry.Start(ctx, "control.deploy", trace.WithAttributes(attribute.Int("lazycloud.workloads", len(req.Workloads))))
 	defer span.End()
-	functions := make([]resolvedFunction, len(req.Workloads))
-	seen := map[string]bool{}
-	for n, spec := range req.Workloads {
-		key := workloadKey(spec)
-		if seen[key] {
-			return apitypes.Deployment{}, invalidSpec(spec, "listed more than once")
-		}
-		seen[key] = true
-		f, err := resolveFunction(spec)
-		if err != nil {
-			return apitypes.Deployment{}, err
-		}
-		functions[n] = f
+	functions, err := resolveFunctions(req.Workloads)
+	if err != nil {
+		return apitypes.Deployment{}, err
 	}
 
 	var out apitypes.Deployment
-	err := pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, c.pool, func(tx pgx.Tx) error {
 		q := c.queries.WithTx(tx)
 		appRow, err := admit(ctx, tx, q, workspace, app, req.Prune != nil && *req.Prune, functions)
 		if err != nil {
@@ -346,6 +358,9 @@ func deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, workspace uuid.U
 			return apitypes.Release{}, uuid.Nil, err
 		}
 		if bytes.Equal(active.SpecDigest, f.digest) {
+			if err := replaceOldSecrets(ctx, tx, workspace, active.ID, f.spec); err != nil {
+				return apitypes.Release{}, uuid.Nil, err
+			}
 			if _, err := execution.RetryStarts(ctx, tx, []uuid.UUID{active.ID}); err != nil {
 				return apitypes.Release{}, uuid.Nil, err
 			}
@@ -372,4 +387,12 @@ func deployFunction(ctx context.Context, tx pgx.Tx, q *Queries, workspace uuid.U
 	return apitypes.Release{
 		Id: inserted.ID, Name: f.spec.Name, Version: database.IntOf(inserted.Version), CreatedAt: inserted.CreatedAt, Spec: f.spec,
 	}, workload.ID, nil
+}
+
+func replaceOldSecrets(ctx context.Context, tx pgx.Tx, workspace, release uuid.UUID, spec apitypes.WorkloadSpec) error {
+	changed, err := secrets.UserSecretsChangedAt(ctx, tx, workspace, secrets.Used(spec))
+	if err != nil || changed == nil {
+		return err
+	}
+	return execution.ReplaceServingContainers(ctx, tx, []uuid.UUID{release}, changed)
 }

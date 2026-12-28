@@ -3,6 +3,7 @@ package hostsession_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/identity"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -86,12 +88,15 @@ func TestFilesystemImagesMustLandInTheWorkspaceRepository(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		var state string
-		if err := h.pool.QueryRow(t.Context(), "select state from filesystem_images where id = $1", request).Scan(&state); err != nil {
+		image, err := h.execution.WaitFilesystemImage(t.Context(), h.listener, ws, request, testkit.WaitLimit)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if (state == "published") != c.published {
-			t.Fatalf("%s: state %s", c.reference, state)
+		if (image.State == apitypes.FilesystemImageStatePublished) != c.published || (image.ImageID != nil) != c.published || (image.Failure == nil) != c.published {
+			t.Fatalf("%s: %+v", c.reference, image)
+		}
+		if _, err := h.execution.WaitFilesystemImage(t.Context(), h.listener, identity.WorkspaceID(uuid.New()), request, 0); !errors.Is(err, execution.ErrNotFound) {
+			t.Fatalf("another workspace read the image: %v", err)
 		}
 	}
 }

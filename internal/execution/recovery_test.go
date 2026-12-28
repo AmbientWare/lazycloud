@@ -169,6 +169,7 @@ update workspaces set connection_id = conn.id from conn where workspaces.id = $1
 		{"past the timeout", pending(unserved, past, compute.WaitCooldown, nil), ContainerStopped, "no machine"},
 		{"past the timeout beside a running one", pending(served, past, compute.WaitCooldown, nil), ContainerStopped, "no machine"},
 		{"past the timeout in a connected account", pending(connected, past, compute.WaitQuota, nil), ContainerStopped, "AWS Service Quotas"},
+		{"past the timeout with a snapshot of a processor no type has", pending(unserved, past, compute.WaitProcessor, nil), ContainerStopped, "processor"},
 		{"within the timeout", pending(unserved, timeout-time.Minute, compute.WaitCooldown, nil), ContainerPending, ""},
 		{"with its host on the way", pending(unserved, past, compute.WaitProvisioning, &launched), ContainerPending, ""},
 		{"held by the fleet's host limit", pending(unserved, past, compute.WaitLimit, nil), ContainerPending, ""},

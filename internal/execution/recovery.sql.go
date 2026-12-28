@@ -146,7 +146,7 @@ left join hosts h on h.id = c.capacity_host_id
 where c.id = $1 and c.state = 'pending'
   and c.created_at < now() - make_interval(secs => $2::float8)
   and database_of(c.workload_id) is null
-  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
+  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer', 'processor') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
 for update of c
 `
 
@@ -277,7 +277,7 @@ where c.state = 'pending'
   and c.created_at < now() - make_interval(secs => $1::float8)
   and coalesce(r.spec -> 'placement' ->> 'machine', '') = ''
   and database_of(c.workload_id) is null
-  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
+  and (c.capacity_wait in ('cooldown', 'quota', 'margin', 'no_offer', 'processor') or c.capacity_wait = 'provisioning' and h.phase = 'requested')
   and (c.created_at, c.id) > ($2::timestamptz, $3::uuid)
 order by c.created_at, c.id
 limit $4

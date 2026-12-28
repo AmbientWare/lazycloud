@@ -58,7 +58,7 @@ def webhook_list(
         [
             item.id,
             item.url,
-            ", ".join(app.root for app in item.apps) or ALL_APPS,
+            ", ".join(item.apps) or ALL_APPS,
             ", ".join(event.value for event in item.events),
             item.enabled,
         ]

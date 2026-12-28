@@ -217,12 +217,6 @@ func placementPenalty(ranges map[string]scoreRange, shape string, score int) int
 	return placementPenaltyPercentPerPoint * int64(r.best-score)
 }
 
-// RankOffers lists the offers that can host need, best first: by the need's
-// GPU preference, a reserve's held cost, ranked hourly cost, fewest hosts in
-// the zone, then key. It drops offers that are cooling, over a known vCPU
-// quota, outside the need's region, zone or market, or below the purchase
-// margin unless the owner pays or the loss is waived. A reserve offer is no
-// larger than LargestShape.Cap.
 func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []FleetOffer {
 	rates := indexRates(in.Rates)
 	scores := placementRanges(p, in)
@@ -251,7 +245,7 @@ func RankOffers(p Policy, need Requirement, reserve bool, in OfferInputs) []Flee
 				if zones, known := in.ZoneTypes[region]; known && !slices.Contains(zones[subnet.ZoneID], t.Name) {
 					continue
 				}
-				if !sold || (gpus > 0) != (t.GPUCount > 0) || t.GPUCount < gpus || (gpus > 0 && !GPUAccepted(need.GPUs, t.GPU)) ||
+				if !sold || !need.runsOn(t.Processor) || (gpus > 0) != (t.GPUCount > 0) || t.GPUCount < gpus || (gpus > 0 && !GPUAccepted(need.GPUs, t.GPU)) ||
 					(t.GPU != "" && !in.OwnerPays && !billing.GPUEnabled(t.GPU)) {
 					continue
 				}

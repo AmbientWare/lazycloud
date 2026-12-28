@@ -16,6 +16,7 @@ from lazycloud._terminal.cards import result_card
 from lazycloud._terminal.formatting import short_id
 from lazycloud.abstractions.pod import Pod
 from lazycloud.abstractions.shell import shell_of_container, shell_of_release
+from lazycloud.cli.components.completion import complete_references
 from lazycloud.cli.components.ids import parse_id
 from lazycloud.cli.components.options import (
     OptionalReferenceArgument,
@@ -41,6 +42,7 @@ from lazycloud.control import (
     api_session,
     control_workspace_scope,
     resolve_control_client_config,
+    valid_request,
     workloads_client,
 )
 from lazycloud.exceptions import DeploymentRefusedError, ProgramError
@@ -67,6 +69,7 @@ def deploy(
             help="Files that define apps, such as billing.app, or a workload in one, as app:name. "
             "The default is the file app.",
             show_default=False,
+            autocompletion=complete_references,
         ),
     ] = None,
     prune: Annotated[
@@ -253,8 +256,9 @@ def _start_pod(
         workload, client=client.api, workspace=client.workspace, terminal=terminal
     )
     instance = client.create_instance(
-        CreateInstanceRequest.model_validate(
-            {"release_id": release.id, **({"command": command} if command else {})}
+        valid_request(
+            CreateInstanceRequest.model_validate,
+            {"release_id": release.id, **({"command": command} if command else {})},
         )
     )
     return instance.model_dump(mode="json")

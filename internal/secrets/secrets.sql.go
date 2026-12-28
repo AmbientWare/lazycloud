@@ -272,6 +272,26 @@ func (q *Queries) SecretUsers(ctx context.Context, arg SecretUsersParams) ([]Sec
 	return items, nil
 }
 
+const secretsChangedAt = `-- name: SecretsChangedAt :one
+select updated_at from secrets
+where workspace_id = $1 and name = any($2::text[]) and not starts_with(name, $3::text)
+order by updated_at desc
+limit 1
+`
+
+type SecretsChangedAtParams struct {
+	WorkspaceID    uuid.UUID
+	Names          []string
+	DatabasePrefix string
+}
+
+func (q *Queries) SecretsChangedAt(ctx context.Context, arg SecretsChangedAtParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, secretsChangedAt, arg.WorkspaceID, arg.Names, arg.DatabasePrefix)
+	var updated_at time.Time
+	err := row.Scan(&updated_at)
+	return updated_at, err
+}
+
 const updateSecret = `-- name: UpdateSecret :one
 update secrets
 set key_id = $1, wrapped_key = $2, nonce = $3, ciphertext = $4, updated_at = now()

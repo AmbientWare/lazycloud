@@ -37,8 +37,8 @@ both the response and the schema typed clients use.
 - Answer fast. Work longer than a few seconds goes to a function with
   `.spawn()`, and the endpoint returns the task ID. The caller collects the
   result with the task ID or a `callback_url`. A request past the endpoint's
-  timeout gets `504`, and one that found no free slot in that time `503`. A
-  handler that fails answers `500`.
+  timeout, at most 120 seconds, gets `503`, whether its handler was still
+  running or it found no free slot. A handler that fails answers `500`.
 - Keep the token requirement. Turning `authorized` off makes the URL public,
   so do it only when your own code checks who is calling, as a webhook
   receiver does by verifying a signature.

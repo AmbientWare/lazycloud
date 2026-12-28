@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import os
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, ParamSpec, TypeVar
 
-from lazycloud.exceptions import ConfigurationError
+from pydantic import BaseModel, ValidationError
+
+from lazycloud._shared.errors import rejected_values
+from lazycloud.exceptions import ApiError, ConfigurationError
 
 if TYPE_CHECKING:
     from lazycloud.clients.api import ApiClient
@@ -24,6 +27,8 @@ _CONTROL_WORKSPACE: ContextVar[str | None] = ContextVar(
 )
 DEPLOY_TIMEOUT_SECONDS = 60.0
 ClientT = TypeVar("ClientT")
+P = ParamSpec("P")
+RequestT = TypeVar("RequestT", bound=BaseModel)
 
 
 class ApiConnection:
@@ -156,6 +161,17 @@ def workloads_client(workspace: str | None, *, timeout_seconds: float = 10.0) ->
     return WorkloadsClient(*api_session(workspace, timeout_seconds=timeout_seconds))
 
 
+def valid_request(build: Callable[P, RequestT], *args: P.args, **fields: P.kwargs) -> RequestT:
+    try:
+        return build(*args, **fields)
+    except ValidationError as exc:
+        from lazycloud.contracts.api import ErrorCode
+
+        raise ApiError(
+            status_code=400, code=ErrorCode.invalid_request, message=rejected_values(exc)
+        ) from None
+
+
 def require_workspace(config: ControlClientConfig) -> str:
     workspace = config.workspace.strip()
     if not workspace:
@@ -193,5 +209,6 @@ __all__ = [
     "require_workspace",
     "resolve_control_client_config",
     "storage_client",
+    "valid_request",
     "workloads_client",
 ]

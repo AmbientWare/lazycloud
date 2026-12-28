@@ -412,7 +412,7 @@ func (s *Storage) GetDisk(ctx context.Context, workspace identity.WorkspaceID, n
 		return apitypes.Disk{}, fmt.Errorf("read disk: %w", err)
 	}
 	if len(rows) == 0 {
-		return apitypes.Disk{}, ErrNotFound
+		return apitypes.Disk{}, apitypes.Missing(ErrNotFound, "disk %s", name)
 	}
 	return diskOut(rows[0]), nil
 }
@@ -424,7 +424,7 @@ func (s *Storage) DeleteDisk(ctx context.Context, workspace identity.WorkspaceID
 		q := s.queries.WithTx(tx)
 		disk, err := holdDisk(ctx, q, uuid.UUID(workspace), name)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "disk %s", name)
 		}
 		if err != nil {
 			return err

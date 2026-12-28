@@ -10,7 +10,7 @@ from rich.console import Group, RenderableType
 
 from lazycloud._shared.resources import binary_size
 from lazycloud._terminal.cards import notice_card, result_card
-from lazycloud._terminal.formatting import cpus, timestamp
+from lazycloud._terminal.formatting import cpus, dollars, timestamp
 from lazycloud.abstractions.database import (
     DEFAULT_DATABASE_SIZE,
     create_database,
@@ -122,8 +122,8 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
         "available": "yes" if options.available else "no",
         "sizes": [
             f"{item.name}: {cpus(item.cpu_millis)}, {binary_size(item.memory_bytes)}, "
-            f"about {_dollars(item.monthly_nanos)} a month, "
-            f"{_dollars(item.high_availability_monthly_nanos)} with high availability"
+            f"about {dollars(item.monthly_nanos, places=0)} a month, "
+            f"{dollars(item.high_availability_monthly_nanos, places=0)} with high availability"
             for item in options.sizes
         ],
         "engines": [
@@ -709,7 +709,3 @@ def _credential_table(credentials: list[api.DatabaseCredential]) -> RenderableTy
 
 def _public(host: str, port: int | None) -> str:
     return host if port is None else f"{host}:{port}"
-
-
-def _dollars(nanos: int) -> str:
-    return f"${nanos / 1_000_000_000:,.0f}"

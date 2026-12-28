@@ -85,7 +85,12 @@
     {"workload": "defaults", "input": {"args": [1]}, "want": {"result": [1, 3, null]}},
     {"workload": "defaults", "input": {"args": [1, 0]}, "want": {"result": [1, 0, null]}}
   ]},
-  {"name": "the platform stores a default only for a parameter that has one", "contract": {"workload": "defaults", "parameters": {"required": {"required": true}, "valued": {"required": false, "default": 3}, "nulled": {"required": false, "default": null}}}},
+  {"name": "the platform stores a default only for a parameter that has one", "contract": {"workload": "defaults", "parameters": {"required": {"kind": "either", "required": true}, "valued": {"kind": "either", "required": false, "default": 3}, "nulled": {"kind": "either", "required": false, "default": null}}}},
+  {"name": "the platform stores which parameters are sent by position, take the rest or are sent by name", "contract": {"workload": "tally", "parameters": {"start": {"kind": "positional", "required": true}, "values": {"kind": "rest_positional", "required": true}, "scale": {"kind": "keyword", "required": false, "default": 1}}}},
+  {"name": "positions past the first go to the parameter that takes the rest", "together": [
+    {"workload": "tally", "input": {"args": [1, 2, 3], "kwargs": {"scale": 2}}, "want": {"result": 12}},
+    {"workload": "tally", "input": {"args": [1]}, "want": {"result": 1}}
+  ]},
   {
     "name": "nested types, dates and absent optional fields",
     "call": {
@@ -116,6 +121,7 @@
     {"workload": "pick", "input": {"args": [1]}, "want": {"result": 20}}
   ]},
   {"name": "a result that has no JSON form fails the call", "call": {"workload": "opaque", "input": {}, "want": {"failure": {"kind": "user_error", "mentions": "JSON"}}}},
+  {"name": "bytes inside a result without a type fail the call and say what to do", "call": {"workload": "hidden_bytes", "input": {}, "want": {"failure": {"kind": "user_error", "mentions": "put a file in a volume and pass its path"}}}},
   {"name": "a runner that exits fails the attempt as crashed", "call": {"workload": "crash", "input": {"args": [3]}, "want": {"failure": {"kind": "user_error", "type": "WorkerCrashed"}}}},
   {"name": "a handler knows its task and holds no credential", "call": {"workload": "identity", "input": {}, "want": {"result": {"task": true, "root": true, "credential": false}}}},
   {"name": "a process a handler starts holds none of the runner's sockets", "call": {"workload": "child", "input": {}, "want": {"result": {"named": 0, "open": 0}}}},
@@ -162,7 +168,17 @@
       "on_finish 2/2 error=attempt 2 fails retrying=false own=true known=true timed=true"
     ]}}
   },
+  {"name": "arguments the handler cannot take fail the call on its first attempt, and its hooks see that no other follows", "call": {"workload": "unsteady", "input": {}, "want": {"failure": {"kind": "user_error", "mentions": "failures"}, "stdout": [
+    "on_running 1/2 error=none retrying=false own=true known=true timed=false",
+    "on_error 1/2 error=missing a required argument: 'failures' retrying=false own=true known=true timed=true",
+    "on_failure 1/2 error=missing a required argument: 'failures' retrying=false own=true known=true timed=true",
+    "on_finish 1/2 error=missing a required argument: 'failures' retrying=false own=true known=true timed=true"
+  ]}}},
   {"name": "a function that sets only its retry delay keeps its three retries", "call": {"workload": "persistent", "input": {}, "want": {"failure": {"kind": "user_error", "message": "never works"}, "stdout": ["tried", "tried", "tried", "tried"]}}},
+  {"name": "a call given a file that is not there yet is tried again", "call": {"workload": "awaited", "input": {"kwargs": {"file": "no such file!"}}, "want": {"failure": {"kind": "user_error", "mentions": "invalid argument file"}, "stdout": [
+    "on_running 1/2 error=none retrying=false own=true known=true timed=false",
+    "on_running 2/2 error=none retrying=false own=true known=true timed=false"
+  ]}}},
   {"name": "a failure its retry policy does not list ends the task", "call": {"workload": "selective", "input": {}, "want": {"failure": {"kind": "user_error", "message": "not again"}, "stdout": [
     "tried",
     "on_error 1/2 error=not again retrying=false own=true known=true timed=true",
@@ -185,7 +201,7 @@
   {"name": "an argument of another type is refused", "request": {"workload": "greet", "method": "POST", "json": {"times": "many"}, "want": {"status": 400}}},
   {"name": "a request without a required argument is refused", "request": {"workload": "reply", "method": "POST", "want": {"status": 400, "mentions": "kind"}}},
   {"name": "an argument the endpoint does not take is refused", "request": {"workload": "greet", "method": "POST", "json": {"extra": 1}, "want": {"status": 400}}},
-  {"name": "an error in an endpoint answers 500", "request": {"workload": "greet", "method": "POST", "json": {"times": 0}, "want": {"status": 500, "headers": {"Content-Type": "application/json"}, "stdout": ["greeting you"], "stderr_mentions": "times must be positive"}}},
+  {"name": "an error in an endpoint answers 500 with its type and text", "request": {"workload": "greet", "method": "POST", "json": {"times": 0}, "want": {"status": 500, "headers": {"Content-Type": "application/json"}, "mentions": ": times must be positive", "stdout": ["greeting you"], "stderr_mentions": "times must be positive"}}},
   {"name": "an endpoint's result that has no JSON form answers 500", "request": {"workload": "reply", "method": "POST", "json": {"kind": "opaque"}, "want": {"status": 500, "headers": {"Content-Type": "application/json"}}}},
   {"name": "an endpoint's status that is informational answers 500", "request": {"workload": "reply", "method": "POST", "json": {"kind": "informational"}, "want": {"status": 500}}},
   {"name": "an endpoint's status above 599 answers 500", "request": {"workload": "reply", "method": "POST", "json": {"kind": "beyond"}, "want": {"status": 500}}},
@@ -198,6 +214,7 @@
   {"name": "an endpoint reads a query value without a type as a number, exactly, only when it is written as JSON writes one", "request": {"workload": "search", "method": "GET", "path": "?zip=a&tags=b&untyped=5&untyped=-0.5&untyped=007&untyped=nan&untyped=9007199254740993", "want": {"status": 200, "json": {"zip": "a", "tags": ["b"], "count": 1, "exact": false, "untyped": [5, -0.5, "007", "nan", 9007199254740993]}}}},
   {"name": "an endpoint that returns nothing answers null", "request": {"workload": "reply", "method": "POST", "json": {"kind": "nothing"}, "want": {"status": 200, "headers": {"Content-Type": "application/json"}, "text": "null"}}},
   {"name": "an endpoint answers bytes as they are", "request": {"workload": "reply", "method": "POST", "json": {"kind": "bytes"}, "want": {"status": 200, "headers": {"Content-Type": "application/octet-stream"}, "text": "raw"}}},
+  {"name": "an endpoint reads the headers and the body as they were sent", "request": {"workload": "reply", "method": "POST", "body": "{ \"kind\":  \"signed\" }", "headers": {"X-Signature": "abc"}, "want": {"status": 200, "text": "abc { \"kind\":  \"signed\" }"}}},
   {"name": "an endpoint chooses its status and headers", "request": {"workload": "reply", "method": "POST", "json": {"kind": "custom"}, "want": {"status": 201, "headers": {"X-Kind": "custom", "Content-Type": "text/html"}, "text": "<p>"}}},
   {"name": "an endpoint answers an object as JSON with the status it chooses", "request": {"workload": "reply", "method": "POST", "json": {"kind": "created"}, "want": {"status": 201, "headers": {"X-Made": "yes", "Content-Type": "application/json"}, "json": {"made": true}}}},
   {"name": "an endpoint that chooses its status answers a list whole", "request": {"workload": "reply", "method": "POST", "json": {"kind": "pair"}, "want": {"status": 202, "headers": {"Content-Type": "application/json"}, "json": [10, 200]}}},
@@ -217,6 +234,8 @@
   {"name": "a realtime handler that fails closes its connection with 1011", "socket": {"workload": "chat", "exchange": [{"send": "break"}], "closes": 1011, "stderr_mentions": "broken"}},
   {"name": "a realtime handler that fails between its answers sends those before it", "socket": {"workload": "chat", "exchange": [{"send": "falter", "receive": ["1"]}], "closes": 1011}},
   {"name": "a realtime handler with an object parameter reads each message as JSON", "socket": {"workload": "receipts", "exchange": [{"send": "{\"id\": \"o-1\", \"placed_at\": \"2026-01-02T03:04:05+02:00\", \"lines\": [{\"sku\": \"a\", \"quantity\": 2, \"price\": 1.25}]}", "receive": ["{\"total\": 2.5}"]}]}},
+  {"name": "a realtime handler refuses a message that is not JSON and tells its sender", "socket": {"workload": "receipts", "exchange": [{"send": "not json"}], "closes": 1007, "close_mentions": "not JSON"}},
+  {"name": "a realtime handler refuses a message of another type and tells its sender", "socket": {"workload": "receipts", "exchange": [{"send": "[]"}], "closes": 1007, "close_mentions": "invalid argument message"}},
   {"name": "a realtime handler answers a plain request with 404", "request": {"workload": "chat", "method": "GET", "want": {"status": 404, "text": "not found"}}},
   {"name": "a realtime handler answers one connection while another waits", "socket": {"workload": "chat", "connections": 2, "exchange": [{"send": "meet", "receive": ["met"]}]}},
   {"name": "a realtime handler gets every message sent before a close", "socket": {"workload": "chat", "exchange": [{"send": "note one"}, {"send": "note two"}, {"send": "note three"}], "stdout": ["noted one", "noted two", "noted three"]}},
@@ -242,12 +261,12 @@
   {"name": "a read whose answer is lost is made again", "laptop": {"part": "cancelled", "fault": {"lost": "getTask"}, "want": {"ok": false, "says_so": true, "requested_with": "refused"}}},
   {"name": "a call whose answer is lost fails and is not made again", "laptop": {"part": "calls", "fault": {"lost": "runTask"}}},
   {"name": "a map whose answer is lost fails and is not made again", "laptop": {"part": "crowd", "fault": {"lost": "submitTasks"}}},
-  {"name": "an interrupted call cancels its task", "laptop": {"part": "forever", "fault": {"interrupted": "runTask"}}},
+  {"name": "an interrupted call cancels its task", "laptop": {"part": "forever", "fault": {"interrupted": "runTask"}, "stderr_mentions": "cancelled"}},
   {"name": "a map interrupted while it is submitted cancels its tasks", "laptop": {"part": "crowd", "fault": {"interrupted": "submitTasks"}}},
   {"name": "a map interrupted while it waits cancels its tasks", "laptop": {"part": "crowd", "fault": {"interrupted": "waitTasks"}}},
   {"name": "a waiting caller hears why a call is pending and when it no longer is", "containers": true, "call": {"workload": "watching", "input": {}, "want": {"result": {"told": true, "cleared": true}}}},
-  {"name": "a queue is first in, first out, holds any JSON, its integers exact, and tells a null it holds from none", "call": {"workload": "queues", "input": {}, "want": {"result": {"before": [null, null, true, 0], "held": [3, false, {"kind": "train", "shape": [1, 2]}], "taken": [{"kind": "train", "shape": [1, 2]}, ["deploy", 9007199254740993], null], "found": [true, false], "refused": true, "deleted": 0}}}},
-  {"name": "a map sets, reads, lists, expires and deletes", "call": {"workload": "maps", "input": {}, "want": {"result": {"read": [{"value": [1, 2]}, "text", null, false], "held": [["a/b", "kept", "plain"], 3], "items": {"kept": 1, "plain": "text"}, "expired": true, "deleted": 0}}}},
+  {"name": "a queue is first in, first out, holds any JSON and nothing else, its integers exact, and tells a null it holds from none", "call": {"workload": "queues", "input": {}, "want": {"result": {"before": [null, null, true, 0], "held": [3, false, {"kind": "train", "shape": [1, 2]}], "taken": [{"kind": "train", "shape": [1, 2]}, ["deploy", 9007199254740993], null], "found": [true, false], "refused": ["refused", "refused"], "deleted": 0}}}},
+  {"name": "a map sets, reads, lists, expires and deletes", "call": {"workload": "maps", "input": {}, "want": {"result": {"read": [{"value": [1, 2]}, "text", null, false], "held": [["a/b", "kept", "plain"], 3], "items": {"kept": 1, "plain": "text"}, "refused": "refused", "expired": true, "deleted": 0}}}},
   {
     "name": "a volume's files are written, listed, moved, copied and removed",
     "call": {"workload": "volumes", "input": {}, "want": {"result": {
@@ -285,13 +304,14 @@
     "one_version": ["refused", "refused", "refused"], "unchanged": ["active", 2], "stopped": "stopped", "started": ["active", 1], "left": [true, false]
   }}},
   {"name": "run calls the working tree and reads each argument as its parameter's type", "containers": true, "command": {"args": ["--json", "run", "app:read", "7", "null", "true", "90210"], "want": {"whole": 7, "flag": true, "word": "90210"}}},
+  {"name": "run sends arguments by position to the parameters that take them", "containers": true, "command": {"args": ["--json", "run", "app:tally", "1", "2", "3"], "want": 6}},
   {"name": "run refuses more arguments than the function takes", "command": {"args": ["run", "app:speak", "one", "two"], "fails": "speak takes 1"}},
   {"name": "run refuses a name two of the program's apps have", "command": {"args": ["run", "app:add", "1"], "fails": "app:conformance_release.function.add"}},
   {"name": "a definition the platform cannot run is refused", "refused": {
     "twice": "nothing", "name": "two words", "app_name": "lowercase letters", "cron_input": "no default", "file_answer": "only a function has one",
     "methods": "methods", "autoscaler": "cannot exceed", "memory": "lots", "any_gpu": "nothing after it is", "machine_region": "region",
     "callback": "must use http or https", "timeout": "timeout", "retries": "cannot be negative", "database_name": "cannot end in -ro",
-    "cache_disk": "a cache has no disk", "bucket_keys": "secret", "root_disk": "a devbox makes its own root disk", "gpu_model": "t5", "pod_name": "two words",
+    "cache_disk": "a cache has no disk", "bucket_keys": "secret", "volume_path": "must be absolute", "bucket_path": "must be absolute", "root_disk": "a devbox makes its own root disk", "gpu_model": "t5", "pod_name": "two words",
     "devbox_disk": "at least 10gi", "devbox_agents": "agent"
   }},
   {"name": "a call that cannot tell whether its preview runs fails, and the next one runs in it", "laptop": {"part": "unsure", "previewed": "add", "fault": {"failed": "getPreview"}, "want": {"failed": "internal", "next": true}}},
@@ -310,6 +330,7 @@
   {"name": "a sandbox's network and listing", "containers": true, "laptop": {"part": "sandboxes", "want": {"blocked": [true, false, false], "listed": true, "counted": true}}},
   {"name": "an artifact saved outside a task stays on its machine, a folder as a zip of its files and those it links to", "laptop": {"part": "artifacts", "want": {"name": "plots.zip", "members": {"sub/run.sh": ["echo", 448, true], "latest": ["echo", 448, true], "model": ["heavy", 448, true]}, "id": "", "public": false}}},
   {"name": "an image takes files of the project, and one that cannot be built is refused with the reason", "laptop": {"part": "images", "want": {"with_files": true, "outside": "refused", "built": false, "why": true}}},
+  {"name": "the same files are the same build context in every language", "laptop": {"part": "context", "want": true, "stores": {"sha256": "1a090098ea851f3f3b647ee6daa80c30205b89b5ac02907737f93cc9dea26ee1", "size_bytes": 11540, "files": 5, "unpacked_bytes": 11038}}},
   {"name": "a disk is listed until it is deleted, once", "laptop": {"part": "disks", "want": {"listed": ["laptop-disk"], "left": [], "again": "not_found"}}},
   {"name": "every page of the volumes is listed, until they are deleted", "laptop": {"part": "volumes", "fault": {"paged": "listVolumes"}, "want": [["laptop-files-1", "laptop-files-2"], []]}},
   {"name": "a database is created once, shared by credential, stopped, started, grown and deleted", "containers": true, "laptop": {"part": "databases", "want": {

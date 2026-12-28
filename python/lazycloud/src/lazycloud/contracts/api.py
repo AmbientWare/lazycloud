@@ -4,7 +4,15 @@
 from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
-from pydantic import AnyUrl, AwareDatetime, Base64Bytes, ConfigDict, Field, RootModel
+from pydantic import (
+    AnyUrl,
+    AwareDatetime,
+    Base64Bytes,
+    ConfigDict,
+    Field,
+    RootModel,
+    StringConstraints,
+)
 from lazycloud.contracts import APIModel
 from typing_extensions import TypeAliasType
 
@@ -24,18 +32,6 @@ class ErrorCode(StrEnum):
     payment_required = "payment_required"
     limit_reached = "limit_reached"
     rate_limited = "rate_limited"
-
-
-class Name(RootModel[str]):
-    root: Annotated[str, Field(pattern="^[a-z][a-z0-9-]{0,62}$")]
-
-
-class AppName(RootModel[str]):
-    root: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
-
-
-class WorkloadName(RootModel[str]):
-    root: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
 
 
 class SignInProvider(StrEnum):
@@ -235,7 +231,7 @@ class Member(APIModel):
     email: str
     role: WorkspaceRole
     apps: Annotated[
-        list[AppName] | None,
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]] | None,
         Field(description="The apps a viewer may use; absent for every other role."),
     ] = None
     created_at: Annotated[AwareDatetime, Field(description="When the user joined.")]
@@ -253,7 +249,8 @@ class InvitationRole(StrEnum):
 
 class ViewerAppsRequest(APIModel):
     apps: Annotated[
-        list[AppName], Field(description="The apps a viewer may use, by name.", max_length=500)
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]],
+        Field(description="The apps a viewer may use, by name.", max_length=500),
     ]
 
 
@@ -274,7 +271,7 @@ class InvitationRequest(APIModel):
     email: Annotated[str, Field(max_length=320, min_length=3)]
     role: InvitationRole = InvitationRole.member
     apps: Annotated[
-        list[AppName] | None,
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]] | None,
         Field(
             description="The apps a viewer may use once they accept; a viewer's invitation only.",
             max_length=500,
@@ -288,7 +285,7 @@ class Invitation(APIModel):
     email: str
     role: InvitationRole
     apps: Annotated[
-        list[AppName] | None,
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]] | None,
         Field(description="The apps a viewer gains by accepting; absent for other roles."),
     ] = None
     invited_by_user_id: str | None = None
@@ -471,20 +468,6 @@ class LogEntry(APIModel):
     time: AwareDatetime
 
 
-class HookReference(RootModel[str]):
-    root: Annotated[str, Field(max_length=1024, min_length=1)]
-
-
-class SecretName(RootModel[str]):
-    root: Annotated[
-        str,
-        Field(
-            description="An environment variable name; the LAZYCLOUD_ prefix is reserved.",
-            pattern="^[A-Za-z_][A-Za-z0-9_]{0,239}$",
-        ),
-    ]
-
-
 class SecretValueUpdate(APIModel):
     value: Annotated[str, Field(max_length=65536)]
 
@@ -521,7 +504,7 @@ class Webhook(APIModel):
         ),
     ]
     apps: Annotated[
-        list[AppName],
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]],
         Field(
             description="The apps whose events the webhook receives, by name; empty for every app."
         ),
@@ -545,7 +528,7 @@ class WebhookCreate(APIModel):
         ),
     ]
     apps: Annotated[
-        list[AppName] | None,
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]] | None,
         Field(
             description="Limits the webhook to these apps, by name; omit for every app.",
             max_length=50,
@@ -569,7 +552,7 @@ class WebhookUpdate(APIModel):
         ),
     ] = None
     apps: Annotated[
-        list[AppName] | None,
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,62}$")]] | None,
         Field(
             description="Replaces the apps the webhook is limited to; empty for every app.",
             max_length=50,
@@ -646,7 +629,9 @@ class VolumeRelativePath(RootModel[str]):
 
 
 class CloudBucketSpec(APIModel):
-    bucket: Annotated[str, Field(max_length=63, min_length=3)]
+    bucket: Annotated[
+        str, Field(max_length=63, min_length=3, pattern="^[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$")
+    ]
     prefix: Annotated[
         str,
         Field(
@@ -657,7 +642,11 @@ class CloudBucketSpec(APIModel):
     region: Annotated[str | None, Field(max_length=64)] = None
     endpoint: Annotated[
         str | None,
-        Field(description="An S3-compatible endpoint URL; AWS S3 when absent.", max_length=1024),
+        Field(
+            description="An S3-compatible endpoint URL; AWS S3 when absent.",
+            max_length=1024,
+            pattern="^https?://[^/?#]+",
+        ),
     ] = None
     force_path_style: bool = False
     access_key_secret: Annotated[
@@ -1429,21 +1418,9 @@ class Architecture(StrEnum):
     arm64 = "arm64"
 
 
-class PythonPackage(RootModel[str]):
-    root: Annotated[str, Field(max_length=1024, min_length=1)]
-
-
-class Command(RootModel[str]):
-    root: Annotated[str, Field(max_length=65536, min_length=1)]
-
-
 EnvAdditionalProperty = TypeAliasType(
     "EnvAdditionalProperty", Annotated[str, Field(max_length=65536)]
 )
-
-
-class Secret1(RootModel[str]):
-    root: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_]{0,127}$")]
 
 
 class ImageStepKind(StrEnum):
@@ -1457,19 +1434,17 @@ class ImageStepKind(StrEnum):
     micromamba_environment = "micromamba_environment"
 
 
-class Arg(RootModel[str]):
-    root: Annotated[str, Field(max_length=1024)]
-
-
-class Group(RootModel[str]):
-    root: Annotated[str, Field(pattern="^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
-
-
 class ImageStep(APIModel):
     kind: ImageStepKind
     command: Annotated[str | None, Field(max_length=65536)] = None
-    args: Annotated[list[Arg] | None, Field(max_length=1000)] = None
-    groups: Annotated[list[Group] | None, Field(max_length=64)] = None
+    args: Annotated[
+        list[Annotated[str, StringConstraints(max_length=1024)]] | None, Field(max_length=1000)
+    ] = None
+    groups: Annotated[
+        list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]]
+        | None,
+        Field(max_length=64),
+    ] = None
 
 
 class ImageKind(StrEnum):
@@ -2115,10 +2090,6 @@ class MachinePage(APIModel):
     )
 
 
-class GpuItem(RootModel[str]):
-    root: Annotated[str, Field(max_length=32)]
-
-
 class MachineJoinRequest(APIModel):
     name: Annotated[
         str,
@@ -2127,9 +2098,12 @@ class MachineJoinRequest(APIModel):
             pattern="^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
         ),
     ]
-    workspaces: Annotated[list[Name], Field(max_length=100, min_length=1)]
+    workspaces: Annotated[
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,62}$")]],
+        Field(max_length=100, min_length=1),
+    ]
     gpu: Annotated[
-        list[GpuItem] | None,
+        list[Annotated[str, StringConstraints(max_length=32)]] | None,
         Field(
             description="GPU models the machine contributes; the agent reports what it finds.",
             max_length=8,
@@ -2147,7 +2121,10 @@ class MachineJoinCommand(APIModel):
 
 
 class MachineUpdate(APIModel):
-    workspaces: Annotated[list[Name], Field(max_length=100, min_length=1)]
+    workspaces: Annotated[
+        list[Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,62}$")]],
+        Field(max_length=100, min_length=1),
+    ]
 
 
 class Market(StrEnum):
@@ -2981,17 +2958,9 @@ class PodRole(StrEnum):
     devbox = "devbox"
 
 
-class CommandItem(RootModel[str]):
-    root: Annotated[str, Field(max_length=65536)]
-
-
 PortsAdditionalProperty = TypeAliasType(
     "PortsAdditionalProperty", Annotated[int, Field(ge=1, le=65535)]
 )
-
-
-class AllowListItem(RootModel[str]):
-    root: Annotated[str, Field(max_length=64)]
 
 
 class PodDatabase(APIModel):
@@ -3078,7 +3047,7 @@ class CreateInstanceRequest(APIModel):
     release_id: str | None = None
     snapshot_id: str | None = None
     command: Annotated[
-        list[CommandItem] | None,
+        list[Annotated[str, StringConstraints(max_length=65536)]] | None,
         Field(description="Run this instead of the pod's command.", max_length=1024),
     ] = None
     keep_warm_seconds: Annotated[
@@ -3119,17 +3088,16 @@ class Instance(APIModel):
     ready_at: AwareDatetime | None = None
 
 
-class Arg1(RootModel[str]):
-    root: Annotated[str, Field(max_length=131072)]
-
-
 EnvAdditionalProperty1 = TypeAliasType(
     "EnvAdditionalProperty1", Annotated[str, Field(max_length=131072)]
 )
 
 
 class ProcessRequest(APIModel):
-    args: Annotated[list[Arg1], Field(max_length=4096, min_length=1)]
+    args: Annotated[
+        list[Annotated[str, StringConstraints(max_length=131072)]],
+        Field(max_length=4096, min_length=1),
+    ]
     cwd: Annotated[str, Field(max_length=4096)] = "/workspace"
     env: Annotated[dict[str, EnvAdditionalProperty1] | None, Field(max_length=1024)] = None
 
@@ -3174,7 +3142,12 @@ class Signal(StrEnum):
 
 
 class KillRequest(APIModel):
-    signal: Signal = Signal.TERM
+    signal: Annotated[
+        Signal | None,
+        Field(
+            description="Sent alone. Without one the process gets TERM, and KILL if it still runs after 2 seconds."
+        ),
+    ] = None
 
 
 class ContainerFile(APIModel):
@@ -3239,7 +3212,8 @@ class ContainerPortList(APIModel):
 class NetworkPolicy(APIModel):
     block_network: bool
     allow_list: Annotated[
-        list[AllowListItem], Field(description="IPv4 or IPv6 CIDR ranges.", max_length=10)
+        list[Annotated[str, StringConstraints(max_length=64)]],
+        Field(description="IPv4 or IPv6 CIDR ranges.", max_length=10),
     ]
 
 
@@ -3273,15 +3247,34 @@ class MemorySnapshotState(StrEnum):
 
 class MemorySnapshot(APIModel):
     id: str
-    container_id: str
+    container_id: Annotated[
+        str | None,
+        Field(
+            description="The container it is of; absent once that container's record is deleted."
+        ),
+    ] = None
     release_id: str
     state: MemorySnapshotState
+    failure: Annotated[str | None, Field(description="Why a failed snapshot failed.")] = None
     size_bytes: int | None = None
     created_at: AwareDatetime
 
 
+class FilesystemImageState(StrEnum):
+    publishing = "publishing"
+    published = "published"
+    failed = "failed"
+
+
 class FilesystemImage(APIModel):
-    image_id: Annotated[str, Field(pattern="^img_[0-9a-f]{24}$")]
+    id: Annotated[
+        str, Field(description="What reads this publish; the image itself is `image_id`.")
+    ]
+    state: FilesystemImageState
+    image_id: Annotated[
+        str | None, Field(description="The image, once published.", pattern="^img_[0-9a-f]{24}$")
+    ] = None
+    failure: Annotated[str | None, Field(description="Why a failed publish failed.")] = None
 
 
 class SandboxStatus(StrEnum):
@@ -3495,14 +3488,38 @@ class TaskPendingProgress(APIModel):
 
 
 class LifecycleHooks(APIModel):
-    on_start: Annotated[list[HookReference] | None, Field(max_length=16)] = None
-    on_running: Annotated[list[HookReference] | None, Field(max_length=16)] = None
-    on_success: Annotated[list[HookReference] | None, Field(max_length=16)] = None
-    on_error: Annotated[list[HookReference] | None, Field(max_length=16)] = None
-    on_retry: Annotated[list[HookReference] | None, Field(max_length=16)] = None
-    on_failure: Annotated[list[HookReference] | None, Field(max_length=16)] = None
-    on_finish: Annotated[list[HookReference] | None, Field(max_length=16)] = None
-    on_stop: Annotated[list[HookReference] | None, Field(max_length=16)] = None
+    on_start: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
+    on_running: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
+    on_success: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
+    on_error: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
+    on_retry: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
+    on_failure: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
+    on_finish: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
+    on_stop: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=16),
+    ] = None
 
 
 class WorkloadRef(APIModel):
@@ -3516,8 +3533,7 @@ class VolumeMountSpec(APIModel):
     mount_path: Annotated[
         str | None,
         Field(
-            description="Absolute, or relative to /volumes; the default is /volumes/<name>.",
-            max_length=1024,
+            description="Absolute; the default is /volumes/<name>.", max_length=1024, pattern="^/"
         ),
     ] = None
     read_only: bool = False
@@ -3605,17 +3621,6 @@ class AppPage(APIModel):
     next_cursor: Annotated[str | None, Field(description="Present when another page follows.")] = (
         None
     )
-
-
-class DeploymentPlanWorkload(APIModel):
-    kind: WorkloadKind
-    name: Annotated[str, Field(pattern="^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]
-    pod_kind: PodKind | None = None
-    resources: Resources | None = None
-    autoscaler: Autoscaler | None = None
-    placement: Placement | None = None
-    disks: Annotated[list[DiskMountSpec] | None, Field(max_length=8)] = None
-    secrets: Annotated[list[SecretName] | None, Field(max_length=100)] = None
 
 
 class DeploymentRefusal(APIModel):
@@ -3732,9 +3737,15 @@ class ImageDefinition(APIModel):
         Field(description="Registry credentials by environment variable name.", max_length=32),
     ] = None
     architecture: Architecture = Architecture.amd64
-    python_packages: Annotated[list[PythonPackage] | None, Field(max_length=1000)] = None
+    python_packages: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=1024)]] | None,
+        Field(max_length=1000),
+    ] = None
     steps: Annotated[list[ImageStep] | None, Field(max_length=1000)] = None
-    commands: Annotated[list[Command] | None, Field(max_length=1000)] = None
+    commands: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=65536)]] | None,
+        Field(max_length=1000),
+    ] = None
     env: Annotated[dict[str, EnvAdditionalProperty] | None, Field(max_length=256)] = None
     dockerfile: Annotated[
         str | None,
@@ -3745,7 +3756,7 @@ class ImageDefinition(APIModel):
     ] = None
     context: SourceRef | None = None
     secrets: Annotated[
-        list[Secret1] | None,
+        list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]] | None,
         Field(
             description="Workspace secrets the build steps read as environment variables.",
             max_length=64,
@@ -4018,7 +4029,8 @@ class UsageCostSeries(APIModel):
 class PodSpec(APIModel):
     kind: PodKind
     command: Annotated[
-        list[CommandItem] | None, Field(description="What the container runs.", max_length=1024)
+        list[Annotated[str, StringConstraints(max_length=65536)]] | None,
+        Field(description="What the container runs.", max_length=1024),
     ] = None
     ports: Annotated[
         dict[str, PortsAdditionalProperty] | None,
@@ -4036,7 +4048,7 @@ class PodSpec(APIModel):
     health_check: HealthCheck | None = None
     block_network: bool = False
     allow_list: Annotated[
-        list[AllowListItem] | None,
+        list[Annotated[str, StringConstraints(max_length=64)]] | None,
         Field(
             description="The only outbound destinations, as CIDR ranges; wins over block_network.",
             max_length=10,
@@ -4202,11 +4214,6 @@ class DatabaseCredentialRotation(APIModel):
     ]
 
 
-class DeploymentPlanRequest(APIModel):
-    workloads: Annotated[list[DeploymentPlanWorkload], Field(max_length=200)]
-    prune: bool = False
-
-
 class DeploymentPlan(APIModel):
     app: Annotated[str, Field(pattern="^[a-z][a-z0-9_]{0,62}$")]
     prune: bool
@@ -4268,7 +4275,7 @@ class WorkloadSpec(APIModel):
     timeout_seconds: Annotated[
         int | None,
         Field(
-            description="180 when absent for an endpoint or a web app, and 3600 for any other workload.",
+            description="One attempt's limit: 3600 when absent. For an endpoint or a web app it bounds the wait until the answer starts, and is 120 when absent and at most 120.",
             ge=1,
             le=86400,
         ),
@@ -4298,7 +4305,7 @@ class WorkloadSpec(APIModel):
         Field(description="Run the function on this UTC schedule.", max_length=160, min_length=1),
     ] = None
     secrets: Annotated[
-        list[SecretName] | None,
+        list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,239}$")]] | None,
         Field(
             description="Secrets the container receives as environment variables of the same name.",
             max_length=100,
@@ -4409,7 +4416,10 @@ class DeploymentRequest(APIModel):
 class Deployment(APIModel):
     app: App
     releases: list[Release]
-    pruned: Annotated[list[WorkloadName], Field(description="Workloads the prune deleted.")]
+    pruned: Annotated[
+        list[Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_-]{0,62}$")]],
+        Field(description="Workloads the prune deleted."),
+    ]
     removed_versions: Annotated[int, Field(description="Versions of the pruned workloads.")]
 
 

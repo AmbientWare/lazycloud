@@ -13,6 +13,7 @@ from typing import Annotated, Any, Union, cast, get_args, get_origin
 
 from lazycloud._shared.arguments import parse_json
 from lazycloud._shared.callables import argument_reader, type_hints
+from lazycloud._shared.errors import InvalidInputError
 from lazycloud.abstractions.web import (
     POSITIONAL_KINDS,
     AsgiMessage,
@@ -24,7 +25,13 @@ from lazycloud.abstractions.web import (
 from lazycloud.values import encode_value
 
 FAILED_CODE = 1011
+REFUSED_CODE = 1007
+MAX_REASON_BYTES = 123
 _STREAM_ENDED = object()
+
+
+class _MessageRefusedError(Exception):
+    """The client sent a message of another type than the handler takes."""
 
 
 class RealtimeApp:
@@ -48,6 +55,15 @@ class RealtimeApp:
             while True:
                 try:
                     answer = await anext(answers, None)
+                except _MessageRefusedError as exc:
+                    await send(
+                        {
+                            "type": "websocket.close",
+                            "code": REFUSED_CODE,
+                            "reason": _close_reason(str(exc)),
+                        }
+                    )
+                    return
                 except Exception:
                     print(traceback.format_exc(), file=sys.stderr, end="", flush=True)
                     await send(
@@ -84,11 +100,16 @@ class RealtimeApp:
             yield answer
 
     def _call(self, context: RealtimeContext, payload: str | bytes) -> Any:
+        if not accepts_positional(self.handler, 1):
+            return self.handler()
+        read = self._read_message
+        try:
+            message = read(payload)
+        except InvalidInputError as exc:
+            raise _MessageRefusedError(str(exc)) from exc
         if accepts_positional(self.handler, 2):
-            return self.handler(context, self._read_message(payload))
-        if accepts_positional(self.handler, 1):
-            return self.handler(self._read_message(payload))
-        return self.handler()
+            return self.handler(context, message)
+        return self.handler(message)
 
     @cached_property
     def _read_message(self) -> Callable[[str | bytes], Any]:
@@ -122,10 +143,25 @@ def _message_reader(handler: Callable[..., Any]) -> Callable[[str | bytes], Any]
         if bytes in kinds and (isinstance(message, bytes) or str not in kinds):
             return message if isinstance(message, bytes) else message.encode()
         if str in kinds:
-            return read(message if isinstance(message, str) else message.decode())
-        return read(parse_json(message))
+            return read(message if isinstance(message, str) else _text(message))
+        try:
+            value = parse_json(message)
+        except ValueError:
+            raise InvalidInputError("invalid argument message: it is not JSON") from None
+        return read(value)
 
     return read_message
+
+
+def _text(message: bytes) -> str:
+    try:
+        return message.decode()
+    except UnicodeDecodeError:
+        raise InvalidInputError("invalid argument message: it is not UTF-8 text") from None
+
+
+def _close_reason(text: str) -> str:
+    return text.encode()[:MAX_REASON_BYTES].decode(errors="ignore")
 
 
 def _plain_types(annotation: Any) -> set[Any]:

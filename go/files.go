@@ -71,6 +71,7 @@ func download(ctx context.Context, address string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("download the file: %w", err)
 	}
+	request.Header.Set("User-Agent", userAgent)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("download the file: %w", err)
@@ -120,7 +121,7 @@ func (f *File) decode(text string) error {
 	}
 	data, err := base64.StdEncoding.DecodeString(text)
 	if err != nil {
-		return invalidInput("Input should be an existing path, a URL or base64")
+		return invalidInputError{message: "Input should be an existing path, a URL or base64", passing: true}
 	}
 	f.Data = data
 	return nil
@@ -152,7 +153,7 @@ func (f *File) receive(ctx context.Context, given string) error {
 	}
 	data, err := f.Read(ctx)
 	if err != nil {
-		return invalidInput("%v", err)
+		return invalidInputError{message: err.Error(), passing: true}
 	}
 	f.Data = data
 	return nil
@@ -211,8 +212,8 @@ type fileResult interface {
 	link(ctx context.Context) (string, error)
 }
 
-func savingFiles(ctx context.Context) json.Options {
-	return json.WithMarshalers(json.MarshalToFunc(func(encoder *jsontext.Encoder, file fileResult) error {
+func savingFiles(ctx context.Context) *json.Marshalers {
+	return json.MarshalToFunc(func(encoder *jsontext.Encoder, file fileResult) error {
 		if value := reflect.ValueOf(file); value.Kind() == reflect.Pointer && value.IsNil() {
 			return encoder.WriteToken(jsontext.Null)
 		}
@@ -221,7 +222,7 @@ func savingFiles(ctx context.Context) json.Options {
 			return err
 		}
 		return encoder.WriteToken(jsontext.String(link))
-	}))
+	})
 }
 
 func (f File) link(ctx context.Context) (string, error) {

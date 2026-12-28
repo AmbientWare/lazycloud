@@ -6,6 +6,7 @@ from typing import Annotated
 import typer
 
 from lazycloud._terminal.cards import notice_card
+from lazycloud.cli.components.completion import complete_workloads
 from lazycloud.cli.components.options import (
     DEFAULT_TAIL,
     AppOption,
@@ -28,12 +29,18 @@ from lazycloud.cli.components.prompts import confirm_destructive
 from lazycloud.cli.control import selected_app
 from lazycloud.cli.logs import print_logs
 from lazycloud.clients.api import ApiClient
+from lazycloud.contracts.api import AppState
 from lazycloud.control import api_session
 from lazycloud.session.deployment import Workloads
 
 workload_app = typer.Typer(help="Manage deployed workloads.")
 
-WorkloadArgument = Annotated[str, typer.Argument(metavar="WORKLOAD", help="Workload name or ID.")]
+WorkloadArgument = Annotated[
+    str,
+    typer.Argument(
+        metavar="WORKLOAD", help="Workload name or ID.", autocompletion=complete_workloads
+    ),
+]
 
 
 def _workloads(app: str | None, workspace: str | None) -> tuple[ApiClient, str, Workloads]:
@@ -72,10 +79,17 @@ def workload_start(
 ) -> None:
     _, _, workloads = _workloads(app, workspace)
     started = workloads.start(workload)
+    paused = started.app_state is AppState.paused
     emit(
         ctx,
         payload=started.model_dump(mode="json"),
-        view=notice_card(f"Started {started.name}.", tone="success"),
+        view=notice_card(
+            f"{started.name} will start when its app {started.app} resumes; the app is paused.",
+            hint=f"Run `lazycloud app resume {started.app}`.",
+            tone="warning",
+        )
+        if paused
+        else notice_card(f"Started {started.name}.", tone="success"),
     )
 
 
@@ -85,7 +99,10 @@ def workload_start(
 def workload_stop(
     ctx: typer.Context,
     references: Annotated[
-        list[str], typer.Argument(metavar="WORKLOAD", help="Workload names or IDs.")
+        list[str],
+        typer.Argument(
+            metavar="WORKLOAD", help="Workload names or IDs.", autocompletion=complete_workloads
+        ),
     ],
     app: AppOption = None,
     workspace: WorkspaceOption = None,

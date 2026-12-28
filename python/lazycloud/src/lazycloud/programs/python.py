@@ -13,7 +13,7 @@ from lazycloud._shared.env import importing_user_code
 from lazycloud.abstractions.app import App
 from lazycloud.exceptions import ProgramError, SdkError
 from lazycloud.programs import AppFunctions
-from lazycloud.references import module_name
+from lazycloud.references import module_name, project_line
 from lazycloud.self_update import runs_as_a_tool
 
 _ENTERED = "LAZYCLOUD_ENTERED_PROJECT"
@@ -49,23 +49,13 @@ def _located(error: Exception) -> ProgramError:
         message = str(error)
     elif isinstance(error, SyntaxError):
         message = f"{type(error).__name__}: {error.msg}"
-    lines = [
-        (Path(frame.filename), frame.lineno)
-        for frame in traceback.extract_tb(error.__traceback__)
-        if frame.filename.endswith(".py")
-    ]
+    lines = [(frame.filename, frame.lineno) for frame in traceback.extract_tb(error.__traceback__)]
     if isinstance(error, SyntaxError) and error.filename:
-        lines.append((Path(error.filename), error.lineno))
-    here = Path.cwd()
-    own = [
-        (path.relative_to(here), line)
-        for path, line in lines
-        if path.is_relative_to(here) and not {"site-packages", ".venv"} & set(path.parts)
-    ]
-    if own:
-        path, line = own[-1]
-        message = f"{path}:{line}: {message}"
-    return ProgramError(message, hint=error.hint if isinstance(error, ProgramError) else "")
+        lines.append((error.filename, error.lineno))
+    return ProgramError(
+        project_line(reversed(lines)) + message,
+        hint=error.hint if isinstance(error, ProgramError) else "",
+    )
 
 
 def _enter_project(file: Path) -> None:

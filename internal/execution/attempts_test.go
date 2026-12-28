@@ -65,6 +65,7 @@ func TestFailedAttemptsRetryByPolicy(t *testing.T) {
 		{"a crashed slot with attempts left", delayed, 2, AttemptFailed, &crash, TaskQueued},
 		{"a timeout retry_on names", onTimeout, 3, AttemptTimedOut, &Failure{Kind: FailureTimeout, Message: "ran past 60s"}, TaskQueued},
 		{"a user error retry_on leaves out", onTimeout, 3, AttemptFailed, userError, TaskFailed},
+		{"arguments the handler never accepts", delayed, 2, AttemptFailed, &Failure{Kind: FailureUserError, Type: "InvalidInputError", Message: "name is missing", Final: true}, TaskFailed},
 		{"a load error", `{"retry_policy": {"max_attempts": 5}}`, 5, AttemptFailed, &Failure{Kind: FailureLoadError, Message: "no module"}, TaskFailed},
 	} {
 		f := runningAttempt(t, pool, c.spec, c.maxAttempts)

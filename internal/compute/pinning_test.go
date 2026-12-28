@@ -9,6 +9,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute"
+	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -370,6 +371,33 @@ select id from image`, architecture, dev))
 		}
 		if apitypes.CodeOf(err) != apitypes.InvalidRequest || !strings.Contains(err.Error(), architecture) || !strings.Contains(err.Error(), "machine") {
 			t.Fatalf("%s image pinned to no machine: %v, want Invalid saying a joined %s machine runs it", architecture, err, architecture)
+		}
+	}
+}
+
+func TestARestoreIsRefusedOnAPinnedMachineWithAnotherProcessor(t *testing.T) {
+	t.Parallel()
+	o := newOwners(t, machineConfig())
+	alice := newUser(t, o.pool, "alice@example.com")
+	dev := newWorkspace(t, o.pool, "dev", alice)
+	publish(t, o.compute)
+	host, _ := joinMachine(t, o, alice, dev)
+	release := newRelease(t, o.pool, dev, `{"kind": "sandbox", "resources": {"cpu_millis": 1000, "memory_mib": 1024}, "placement": {"machine": "gpu-1"}}`)
+	dbtest.Exec(t, o.pool, "update workloads set kind = 'sandbox'")
+	taken, has := cpu.X86("GenuineIntel", 6, 143, true), cpu.X86("AuthenticAMD", 25, 1, true)
+	pendingRestore(t, o.pool, dev, release, taken)
+	snapshot := dbtest.One[uuid.UUID](t, o.pool, "select id from memory_snapshots")
+	restore := func(on cpu.Processor) error {
+		dbtest.Exec(t, o.pool, "update hosts set processor = nullif($2, '') where id = $1", uuid.UUID(host), string(on))
+		_, err := o.execution.CreateInstance(t.Context(), identity.WorkspaceID(dev), execution.InstanceRequest{Snapshot: &snapshot})
+		return err
+	}
+	if err := restore(has); apitypes.CodeOf(err) != apitypes.Conflict {
+		t.Errorf("restore on a machine with another processor: %v, want Conflict", err)
+	}
+	for _, on := range []cpu.Processor{taken, ""} {
+		if err := restore(on); err != nil {
+			t.Errorf("restore on a machine with processor %q: %v", on, err)
 		}
 	}
 }

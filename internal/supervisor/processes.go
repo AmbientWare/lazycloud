@@ -396,6 +396,9 @@ func (c *control) killProcess(w http.ResponseWriter, r *http.Request) error {
 	if err := p.signal(sig); err != nil {
 		return err
 	}
+	if req.Signal == nil {
+		time.AfterFunc(killGrace, func() { _ = p.signal(unix.SIGKILL) })
+	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

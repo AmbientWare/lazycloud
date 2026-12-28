@@ -116,13 +116,13 @@ func (c *Control) setAppState(ctx context.Context, workspace identity.WorkspaceI
 		}
 		app, err := q.LockApp(ctx, LockAppParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "app %s", ref)
 		}
 		if err != nil {
 			return fmt.Errorf("lock app: %w", err)
 		}
 		if AppState(app.State) == AppDeleted {
-			return ErrNotFound
+			return apitypes.Missing(ErrNotFound, "app %s", ref)
 		}
 		if AppState(app.State) != state {
 			if err := q.SetAppState(ctx, SetAppStateParams{ID: id, State: string(state)}); err != nil {
@@ -167,7 +167,7 @@ func (c *Control) resolveApp(ctx context.Context, q *Queries, workspace identity
 	}
 	row, err := q.ResolveApp(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, ErrNotFound
+		return uuid.Nil, apitypes.Missing(ErrNotFound, "app %s", ref)
 	}
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("find app %s: %w", ref, err)
@@ -181,7 +181,7 @@ func (c *Control) resolveApp(ctx context.Context, q *Queries, workspace identity
 func (c *Control) appView(ctx context.Context, q *Queries, workspace identity.WorkspaceID, id uuid.UUID) (apitypes.App, error) {
 	row, err := q.AppView(ctx, AppViewParams{WorkspaceID: uuid.UUID(workspace), ID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apitypes.App{}, ErrNotFound
+		return apitypes.App{}, apitypes.Missing(ErrNotFound, "app %s", id)
 	}
 	if err != nil {
 		return apitypes.App{}, fmt.Errorf("read app: %w", err)

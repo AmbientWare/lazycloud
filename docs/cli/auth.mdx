@@ -30,7 +30,8 @@ lazycloud login --token "$LAZYCLOUD_TOKEN" --workspace NAME
 ```
 
 `--profile NAME` saves the sign-in under a named profile, and
-`--no-activate` saves it without switching to it.
+`--no-activate` saves it without switching to it. `--endpoint URL` signs in to a
+control plane you host yourself, and `--no-tls` reaches one without TLS.
 
 ## lazycloud workspace
 
@@ -56,7 +57,7 @@ workspaces within one account needs no new profile.
 ```bash
 lazycloud profile list
 lazycloud profile show [NAME]          # its workspace, and whether it holds an access token
-lazycloud profile set [NAME] [--workspace NAME] [--token TOKEN] [--no-activate]
+lazycloud profile set [NAME] [--workspace NAME] [--token TOKEN] [--endpoint URL] [--no-tls] [--no-activate]
 lazycloud profile use NAME
 lazycloud profile delete NAME [--yes]
 ```

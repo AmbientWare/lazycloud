@@ -214,8 +214,7 @@ func readValue[Out any](task taskRef, raw jsontext.Value) (Out, error) {
 }
 
 func (t taskRef) view(ctx context.Context, hold time.Duration) (TaskInfo, error) {
-	r := holding(apiRequest{method: http.MethodGet, path: []string{"tasks", t.id}}, hold)
-	view, err := retry(ctx, t.conn.reads(), func() (TaskInfo, error) { return fetch[TaskInfo](ctx, t.conn, r) })
+	view, err := held[TaskInfo](ctx, t.conn, hold, "tasks", t.id)
 	return view, t.refused(err)
 }
 
@@ -246,6 +245,11 @@ func (t taskRef) wait(ctx context.Context) (TaskInfo, error) {
 			hold = pendingPoll
 		}
 	}
+}
+
+func held[T any](ctx context.Context, c platform, hold time.Duration, path ...string) (T, error) {
+	r := holding(apiRequest{method: http.MethodGet, path: path}, hold)
+	return retry(ctx, c.reads(), func() (T, error) { return fetch[T](ctx, c, r) })
 }
 
 func holding(r apiRequest, hold time.Duration) apiRequest {

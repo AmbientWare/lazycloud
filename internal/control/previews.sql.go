@@ -71,7 +71,7 @@ func (q *Queries) InsertPreview(ctx context.Context, arg InsertPreviewParams) (I
 const previewRow = `-- name: PreviewRow :one
 select p.release_id, p.kind, p.lease_expires_at, p.deadline_at, p.created_at,
        preview_live(p)::bool as live,
-       w.name, a.name as app_name, rel.spec
+       w.id as workload_id, w.name, a.name as app_name, rel.spec
 from previews p
 join releases rel on rel.id = p.release_id
 join workloads w on w.id = rel.workload_id
@@ -91,6 +91,7 @@ type PreviewRowRow struct {
 	DeadlineAt     *time.Time
 	CreatedAt      time.Time
 	Live           bool
+	WorkloadID     uuid.UUID
 	Name           string
 	AppName        string
 	Spec           apitypes.WorkloadSpec
@@ -106,6 +107,7 @@ func (q *Queries) PreviewRow(ctx context.Context, arg PreviewRowParams) (Preview
 		&i.DeadlineAt,
 		&i.CreatedAt,
 		&i.Live,
+		&i.WorkloadID,
 		&i.Name,
 		&i.AppName,
 		&i.Spec,

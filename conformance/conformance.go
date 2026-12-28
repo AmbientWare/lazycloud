@@ -134,8 +134,6 @@ type WantFailure struct {
 	Traceback bool                 `json:"traceback"`
 }
 
-// Contract is what a function's stored client contract says about whether
-// each parameter is required and what it defaults to.
 type Contract struct {
 	Workload   string                     `json:"workload"`
 	Parameters map[string]json.RawMessage `json:"parameters"`
@@ -173,7 +171,6 @@ type WantResponse struct {
 // Socket is one conversation, or as many at once as Connections says. Closes
 // is the code the workload closes with after the exchange; without it the
 // caller closes, and Stdout is every line the connection then wrote.
-// StderrMentions is a part of what it wrote to stderr.
 type Socket struct {
 	Workload       string            `json:"workload"`
 	Path           string            `json:"path"`
@@ -181,6 +178,7 @@ type Socket struct {
 	Connections    int               `json:"connections"`
 	Exchange       []Turn            `json:"exchange"`
 	Closes         int               `json:"closes"`
+	CloseMentions  string            `json:"close_mentions"`
 	Stdout         []string          `json:"stdout"`
 	StderrMentions string            `json:"stderr_mentions"`
 }
@@ -201,6 +199,7 @@ type Laptop struct {
 	Fault          *Fault            `json:"fault"`
 	Want           json.RawMessage   `json:"want"`
 	StderrMentions string            `json:"stderr_mentions"`
+	Stores         json.RawMessage   `json:"stores"`
 }
 
 // Fault is what happens to one of the part's API operations. Lost performs it

@@ -166,9 +166,18 @@ values ($1, 'HAVE', 'k', '\x00', '\x000000000000000000000000', '\x00')`, uuid.UU
 		t.Fatalf("a secret the workspace lacks: %v", got)
 	}
 
+	keyed.Secrets = nil
+	keyed.Volumes = &[]apitypes.VolumeMountSpec{{Name: "videos", CloudBucket: &apitypes.CloudBucketSpec{
+		Bucket: "my-videos", Region: new("us-east-2"), AccessKeySecret: "HAVE", SecretKeySecret: "TOKEN",
+	}}}
+	if got := refusedGates(t, c, ws, keyed); !slices.Equal(got, []apitypes.DeploymentGate{apitypes.MissingSecrets}) {
+		t.Fatalf("a bucket whose key the workspace lacks: %v", got)
+	}
+	keyed.Volumes = nil
+
 	keyed.Secrets = &[]string{secrets.DatabasePrefix + "SHOP_URL"}
-	if plan, err := c.PlanDeployment(t.Context(), ws, "shop", apitypes.DeploymentPlanRequest{
-		Workloads: []apitypes.DeploymentPlanWorkload{{Kind: keyed.Kind, Name: keyed.Name, Secrets: keyed.Secrets}},
+	if plan, err := c.PlanDeployment(t.Context(), ws, "shop", apitypes.DeploymentRequest{
+		Workloads: []apitypes.WorkloadSpec{keyed},
 	}); err != nil || plan.Items[0].Refusals != nil {
 		t.Fatalf("a plan refuses the database its deploy creates: %+v, %v", plan, err)
 	}

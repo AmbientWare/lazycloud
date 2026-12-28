@@ -826,3 +826,17 @@ func TestSpotGPUWorkBuysAtALossOnlyWithinTheCapAndTheBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanUsesAComingHostBesideAReserveThatCannotRunTheWork(t *testing.T) {
+	t.Parallel()
+	coming, reserve := planHost(1, planSmall, FleetStarting), planHost(2, planSmall, FleetStopped)
+	coming.PhaseAt = offerNow
+	coming.Processor, reserve.Processor = "here", "elsewhere"
+	g, id := pendingOne(Requirement{Processor: "here", CPUMillis: 1000, MemoryBytes: gib}, nil)
+	s := planSnapshot(t, coming, reserve)
+	s.Pending = []DemandGroup{g}
+	plan := PlanFleet(planPolicy(FleetCapacity{}, small), s)
+	if w := waitOf(t, plan, id); w.Host == nil || *w.Host != coming.ID {
+		t.Fatalf("the container waits %+v with actions %+v, want the coming host", w, plan.Actions)
+	}
+}

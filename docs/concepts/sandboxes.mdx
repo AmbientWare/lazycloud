@@ -187,7 +187,8 @@ fmt.Println(answer.Stdout)
 </CodeGroup>
 
 A command that exits with a failure is a result, not an error, so check its exit
-code. A process also streams its `stdout` and `stderr` while it runs, and
+code. Killing a process asks it to stop, and ends it 2 seconds later if it hasn't. A
+`timeout` does the same. A process also streams its `stdout` and `stderr` while it runs, and
 `instance.processes()` lists what is running. A snippet needs `python3` in the image.
 
 ## Read and write files
@@ -221,6 +222,9 @@ for _, entry := range entries {
 ```
 
 </CodeGroup>
+
+A copied file can be up to 64 MiB. Put a larger one in a
+[volume](/concepts/volumes) the sandbox mounts.
 
 | Method of `instance.files` | What it does |
 | --- | --- |
@@ -262,6 +266,7 @@ through it bills as [egress](/platform/plans#what-you-pay-for). The `ports` opti
 exposes ports at start.
 
 Outbound access is either blocked, with `block_network`, or limited to CIDR ranges.
+With an allow list names don't resolve, so connect by address.
 A sandbox with an allow list still reaches LazyCloud's own storage without
 listing it; a blocked one reaches no address at all. Either way its mounted
 volumes keep working: its machine serves them, not its network.
@@ -314,8 +319,9 @@ started from it finds the image's `/workspace` in place of a fresh copy of the a
 files. A sandbox with its own Docker daemon has no memory snapshots, so taking one
 is refused there.
 
-Take and restore memory snapshots in a program outside LazyCloud. Code running in a
-container is refused both.
+Some calls only work in a program outside LazyCloud. Code running in a container can
+create sandboxes and use them, but is refused memory snapshots, `create_image()`,
+`set_network()`, `set_keep_warm()`, `shell()`, and the list and stats of sandboxes.
 
 A memory snapshot is stored until you delete it. The delete is refused while a
 sandbox restoring it has not started yet. Deleting the sandbox or its app
@@ -324,7 +330,9 @@ deletes its memory snapshots once no sandbox is starting from them.
 ## Call it from async code
 
 In Python, each API has an async form under `.aio`, such as
-`await instance.aio.run(...)`. In Go, calls that should overlap run in
+`await sandbox.aio.create()` and `await instance.aio.run(...)`, and each function has one
+that starts with `async_`, such as `async_connect_sandbox`. Cancelling a `run` ends its
+command, and cancelling a `create` stops the sandbox. In Go, calls that should overlap run in
 goroutines.
 
 ## Configure a sandbox

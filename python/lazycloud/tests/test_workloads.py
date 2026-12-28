@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+from collections.abc import Coroutine
 from pathlib import Path
+from typing import Any
 
 import pytest
 from lazycloud.clients.api import ApiClient
@@ -20,7 +24,7 @@ from tests.api_server import (
 )
 from tests.cli import invoke_cli
 from tests.project import import_project
-from tests.records import NOW, RELEASE_ID, container_record
+from tests.records import NOW, RELEASE_ID, container_record, process_record
 
 pytestmark = pytest.mark.usefixtures("isolated_imports")
 
@@ -65,7 +69,12 @@ def test_a_sandbox_the_client_started_and_could_not_hand_over_is_stopped(
         return json_reply(_instance(), 201)
 
     fake_api.route("POST", f"{BOX}/connect")(
-        lambda request: error_reply("conflict", "the container stopped: start_failed", 409)
+        lambda request: error_reply("conflict", "the container is stopped", 409)
+    )
+    fake_api.route("GET", BOX)(
+        lambda _: json_reply(
+            container_record(CONTAINER, RELEASE_ID, "stopped", exit_message="the disk is full")
+        )
     )
 
     @fake_api.route("POST", f"{BOX}/stop")
@@ -75,12 +84,81 @@ def test_a_sandbox_the_client_started_and_could_not_hand_over_is_stopped(
         return json_reply(container_record(CONTAINER, RELEASE_ID))
 
     raised = SandboxConnectionError if ending == "start fails" else KeyboardInterrupt
-    with pytest.raises(raised):
+    with pytest.raises(raised, match="the disk is full" if ending == "start fails" else None):
         tools.scratch.create(release_id=RELEASE_ID)
 
     assert len(fake_api.calls("POST", f"{BOX}/stop")) == 1
     if ending == "ctrl-c at create":
         assert not fake_api.calls("POST", f"{BOX}/connect")
+
+
+def test_a_cancelled_async_create_stops_the_sandbox_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_api: FakeApi
+) -> None:
+    tools = import_project(tmp_path, monkeypatch, "tools", TOOLS)
+    waiting, cancelled = threading.Event(), threading.Event()
+    fake_api.route("POST", f"{TEAM}/instances")(lambda _: json_reply(_instance(), 201))
+
+    @fake_api.route("POST", f"{BOX}/connect")
+    def connect(request: ApiRequest) -> Reply:
+        waiting.set()
+        cancelled.wait()
+        return json_reply(_instance("ready"))
+
+    fake_api.route("POST", f"{BOX}/stop")(
+        lambda _: json_reply(container_record(CONTAINER, RELEASE_ID))
+    )
+    creating = tools.scratch.aio.create(release_id=RELEASE_ID)
+
+    asyncio.run(_cancelled(creating, once=waiting, then=cancelled))
+
+    assert len(fake_api.calls("POST", f"{BOX}/stop")) == 1
+
+
+@pytest.mark.parametrize("moment", ["while it starts", "while it runs"])
+def test_a_cancelled_async_run_kills_its_command(fake_api: FakeApi, moment: str) -> None:
+    reached, cancelled, killed = threading.Event(), threading.Event(), threading.Event()
+
+    def hold() -> None:
+        reached.set()
+        cancelled.wait()
+
+    @fake_api.route("POST", f"{BOX}/processes")
+    def start(request: ApiRequest) -> Reply:
+        if moment == "while it starts":
+            hold()
+        return json_reply(process_record(running=True, exit_code=None))
+
+    @fake_api.route("GET", f"{BOX}/processes/p")
+    def read(request: ApiRequest) -> Reply:
+        if moment == "while it runs":
+            hold()
+        ended = killed.is_set()
+        return json_reply(process_record(running=not ended, exit_code=137 if ended else None))
+
+    @fake_api.route("POST", f"{BOX}/processes/p/kill")
+    def kill(request: ApiRequest) -> Reply:
+        killed.set()
+        return 204, {}, b""
+
+    running = _sandbox(fake_api).aio.run(["sleep", "60"])
+
+    asyncio.run(_cancelled(running, once=reached, then=cancelled))
+
+    assert len(fake_api.calls("POST", f"{BOX}/processes/p/kill")) == 1
+
+
+async def _cancelled(
+    work: Coroutine[Any, Any, object], *, once: threading.Event, then: threading.Event
+) -> None:
+    task = asyncio.create_task(work)
+    while not once.is_set() and not task.done():
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0)
+    then.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 def _sandbox(fake_api: FakeApi) -> SandboxInstance:

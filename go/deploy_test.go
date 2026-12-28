@@ -17,6 +17,10 @@ func TestDeployingAndServingRunTheCLIOnTheWorkloadsDefinition(t *testing.T) {
 	add := app.Function("add", func(context.Context, addInput) (int, error) { return 0, nil }, FunctionOptions{})
 	chat := app.Realtime("chat", func(context.Context, string) (string, error) { return "", nil }, WebOptions{})
 	worker := app.Pod("worker", PodOptions{})
+	single := NewApp("site")
+	single.File = app.File
+	single.Function("index", nothing, FunctionOptions{})
+	single.Pod("worker", PodOptions{})
 	deployment := func(answer Deployment, err error) error {
 		if err == nil && answer.App.Name != "shop" {
 			err = errors.New("the deployment was not read")
@@ -37,7 +41,7 @@ func TestDeployingAndServingRunTheCLIOnTheWorkloadsDefinition(t *testing.T) {
 			}
 			return err
 		},
-		"serve cmd/shop/main.go:shop.*": func(ctx context.Context) error { return app.Serve(ctx, ServeOptions{}) },
+		"serve cmd/shop/main.go:site.*": func(ctx context.Context) error { return single.Serve(ctx, ServeOptions{}) },
 		"serve cmd/shop/main.go:shop.web.chat --timeout 60 --sync-dir ..": func(ctx context.Context) error {
 			return chat.Serve(ctx, ServeOptions{Timeout: time.Minute, SyncDir: ".."})
 		},
@@ -54,6 +58,18 @@ func TestDeployingAndServingRunTheCLIOnTheWorkloadsDefinition(t *testing.T) {
 		if ran, err := os.ReadFile(runs); err != nil || string(ran) != want+"|main\n" {
 			t.Errorf("ran %q, %v, want %q", ran, err, want)
 		}
+	}
+}
+
+func nothing(context.Context, None) (None, error) { return None{}, nil }
+
+func TestServingAnAppWithSeveralWorkloadsNamesThem(t *testing.T) {
+	app := NewApp("shop")
+	app.Function("tidy", nothing, FunctionOptions{})
+	app.Endpoint("order", nothing, EndpointOptions{})
+	app.Pod("worker", PodOptions{})
+	if err := app.Serve(t.Context(), ServeOptions{}); err == nil || !strings.Contains(err.Error(), ": tidy, order;") {
+		t.Fatalf("got %v", err)
 	}
 }
 

@@ -148,6 +148,92 @@ func (q *Queries) OutputCursor(ctx context.Context, id int64) (int64, error) {
 	return writer, err
 }
 
+const previewOutputAfter = `-- name: PreviewOutputAfter :many
+select l.id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
+       (l.writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
+from containers c
+cross join lateral (
+    select o.id, o.stream, o.data, o.logged_at, o.writer from container_logs o
+    where o.container_id = c.id and (o.writer, o.id) > (($1::bigint)::text::xid8, $2::bigint)
+    union all
+    select t.id, t.stream, t.data, t.logged_at, t.writer from task_logs t
+    where t.container_id = c.id and (t.writer, t.id) > (($1::bigint)::text::xid8, $2::bigint)
+) l
+where c.release_id = $3::uuid
+order by l.writer, l.id
+limit $4
+`
+
+type PreviewOutputAfterParams struct {
+	AfterWriter int64
+	AfterID     int64
+	ReleaseID   uuid.UUID
+	MaxEntries  int32
+}
+
+type PreviewOutputAfterRow struct {
+	ID       int64
+	Stream   string
+	Data     string
+	LoggedAt time.Time
+	Writer   int64
+	Settled  bool
+}
+
+func (q *Queries) PreviewOutputAfter(ctx context.Context, arg PreviewOutputAfterParams) ([]PreviewOutputAfterRow, error) {
+	rows, err := q.db.Query(ctx, previewOutputAfter,
+		arg.AfterWriter,
+		arg.AfterID,
+		arg.ReleaseID,
+		arg.MaxEntries,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PreviewOutputAfterRow
+	for rows.Next() {
+		var i PreviewOutputAfterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Stream,
+			&i.Data,
+			&i.LoggedAt,
+			&i.Writer,
+			&i.Settled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const previewOutputCursor = `-- name: PreviewOutputCursor :one
+select l.writer::text::bigint as writer from container_logs l
+join containers c on c.id = l.container_id
+where l.id = $1 and c.release_id = $2::uuid
+union all
+select l.writer::text::bigint from task_logs l
+join containers c on c.id = l.container_id
+where l.id = $1 and c.release_id = $2::uuid
+`
+
+type PreviewOutputCursorParams struct {
+	ID        int64
+	ReleaseID uuid.UUID
+}
+
+func (q *Queries) PreviewOutputCursor(ctx context.Context, arg PreviewOutputCursorParams) (int64, error) {
+	row := q.db.QueryRow(ctx, previewOutputCursor, arg.ID, arg.ReleaseID)
+	var writer int64
+	err := row.Scan(&writer)
+	return writer, err
+}
+
 const pruneContainerLogs = `-- name: PruneContainerLogs :execrows
 delete from container_logs where id in (
     select old.id from container_logs old
