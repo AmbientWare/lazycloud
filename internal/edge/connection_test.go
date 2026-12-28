@@ -522,6 +522,32 @@ func TestARequestIsSentOnceWhenItsHostIsLostBeforeTheAnswer(t *testing.T) {
 	}
 }
 
+func TestARequestWaitsForAHostWhoseServerIsGoneToConnectToAnother(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+	sharedWorkload(t, pool, hostID, 1)
+	gone := testkit.Listen(t)
+	dbtest.Exec(t, pool, `
+with e as (insert into edges (id, relay_address, token_sha256, expires_at)
+           values (gen_random_uuid(), $2, sha256('gone'), now() + interval '1 hour') returning id)
+insert into host_data_links (host_id, edge_id, admits) select $1, id, true from e`, hostID, gone.Addr().String())
+	relaying, other := servingEdge(t, pool), servingEdge(t, pool)
+	request := start(t, listening(t, relaying), fmt.Sprintf("GET / HTTP/1.1\r\nHost: %s\r\n\r\n", sharedHost))
+	dialed, err := gone.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = dialed.Close()
+	_ = gone.Close()
+	host := newBoundedHost()
+	host.connect(t, pool, other, hostID, 4)
+	close(host.release)
+	if status, _ := request.next(t, "whose host was changing servers"); status != http.StatusOK {
+		t.Fatalf("a request whose host was changing servers answered %d; want 200", status)
+	}
+}
+
 func TestAnEndpointsFailedAnswerIsRetriedOnlyWhenItsPolicyRetriesUserErrors(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

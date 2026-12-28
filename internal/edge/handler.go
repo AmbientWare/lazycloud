@@ -689,7 +689,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 			return nil, errNoCapacity
 		}
 		if relayed, ok := p.stream.(*relayedStream); ok && relayed.refused(err) {
-			e.forgetPeer(host)
+			e.keepPeer(host, peerLink{})
 			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, errNoStream.Error())
 			return ex, nil
 		}
