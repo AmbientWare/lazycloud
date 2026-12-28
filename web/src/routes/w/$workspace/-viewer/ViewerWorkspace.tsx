@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { ExternalLink, LogOut } from "lucide-react";
+import { LogOut } from "lucide-react";
 
 import { WorkspaceSwitcher } from "@/components/shared/AppShell/WorkspaceSwitcher";
 import { useSession } from "@/components/shared/AuthGate/session";
 import { CopyButton } from "@/components/shared/CopyButton";
+import { OpenLink } from "@/components/shared/OpenLink";
 import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
@@ -13,7 +14,12 @@ import { Wordmark } from "@/components/shared/Wordmark";
 import { Button } from "@/components/ui/button";
 import type { Schemas } from "@/lib/api/client";
 import { workloadKindLabel } from "@/lib/format";
-import { invokeUrl, workloadQueryOptions, workloadsQueryOptions } from "@/lib/queries/deployments";
+import {
+  invokeUrl,
+  pageUrl,
+  workloadQueryOptions,
+  workloadsQueryOptions,
+} from "@/lib/queries/deployments";
 import { useWorkspace } from "@/lib/workspace-context";
 
 export function ViewerWorkspace() {
@@ -90,7 +96,7 @@ function WorkloadRow({
 }) {
   const detail = useQuery(workloadQueryOptions(workspace, workload));
   const url = workload.url ?? (detail.data ? invokeUrl(workspace, detail.data) : undefined);
-  const page = workload.url !== undefined || detail.data?.http !== undefined;
+  const page = detail.data && pageUrl(detail.data);
 
   return (
     <li className="flex items-center justify-between gap-3 px-3 py-2">
@@ -108,15 +114,8 @@ function WorkloadRow({
       </span>
       {url ? (
         <span className="flex shrink-0 items-center gap-1">
-          <CopyButton value={url} label={`Copy the address of ${workload.name}`} />
-          {page ? (
-            <Button asChild size="sm" variant="outline">
-              <a href={url} rel="noreferrer" target="_blank">
-                <ExternalLink className="size-3.5" />
-                Open
-              </a>
-            </Button>
-          ) : null}
+          <CopyButton value={url} label={`the address of ${workload.name}`} />
+          {page ? <OpenLink url={page} label={workload.name} /> : null}
         </span>
       ) : null}
     </li>

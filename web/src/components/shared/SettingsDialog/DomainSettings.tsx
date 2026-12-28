@@ -7,6 +7,7 @@ import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { ConfirmButton } from "@/components/shared/ConfirmButton";
 import { CopyId } from "@/components/shared/CopyId";
 import { InfiniteScrollBoundary } from "@/components/shared/InfiniteScrollBoundary";
+import { OpenLink } from "@/components/shared/OpenLink";
 import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
@@ -168,13 +169,18 @@ function DomainRow({
         ) : null}
         <ActionError error={domain.error_message} className="mt-0.5" />
       </div>
-      <ConfirmButton
-        label={`Delete ${domain.hostname}`}
-        icon={Trash2}
-        disabled={disabled && !removing}
-        pending={removing}
-        onConfirm={onRemove}
-      />
+      <div className="flex shrink-0 items-center gap-1">
+        {domain.phase === "ready" ? (
+          <OpenLink url={`https://${domain.hostname}`} label={domain.hostname} />
+        ) : null}
+        <ConfirmButton
+          label={`Delete ${domain.hostname}`}
+          icon={Trash2}
+          disabled={disabled && !removing}
+          pending={removing}
+          onConfirm={onRemove}
+        />
+      </div>
     </li>
   );
 }

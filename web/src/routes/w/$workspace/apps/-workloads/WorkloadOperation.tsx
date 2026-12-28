@@ -2,8 +2,9 @@ import { CopyButton } from "@/components/shared/CopyButton";
 import { Fact } from "@/components/shared/Fact";
 import { FactGrid } from "@/components/shared/Fact/FactGrid";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
+import { OpenLink } from "@/components/shared/OpenLink";
 import type { Schemas } from "@/lib/api/client";
-import { invokeUrl, workloadRunning } from "@/lib/queries/deployments";
+import { invokeUrl, pageUrl, workloadRunning } from "@/lib/queries/deployments";
 
 export function WorkloadOperation({
   workspace,
@@ -20,7 +21,7 @@ export function WorkloadOperation({
     <div className="flex min-w-0 flex-wrap items-start gap-x-8 gap-y-3">
       {invokable ? (
         workloadRunning(workload) ? (
-          <InvokeTarget url={invokeUrl(workspace, detail)} />
+          <WorkloadAddress url={invokeUrl(workspace, detail)} page={pageUrl(detail)} />
         ) : (
           <p className="text-sm text-muted-foreground">
             This version is stopped and cannot accept requests.
@@ -28,6 +29,9 @@ export function WorkloadOperation({
         )
       ) : null}
       {release.spec.cron ? <ScheduleFacts detail={detail} /> : null}
+      {kind === "pod" && workload.url && workloadRunning(workload) ? (
+        <WorkloadAddress url={workload.url} page={pageUrl(detail)} />
+      ) : null}
       {kind === "pod" ? <PodFacts pod={release.spec.pod} /> : null}
       {kind === "endpoint" || kind === "web" ? <HttpFacts detail={detail} /> : null}
     </div>
@@ -49,7 +53,7 @@ function PodFacts({ pod }: { pod: Schemas["PodSpec"] | undefined }) {
   );
 }
 
-function InvokeTarget({ url }: { url: string }) {
+function WorkloadAddress({ url, page }: { url: string; page: string | undefined }) {
   return (
     <div className="content-transition min-w-[18rem] flex-1 basis-[32rem]">
       <div className="micro-label mb-1.5">URL</div>
@@ -58,6 +62,7 @@ function InvokeTarget({ url }: { url: string }) {
           {url}
         </code>
         <CopyButton value={url} label="URL" className="shrink-0" />
+        {page ? <OpenLink url={page} label="URL" className="shrink-0" /> : null}
       </div>
     </div>
   );

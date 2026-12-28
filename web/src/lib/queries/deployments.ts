@@ -93,6 +93,27 @@ export function invokeUrl(workspace: string, { workload, http }: Schemas["Worklo
   return `${window.location.origin}/v1/workspaces/${ws}/apps/${app}/workloads/function/${name}/invoke`;
 }
 
+export function pageUrl({
+  workload,
+  release: { spec },
+  http,
+}: Schemas["WorkloadDetail"]): string | undefined {
+  switch (workload.kind) {
+    case "web":
+      return http?.url;
+    case "endpoint":
+      return spec.http?.kind !== "realtime" && (spec.http?.methods ?? ["GET"]).includes("GET")
+        ? http?.url
+        : undefined;
+    case "pod":
+      return Object.keys(spec.pod?.ports ?? {}).length === 1 && !spec.pod?.tcp
+        ? workload.url
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
 export function versionsInfiniteQueryOptions(workspace: string, workload: WorkloadRef) {
   return infiniteQueryOptions({
     queryKey: workspaceQueryKeys.workloads.versions(workspace, workload),
