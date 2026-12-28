@@ -1,0 +1,15 @@
+{
+  "name": "lazycloud",
+  "description": "Skills for building on LazyCloud.",
+  "owner": {
+    "name": "AmbientWare",
+    "url": "https://lazycloud.dev"
+  },
+  "plugins": [
+    {
+      "name": "lazycloud",
+      "source": "./",
+      "description": "Skills for building, running and deploying Python and Go code on LazyCloud with its CLI. With your approval, the agent can install the CLI, add the SDK to a project and copy these skills and rules into it."
+    }
+  ]
+}

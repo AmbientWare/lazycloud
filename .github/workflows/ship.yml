@@ -1,9 +1,10 @@
 name: Ship
 
 # Cuts the next v<version> tag on main, publishes the server, scheduler and
-# web images, the Python base images, the Python package and the Go SDK under
-# that version, then records the version for prod through Deploy. The server
-# image carries the agent release of the same version.
+# web images, the Python base images, the Python package, the Go SDK, the
+# examples and the connector under that version, and records the version for
+# prod through Deploy. The server image carries the agent release of the same
+# version.
 
 on:
   workflow_dispatch:
@@ -58,7 +59,6 @@ jobs:
           fi
       - uses: actions/checkout@v7
         with:
-          submodules: true
           ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Record the main commit
@@ -118,7 +118,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
       - name: Release settings
@@ -180,7 +179,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
@@ -241,20 +239,80 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Push the release
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-          DEPLOY_KEY: ${{ secrets.GO_SDK_DEPLOY_KEY }}
+      - run: go build ./...
+        working-directory: go
+      - uses: ./.github/actions/publish-repository
+        with:
+          name: go
+          folder: go
+          version: ${{ needs.version.outputs.version }}
+          deploy-key: ${{ secrets.GO_DEPLOY_KEY }}
+
+  # The projects pin this release's Python package and Go SDK, and the CLI
+  # links to the copy under its own version.
+  examples:
+    name: Publish the examples
+    needs: [version, python-package]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          version: "0.11.29"
+      - uses: actions/download-artifact@v7
+        with:
+          name: lazycloud-python-package
+          path: dist/pypi
+      - name: Build the repository from the released CLI
         run: |
           set -euo pipefail
-          if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::the release environment has no GO_SDK_DEPLOY_KEY; apply deploy/terraform/github, then re-run this job"
-            exit 1
-          fi
-          umask 077
-          printf '%s\n' "$DEPLOY_KEY" >"$RUNNER_TEMP/deploy-key"
-          export GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-          deploy/publish-go-sdk.sh "$VERSION" "git@github.com:$GITHUB_REPOSITORY-go.git"
+          uv tool install dist/pypi/lazycloud_client-*.whl
+          deploy/build-examples-repository.sh "$RUNNER_TEMP/examples"
+      - uses: ./.github/actions/publish-repository
+        with:
+          name: examples
+          folder: ${{ runner.temp }}/examples
+          version: ${{ needs.version.outputs.version }}
+          deploy-key: ${{ secrets.EXAMPLES_DEPLOY_KEY }}
+
+  # The skills teach this release's CLI and SDKs. An installed plugin updates
+  # when the version in its manifest changes.
+  connector:
+    name: Publish the connector
+    needs: [version, python-package]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - name: Stamp the release version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i "s/\"version\": \"0.0.0\"/\"version\": \"$VERSION\"/" \
+            connector/plugin.json connector/.claude-plugin/plugin.json
+          for manifest in connector/plugin.json connector/.claude-plugin/plugin.json; do
+            jq -e --arg version "$VERSION" '.version == $version' "$manifest" >/dev/null
+          done
+      - uses: ./.github/actions/publish-repository
+        with:
+          name: connector
+          folder: connector
+          version: ${{ needs.version.outputs.version }}
+          deploy-key: ${{ secrets.CONNECTOR_DEPLOY_KEY }}
 
   deploy:
     name: Record it for prod

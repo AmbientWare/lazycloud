@@ -62,6 +62,7 @@ WORKDIR /src
 COPY pyproject.toml uv.lock ./
 COPY python python
 # The client package links to them.
+COPY connector connector
 COPY examples examples
 COPY deploy/local/build-runtime.sh deploy/local/build-runtime.sh
 ARG SOURCE_DATE_EPOCH

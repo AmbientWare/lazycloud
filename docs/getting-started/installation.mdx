@@ -27,7 +27,8 @@ outside one for downloading examples and managing your account.
 uv add lazycloud-client
 ```
 
-The SDK needs Python 3.11 or newer. A new project starts with
+The SDK is [`lazycloud-client`](https://pypi.org/project/lazycloud-client/) on PyPI and
+needs Python 3.11 or newer. A new project starts with
 `uv init my-project`. `pyproject.toml` and `uv.lock` belong in version control,
 and `uv sync --locked` installs what they name in CI.
 
@@ -46,7 +47,9 @@ Packages your code needs remotely go in the workload's
 go get github.com/AmbientWare/lazycloud-go
 ```
 
-The SDK needs Go 1.27 or newer. A new project starts with
+The SDK needs Go 1.27 or newer. Its
+[package reference](https://pkg.go.dev/github.com/AmbientWare/lazycloud-go) lists
+every function and type. A new project starts with
 `go mod init example.com/my-project`. `go.mod` and `go.sum` belong in version
 control.
 

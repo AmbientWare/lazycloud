@@ -80,7 +80,7 @@ start() {
   # silently lacks newer runner features.
   digest=$({
     sha256sum bin/agent bin/lazycloud-snapshotter
-    find python/lazycloud/src python/runner/src uv.lock -type f -not -path '*/__pycache__/*' -print0 | sort -z | xargs -0 sha256sum
+    find -L python/lazycloud/src python/runner/src uv.lock -type f -not -path '*/__pycache__/*' -print0 | sort -z | xargs -0 sha256sum
   } | sha256sum | cut -c1-12)
   release="local-$digest"
   [ -f "$LAZYCLOUD_AGENT_DIST_DIR/$release/lazycloud-agent-linux-amd64.tar.gz" ] ||

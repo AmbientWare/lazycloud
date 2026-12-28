@@ -8,7 +8,7 @@ version, Deploy records it on the `prod` branch, and Argo CD syncs the chart
 
 | Command | What it does |
 | --- | --- |
-| `gh workflow run ship.yml -f bump=patch` (or `minor`, `major`) | Tags the next version on main, pushes the server, scheduler and web images and the Python bases, publishes the CLI to PyPI and the Go SDK to its own repository, then calls Deploy |
+| `gh workflow run ship.yml -f bump=patch` (or `minor`, `major`) | Tags the next version on main, pushes the server, scheduler and web images and the Python bases, publishes the CLI to PyPI and `go/`, `examples/` and `connector/` to their public repositories, and calls Deploy |
 | `gh workflow run deploy.yml -f version=<x.y.z>` | Writes `prod` as that version's tree plus `values-deployment.yaml`; an earlier version rolls back. Migrations do not roll back. The run ends when the API serves that version, or fails after 15 minutes |
 | `gh workflow run node-images.yml` | Bakes the CPU (amd64 and arm64) and GPU node images into every fleet region; its summary holds the `LAZYCLOUD_FLEET_IMAGES` value for the env file |
 

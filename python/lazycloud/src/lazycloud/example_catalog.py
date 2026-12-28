@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict
 
 from lazycloud.programs.languages import LANGUAGES, SdkRequirement
 
+REPOSITORY_URL = "https://github.com/AmbientWare/lazycloud-examples"
+
 _SHARED = "shared"
 
 
@@ -32,6 +34,11 @@ class Example:
     name: str
     description: str
     projects: dict[str, ExampleProject]
+    url: str
+
+
+def examples_url() -> str:
+    return f"{REPOSITORY_URL}/tree/v{version('lazycloud-client')}"
 
 
 def example_catalog() -> dict[str, Example]:
@@ -52,7 +59,9 @@ def example_catalog() -> dict[str, Example]:
                     directory.name, content[language.sdk.path], language.sdk, sdk_version
                 )
                 projects[name] = ExampleProject(content)
-        catalog[directory.name] = Example(directory.name, manifest.description, projects)
+        catalog[directory.name] = Example(
+            directory.name, manifest.description, projects, f"{examples_url()}/{directory.name}"
+        )
     return catalog
 
 

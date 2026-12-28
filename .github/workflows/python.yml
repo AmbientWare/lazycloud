@@ -20,7 +20,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
           persist-credentials: false
       - id: changed
         uses: ./.github/actions/changed
@@ -31,6 +30,7 @@ jobs:
             check.sh
             python
             conformance
+            connector
             contracts
             examples
             go

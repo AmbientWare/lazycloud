@@ -16,6 +16,7 @@ DOCUMENTS = ("*.md", "*.mdx")
 SCRIPTS = ("*.sh", "*.yml", "*.yaml", "*.tf", "*.tpl", "*Dockerfile")
 WRITTEN_IN = (
     ("docs", DOCUMENTS),
+    ("connector", DOCUMENTS),
     ("examples", (*DOCUMENTS, "*.py", "*.go")),
     (PYTHON, (*DOCUMENTS, "*.py")),
     ("go", (*DOCUMENTS, "*.go")),
@@ -73,7 +74,10 @@ def _written_commands(path: Path) -> Iterator[tuple[int, str]]:
         quote = match["quote"]
         if quote:
             written = written.split(quote, 1)[0]
-        yield text.count("\n", 0, match.start("rest")) + 1, _END.split(written, maxsplit=1)[0]
+        written = _END.split(written, maxsplit=1)[0]
+        if written.count(")") > written.count("("):
+            written = written.rpartition(")")[0]
+        yield text.count("\n", 0, match.start("rest")) + 1, written
 
 
 def _words(written: str) -> list[str]:

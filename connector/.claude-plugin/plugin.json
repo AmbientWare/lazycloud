@@ -1,0 +1,25 @@
+{
+  "name": "lazycloud",
+  "displayName": "LazyCloud",
+  "version": "0.0.0",
+  "description": "Skills for building, running and deploying Python and Go code on LazyCloud's cloud CPUs and GPUs with the lazycloud CLI. With your approval, the agent can install the CLI, add the SDK to a project and copy these skills and rules into it.",
+  "author": {
+    "name": "AmbientWare",
+    "url": "https://lazycloud.dev"
+  },
+  "homepage": "https://docs.lazycloud.dev/getting-started/agents",
+  "repository": "https://github.com/AmbientWare/lazycloud-connector",
+  "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
+  "privacyPolicyUrl": "https://lazycloud.dev/legal/privacy",
+  "termsOfServiceUrl": "https://lazycloud.dev/legal/terms",
+  "documentationUrl": "https://docs.lazycloud.dev",
+  "keywords": [
+    "lazycloud",
+    "deploy",
+    "gpu",
+    "python",
+    "go",
+    "serverless"
+  ]
+}

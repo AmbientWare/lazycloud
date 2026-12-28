@@ -17,12 +17,27 @@ locals {
   repository = split("/", var.github_repository)[1]
   core       = data.terraform_remote_state.core.outputs
   # Every environment admits jobs from main only, and the workflows that use
-  # them refuse anyone but a repository admin; release publishes the SDKs.
+  # them refuse anyone but a repository admin; release publishes the Python
+  # package and the public repositories.
   environments = toset(["images", "release", "prod"])
   environment_variables = {
     images  = { AWS_IMAGE_RELEASE_ROLE_ARN = aws_iam_role.workflow["ship"].arn, AWS_NODE_IMAGE_ROLE_ARN = aws_iam_role.workflow["node-images"].arn, IMAGE_REGISTRY = local.core.release_registry }
     release = {}
     prod    = { AWS_DEPLOY_ROLE_ARN = data.terraform_remote_state.deployment.outputs.deploy_role_arn }
+  }
+  public_repositories = {
+    go = {
+      description = "LazyCloud for Go: define, deploy and call functions, endpoints, web apps, pods and sandboxes."
+      homepage    = "https://docs.lazycloud.dev"
+    }
+    examples = {
+      description = "Working LazyCloud projects in Python and Go: websites, business tools, reports, and GPU and agent systems."
+      homepage    = "https://docs.lazycloud.dev/examples"
+    }
+    connector = {
+      description = "The LazyCloud plugin: skills for Claude Code, Codex and other coding agents."
+      homepage    = "https://docs.lazycloud.dev/getting-started/agents"
+    }
   }
   variables = merge([for environment, values in local.environment_variables : {
     for name, value in merge(values, { AWS_REGION = local.core.region }) : "${environment}/${name}" => { environment = environment, name = name, value = value }
@@ -108,10 +123,14 @@ resource "github_actions_environment_secret" "prod_deploy_key" {
   plaintext_value = tls_private_key.prod_deploy.private_key_openssh
 }
 
-resource "github_repository" "go_sdk" {
-  name         = "${local.repository}-go"
-  description  = "LazyCloud for Go: define, deploy and call functions, endpoints, web apps, pods and sandboxes."
-  homepage_url = "https://docs.lazycloud.dev"
+# Ship publishes each of these folders to its own public repository,
+# <repository>-<folder>. Nothing is edited there, and GitHub's provider has no
+# setting that turns pull requests off (deploy/terraform/README.md).
+resource "github_repository" "public" {
+  for_each     = local.public_repositories
+  name         = "${local.repository}-${each.key}"
+  description  = each.value.description
+  homepage_url = each.value.homepage
   visibility   = "public"
   has_issues   = false
   has_projects = false
@@ -122,22 +141,88 @@ resource "github_repository" "go_sdk" {
   }
 }
 
-resource "tls_private_key" "go_sdk" {
+resource "tls_private_key" "public" {
+  for_each  = local.public_repositories
   algorithm = "ED25519"
 }
 
-resource "github_repository_deploy_key" "go_sdk" {
-  repository = github_repository.go_sdk.name
+resource "github_repository_deploy_key" "public" {
+  for_each   = local.public_repositories
+  repository = github_repository.public[each.key].name
   title      = "Ship: releases"
-  key        = tls_private_key.go_sdk.public_key_openssh
+  key        = tls_private_key.public[each.key].public_key_openssh
   read_only  = false
 }
 
-resource "github_actions_environment_secret" "go_sdk_deploy_key" {
+resource "github_actions_environment_secret" "public_deploy_key" {
+  for_each        = local.public_repositories
   repository      = local.repository
   environment     = github_repository_environment.environment["release"].environment
-  secret_name     = "GO_SDK_DEPLOY_KEY"
-  plaintext_value = tls_private_key.go_sdk.private_key_openssh
+  secret_name     = "${upper(each.key)}_DEPLOY_KEY"
+  plaintext_value = tls_private_key.public[each.key].private_key_openssh
+}
+
+# Only a release, or an administrator (repository role 5), writes to a public
+# repository. Go's module proxy and checksum database keep the first commit
+# they see under a tag, so a tag never moves.
+resource "github_repository_ruleset" "public" {
+  for_each = {
+    for pair in setproduct(keys(local.public_repositories), ["branch", "tag"]) : "${pair[0]}/${pair[1]}" => { repository = pair[0], target = pair[1] }
+  }
+  name        = "releases only: ${each.value.target}"
+  repository  = github_repository.public[each.value.repository].name
+  target      = each.value.target
+  enforcement = "active"
+
+  conditions {
+    ref_name {
+      include = ["~ALL"]
+      exclude = []
+    }
+  }
+
+  bypass_actors {
+    actor_id    = 5
+    actor_type  = "RepositoryRole"
+    bypass_mode = "always"
+  }
+
+  bypass_actors {
+    actor_type  = "DeployKey"
+    bypass_mode = "always"
+  }
+
+  rules {
+    creation         = true
+    update           = true
+    deletion         = true
+    non_fast_forward = true
+  }
+}
+
+moved {
+  from = github_repository.go_sdk
+  to   = github_repository.public["go"]
+}
+
+moved {
+  from = tls_private_key.go_sdk
+  to   = tls_private_key.public["go"]
+}
+
+moved {
+  from = github_repository_deploy_key.go_sdk
+  to   = github_repository_deploy_key.public["go"]
+}
+
+moved {
+  from = github_actions_environment_secret.go_sdk_deploy_key
+  to   = github_actions_environment_secret.public_deploy_key["go"]
+}
+
+import {
+  to = github_repository.public["connector"]
+  id = "lazycloud-connector"
 }
 
 # Main changes only through squash-merged pull requests whose owner checks

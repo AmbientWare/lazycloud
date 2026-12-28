@@ -1,3 +1,0 @@
-[submodule "python/lazycloud/src/lazycloud/_guidance"]
-	path = python/lazycloud/src/lazycloud/_guidance
-	url = https://github.com/AmbientWare/lazycloud-connector.git
