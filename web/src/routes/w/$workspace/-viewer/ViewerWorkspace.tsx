@@ -114,8 +114,8 @@ function WorkloadRow({
       </span>
       {url ? (
         <span className="flex shrink-0 items-center gap-1">
-          <CopyButton value={url} label={`the address of ${workload.name}`} />
           {page ? <OpenLink url={page} label={workload.name} /> : null}
+          <CopyButton value={url} label={`the address of ${workload.name}`} />
         </span>
       ) : null}
     </li>

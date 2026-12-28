@@ -61,8 +61,8 @@ function WorkloadAddress({ url, page }: { url: string; page: string | undefined 
         <code className="font-mono min-w-0 flex-1 rounded-md bg-muted/60 px-2.5 py-1.5 text-xs break-all">
           {url}
         </code>
+        {page ? <OpenLink url={page} label="URL" /> : null}
         <CopyButton value={url} label="URL" className="shrink-0" />
-        {page ? <OpenLink url={page} label="URL" className="shrink-0" /> : null}
       </div>
     </div>
   );
