@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"regexp"
 	"strconv"
 	"testing"
@@ -17,29 +16,17 @@ import (
 func TestIdlePassesDoNotGrowWithReplicas(t *testing.T) {
 	pool := dbtest.New(t)
 	schedulerEnv(t, pool)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var metrics [2]string
-	var stops [2]func()
-	for i := range metrics {
-		health, scrape := testkit.FreeAddr(t), testkit.FreeAddr(t)
-		t.Setenv("LAZYCLOUD_HEALTH_ADDR", health)
-		t.Setenv("LAZYCLOUD_METRICS_ADDR", scrape)
-		stops[i] = runScheduler(ctx, t, testTicks())
-		waitOK(t, "http://"+health+"/readyz")
-		metrics[i] = "http://" + scrape + "/metrics"
-	}
+	replicas := [2]scheduler{runScheduler(t, testTicks()), runScheduler(t, testTicks())}
 	counts := testkit.Await(t, "one replica runs timed passes", func() ([2]int, bool) {
-		n := [2]int{passes(t, metrics[0])["host_loss"], passes(t, metrics[1])["host_loss"]}
+		n := [2]int{passes(t, replicas[0].metrics)["host_loss"], passes(t, replicas[1].metrics)["host_loss"]}
 		return n, max(n[0], n[1]) >= 5
 	})
 	if min(counts[0], counts[1]) != 1 {
 		t.Errorf("the replicas ran %v host loss passes, want the standby to run only its first", counts)
 	}
 
-	cancel()
-	for _, stopped := range stops {
-		stopped()
+	for _, replica := range replicas {
+		replica.stop()
 	}
 }
 

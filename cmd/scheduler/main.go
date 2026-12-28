@@ -222,6 +222,7 @@ func run(ctx context.Context, logger *slog.Logger, t ticks) error {
 		if healthListener, err = lc.Listen(ctx, "tcp", addr); err != nil {
 			return fmt.Errorf("listen on %s: %w", addr, err)
 		}
+		logger.InfoContext(ctx, "serving health", "addr", healthListener.Addr().String())
 	}
 
 	group, ctx := errgroup.WithContext(ctx)
