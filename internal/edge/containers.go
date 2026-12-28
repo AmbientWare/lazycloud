@@ -145,6 +145,8 @@ type lease struct {
 	load  *releaseLoad
 	ended bool
 	cold  bool
+
+	hadPlaceInLine bool
 }
 
 func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turnedAway *lease) (*lease, error) {
@@ -158,7 +160,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 		}
 	}
 	var load *releaseLoad
-	waiting, cold := false, false
+	waiting, hadPlace, cold := false, false, false
 	elsewhere, countedElsewhere := 0, false
 	defer func() {
 		if waiting {
@@ -180,7 +182,10 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 			continue
 		}
 		if turnedAway != nil {
-			load, waiting = e.rejoinLineLocked(turnedAway, t.release), true
+			turnedAway.turnedAwayLocked()
+			if turnedAway.hadPlaceInLine {
+				load, waiting, hadPlace = e.joinLineLocked(t.release), true, true
+			}
 			turnedAway = nil
 		}
 		s, any := e.pickLocked(ws, t)
@@ -192,7 +197,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 			}
 			load = e.countLocked(t.release, func(l *releaseLoad) { l.inFlight++ })
 			e.mu.Unlock()
-			return &lease{e: e, ws: ws, slot: s, load: load, cold: cold}, nil
+			return &lease{e: e, ws: ws, slot: s, load: load, cold: cold, hadPlaceInLine: hadPlace}, nil
 		}
 		if !waiting {
 			if !countedElsewhere {
@@ -204,7 +209,7 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 				e.mu.Unlock()
 				return nil, errTooManyWait
 			}
-			load, waiting = e.joinLineLocked(t.release), true
+			load, waiting, hadPlace = e.joinLineLocked(t.release), true, true
 		}
 		cold = cold || !any
 		check := false
@@ -246,11 +251,6 @@ func (e *Edge) acquire(ctx context.Context, t target, deadline time.Time, turned
 
 func (e *Edge) joinLineLocked(r *release) *releaseLoad {
 	return e.countLocked(r, func(l *releaseLoad) { l.waiting++ })
-}
-
-func (e *Edge) rejoinLineLocked(turnedAway *lease, r *release) *releaseLoad {
-	turnedAway.turnedAwayLocked()
-	return e.joinLineLocked(r)
 }
 
 func (e *Edge) pickLocked(ws *workloadState, t target) (*slot, bool) {

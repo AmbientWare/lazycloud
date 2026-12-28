@@ -65,21 +65,17 @@ func TestDownloadLinksLastTheirLifetimeAndOnlyTheirs(t *testing.T) {
 		}
 	}
 
-	before, err := s.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{
-		Path: "b.txt", Method: apitypes.PresignVolumeFileRequestMethodGet,
-	})
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.PresignVolumeFile(ctx, f.ws, "data", apitypes.PresignVolumeFileRequest{
+		Path: "missing.txt", Method: apitypes.PresignVolumeFileRequestMethodGet,
+	}); !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "missing.txt") {
+		t.Fatalf("a link to a missing file: %v, want ErrNotFound naming the file", err)
 	}
 	if _, err := s.DeleteVolumeFiles(ctx, f.ws, "data", "a.txt"); err != nil {
 		t.Fatal(err)
 	}
 	putFile(t, s, f, "a.txt", []byte("replaced"))
-	putFile(t, s, f, "b.txt", []byte("later"))
-	for name, url := range map[string]string{"replaced": long.Url, "made before the file": before.Url} {
-		if status, body, _ := testkit.Get(t, url, nil); status != http.StatusNotFound {
-			t.Errorf("%s: %d %q, want 404", name, status, body)
-		}
+	if status, body, _ := testkit.Get(t, long.Url, nil); status != http.StatusNotFound {
+		t.Errorf("a link to a replaced file: %d %q, want 404", status, body)
 	}
 	current := read(apitypes.PresignVolumeFileRequestMethodGet, nil)
 	if status, body, _ := testkit.Get(t, current.Url, nil); status != http.StatusOK || string(body) != "replaced" {

@@ -215,7 +215,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	defer e.tcpTargets.give(id)
 	ctx, span := telemetry.StartIn(ctx, tracer, "", "edge.tcp", trace.WithAttributes(attribute.Int("lazycloud.port", port)))
 	defer span.End()
-	t, err := e.resolveTCP(ctx, id, port)
+	t, err := resolved(ctx, func(ctx context.Context) (podTarget, error) { return e.resolveTCP(ctx, id, port) })
 	if err != nil {
 		return
 	}
@@ -234,7 +234,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	}
 	connCtx, cancelConn := context.WithCancel(ctx)
 	defer cancelConn()
-	container, host, err := e.podContainer(connCtx, t, time.Now().Add(podConnectTimeout))
+	container, host, err := e.podContainer(connCtx, &t, time.Now().Add(podConnectTimeout))
 	if err != nil {
 		e.logger.InfoContext(ctx, "tcp connection found no container", "sni", sni, "error", err)
 		return

@@ -658,6 +658,29 @@ raise RuntimeError("half an edit")
 	}
 }
 
+func TestAProgramThatEndsWhileLoadingNamesWhatItPrintedLast(t *testing.T) {
+	t.Parallel()
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in process %t", shared), func(t *testing.T) {
+			t.Parallel()
+			workspace := t.TempDir()
+			program := `import os
+os.write(2, b"panic: no license file\n")
+os._exit(2)
+`
+			if err := os.WriteFile(filepath.Join(workspace, "app.py"), []byte(program), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c := startSupervisor(t).accept()
+			c.configure(t, &hostproto.Configure{Handler: "app:handle", Slots: 1, InProcess: shared, WorkingDirectory: workspace})
+			m, _ := c.until(t, func(m *hostproto.SupervisorMessage) bool { return m.GetLoadFailed() != nil })
+			if got := m.GetLoadFailed().GetError().GetMessage(); !strings.Contains(got, "panic: no license file") {
+				t.Fatalf("the failed load says %q, want what the program printed", got)
+			}
+		})
+	}
+}
+
 func TestSupervisorRestatesAttemptsFinishedWhileDisconnected(t *testing.T) {
 	t.Parallel()
 	h := startSupervisor(t)

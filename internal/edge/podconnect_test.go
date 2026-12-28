@@ -257,6 +257,34 @@ func TestAPodConnectionWakesTheStoppedPodAndHoldsItsContainer(t *testing.T) {
 	}
 }
 
+func TestAConnectionThatWaitsReachesTheNodeItsAddressMovesTo(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.New(t)
+	e := newTestEdge(t, pool)
+	go func() { _ = e.Run(t.Context()) }()
+	host := dbtest.NewHost(t, pool, 4000, 1<<32)
+	primary, dialer := podFixture(t, pool, host, "mine", 1)
+	dbtest.OwnWorkspaces(t, pool)
+	standby := dbtest.One[uuid.UUID](t, pool, `
+with w as (insert into workloads (app_id, kind, name, desired_state) select app_id, kind, 'standby', 'active' from workloads where id = $1 returning id),
+     r as (insert into releases (workload_id, version, spec, spec_digest, source_sha256)
+           select w.id, 1, old.spec, sha256('standby'), old.source_sha256 from w, releases old where old.workload_id = $1 returning id, workload_id)
+select workload_id from r`, primary)
+	dbtest.Exec(t, pool, `update workloads w set active_release_id = r.id from releases r where r.workload_id = w.id and w.id = $1`, standby)
+
+	call := connectPod(t, e, host, dialer, podAddress(1), podFixturePort)
+	testkit.Eventually(t, "the connection waits for the stopped primary", func() bool {
+		var woken bool
+		return pool.QueryRow(t.Context(), `select woken_at is not null from pod_states where workload_id = $1`, primary).Scan(&woken) == nil && woken
+	})
+	dbtest.Exec(t, pool, `update pod_addresses set workload_id = $2 where workload_id = $1`, primary, standby)
+	promoted := readyPodContainer(t, pool, standby, host)
+	if got := call.route(t).GetContainerId(); got != promoted.String() {
+		t.Fatalf("the waiting connection was routed to %s; want the promoted node's container %s", got, promoted)
+	}
+	close(call.up)
+}
+
 func TestAPodsHostIsReachedDirectlyOnlyFromAFleetHostOfItsConnectionAndRegion(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.New(t)

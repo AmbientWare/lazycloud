@@ -37,7 +37,7 @@ const (
 func (sl *slot) serveHTTP(ctx context.Context, p *runnerProcess, cfg *hostproto.Configure) (bool, error) {
 	stop := context.AfterFunc(ctx, p.terminate)
 	defer stop()
-	if loadErr := p.load(cfg, 1); loadErr != nil {
+	if loadErr := sl.load(p, cfg, 1); loadErr != nil {
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("load handler: %w", ctx.Err())
 		}
@@ -384,7 +384,7 @@ func workerRestarting(err error) bool {
 }
 
 func answerUnanswered(w http.ResponseWriter, err error) {
-	apitypes.WriteError(w, http.StatusBadGateway, apitypes.Unavailable, "the workload ended the request without answering it: "+err.Error())
+	apitypes.WriteError(w, http.StatusServiceUnavailable, apitypes.Unavailable, "the workload ended the request without answering it: "+err.Error())
 }
 
 func (h *httpWorker) stopAccepting() {

@@ -3722,7 +3722,7 @@ class ImageDefinition(APIModel):
         str | None,
         Field(
             description="A supported minor release or an exact patch release.",
-            pattern="^3\\.(10|11|12|13|14)(\\.[0-9]{1,3})?$",
+            pattern="^3\\.(11|12|13|14)(\\.[0-9]{1,3})?$",
         ),
     ] = None
     micromamba: Annotated[

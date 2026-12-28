@@ -64,18 +64,20 @@ func (s *Server) ConnectPod(stream grpc.BidiStreamingServer[hostproto.PodConnect
 	if connect == nil || dialerErr != nil || addressErr != nil || port < 1 || port > 65535 {
 		return status.Error(codes.InvalidArgument, "the first message must name a container, a pod address and a port")
 	}
-	pod, err := e.execution.PodConnection(ctx, compute.HostID(host), execution.ContainerID(dialer), address)
+	target, err := resolved(ctx, func(ctx context.Context) (podTarget, error) {
+		pod, err := e.execution.PodConnection(ctx, compute.HostID(host), execution.ContainerID(dialer), address)
+		if err != nil {
+			return podTarget{}, err
+		}
+		return podTarget{
+			workspace: pod.Workspace, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, refusal: pod.Refusal,
+		}.exposing(execution.PodPorts(pod.Spec))
+	})
 	if err != nil {
 		return podConnectError(err)
 	}
-	workspace := pod.Workspace
-	target, err := podTarget{
-		workspace: workspace, workload: pod.Workload, release: &pod.Release, port: port, spec: pod.Spec, refusal: pod.Refusal,
-	}.exposing(execution.PodPorts(pod.Spec))
-	if err != nil {
-		return podConnectError(err)
-	}
-	container, podHost, err := e.podContainer(ctx, target, time.Now().Add(podConnectTimeout))
+	workspace := target.workspace
+	container, podHost, err := e.podContainer(ctx, &target, time.Now().Add(podConnectTimeout))
 	if err != nil {
 		return podConnectError(err)
 	}

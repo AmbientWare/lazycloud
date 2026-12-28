@@ -23,7 +23,10 @@ import (
 // to. Uploads and host transfers stay presigned and last at most an hour,
 // capped at what the signing credentials have left (signedLifetime).
 
-const linkRedirect = 5 * time.Minute
+const (
+	linkRedirect            = 5 * time.Minute
+	minTimeToFollowRedirect = 30 * time.Second
+)
 
 type Links struct {
 	// URL is where the API serves links, ending in "/".
@@ -46,7 +49,7 @@ func (s *Storage) linkURL(ctx context.Context, b bucketClient, l link) (string, 
 		return "", errors.New("download links are not configured")
 	}
 	o, err := head(ctx, b, l.Key)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil {
 		return "", err
 	}
 	l.Bucket, l.ETag = b.name, o.ETag
@@ -96,7 +99,7 @@ func (s *Storage) OpenLink(ctx context.Context, token string, headOnly bool) (st
 	if o.ETag != l.ETag {
 		return "", ErrNotFound
 	}
-	lifetime, err := s.signedLifetime(ctx, b.client, min(linkRedirect, left))
+	lifetime, err := s.signedLifetime(ctx, b.client, min(linkRedirect, max(minTimeToFollowRedirect, left)))
 	if err != nil {
 		return "", err
 	}

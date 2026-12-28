@@ -32,7 +32,7 @@ func (s *Supervisor) runShared(ctx context.Context, cfg *hostproto.Configure, sl
 			s.loadFailed(&hostproto.RunnerError{Type: "RunnerStartError", Message: err.Error()}, from)
 			return ErrLoadFailed
 		}
-		restart, err := s.serveShared(ctx, cfg, p, slots)
+		restart, err := s.serveShared(ctx, cfg, process, p, slots)
 		process.stop(p)
 		if !restart || s.isDraining() {
 			return err
@@ -41,10 +41,10 @@ func (s *Supervisor) runShared(ctx context.Context, cfg *hostproto.Configure, sl
 	}
 }
 
-func (s *Supervisor) serveShared(ctx context.Context, cfg *hostproto.Configure, p *runnerProcess, slots []*slot) (bool, error) {
+func (s *Supervisor) serveShared(ctx context.Context, cfg *hostproto.Configure, process *slot, p *runnerProcess, slots []*slot) (bool, error) {
 	stop := context.AfterFunc(ctx, p.terminate)
 	defer stop()
-	if loadErr := p.load(cfg, len(slots)); loadErr != nil {
+	if loadErr := process.load(p, cfg, len(slots)); loadErr != nil {
 		if ctx.Err() != nil {
 			return false, fmt.Errorf("load handler: %w", ctx.Err())
 		}

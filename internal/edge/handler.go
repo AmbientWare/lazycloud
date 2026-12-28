@@ -690,7 +690,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 		}
 		if relayed, ok := p.stream.(*relayedStream); ok && relayed.refused(err) {
 			e.forgetPeer(host)
-			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, err.Error())
+			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, errNoStream.Error())
 			return ex, nil
 		}
 		return nil, hostFailed(left, fmt.Errorf("receive response head: %w", err))
