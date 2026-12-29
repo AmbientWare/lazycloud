@@ -2,13 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { container, workload, workspace } from "@/test/fixtures";
 
-import { buildMapGraph, type LinkData, type Resource, type WorkspaceContents } from "./graph";
+import { buildMapGraph, type Resource, type WorkspaceContents } from "./graph";
 import { LINK_EDGE } from "./layout";
+import { openAtFirst } from "./view";
 
 const app = "workspace:ws-1/app:studio";
 const data = "workspace:ws-1/data";
 const ws = workspace("ws-1", "acme");
-const render = workload({ id: "w1", app: "studio", name: "render", running_containers: 1 });
+const render = workload({ id: "w1", app: "studio", name: "render" });
 const renderRef = { app: "studio", kind: "function" as const, name: "render" };
 
 function secrets(count: number, usedBy: (index: number) => boolean): Resource[] {
@@ -24,14 +25,11 @@ function secrets(count: number, usedBy: (index: number) => boolean): Resource[] 
   }));
 }
 
-function contents(resources: Resource[], running: boolean): WorkspaceContents {
+function contents(resources: Resource[]): WorkspaceContents {
   return {
     workspace: ws,
-    workloads: [{ ...render, running_containers: running ? 1 : 0 }],
-    failedTasks: new Map(),
-    containers: running
-      ? [container({ id: "c1", app: "studio", name: "render", kind: "function" })]
-      : [],
+    workloads: [render],
+    containers: [container({ id: "c1", app: "studio", name: "render", kind: "function" })],
     resources,
   };
 }
@@ -42,7 +40,6 @@ function links(graph: ReturnType<typeof buildMapGraph>) {
     .map((edge) => ({
       source: edge.source.split("/").at(-1),
       target: edge.target.split("/").at(-1),
-      resources: (edge.data as LinkData).resources,
     }));
 }
 
@@ -50,7 +47,6 @@ describe("workspace map data", () => {
   it.each<{
     name: string;
     resources: Resource[];
-    running?: boolean;
     open: [string, number][];
     linked: object[];
   }>([
@@ -63,36 +59,61 @@ describe("workspace map data", () => {
         [`${data}/kind:secret`, 2],
       ],
       linked: [
-        { source: "workload:w1", target: "secret:SECRET_00", resources: ["secret:SECRET_00"] },
-        { source: "workload:w1", target: "secret:SECRET_10", resources: ["secret:SECRET_10"] },
-        { source: "workload:w1", target: "more", resources: ["secret:SECRET_11"] },
+        { source: "workload:w1", target: "secret:SECRET_00" },
+        { source: "workload:w1", target: "secret:SECRET_10" },
+        { source: "workload:w1", target: "more" },
       ],
     },
     {
       name: "the closed cards that hold them, with cards left open inside",
       resources: secrets(2, () => true),
       open: [[`${data}/kind:secret`, 8]],
-      linked: [
-        {
-          source: "app:studio",
-          target: "data",
-          resources: ["secret:SECRET_00", "secret:SECRET_01"],
-        },
-      ],
+      linked: [{ source: "app:studio", target: "data" }],
     },
-    {
-      name: "the idle row that holds an idle workload to the kind that holds the resource",
-      resources: secrets(1, () => true),
-      running: false,
-      open: [
-        [app, 8],
-        [data, 8],
-      ],
-      linked: [{ source: "idle", target: "kind:secret", resources: ["secret:SECRET_00"] }],
-    },
-  ])("links $name", ({ resources, running = true, open, linked }) => {
-    const graph = buildMapGraph(contents(resources, running), new Map(open), new Set());
+  ])("links $name", ({ resources, open, linked }) => {
+    const graph = buildMapGraph(contents(resources), new Map(open), new Set());
 
     expect(links(graph)).toEqual(linked);
+  });
+
+  it("shows what each active app is running from the start, however little room there is", () => {
+    const apps = Array.from({ length: 40 }, (_, index) => `app-${index}`);
+    const active = apps.slice(-4);
+    const crowded: WorkspaceContents = {
+      ...contents(secrets(40, () => false)),
+      workloads: apps.flatMap((name) =>
+        ["busy", "idle-1", "idle-2", "idle-3"].map((job) =>
+          workload({ id: `${name}/${job}`, app: name, name: job }),
+        ),
+      ),
+      containers: active.map((name) =>
+        container({ id: name, app: name, name: "busy", kind: "function" }),
+      ),
+    };
+
+    const open = openAtFirst(crowded, { width: 360, height: 640 });
+    const shown = buildMapGraph(crowded, open, new Set()).nodes.map((node) => node.id);
+
+    expect(shown).toEqual(
+      expect.arrayContaining(
+        active.map((name) => `workspace:ws-1/app:${name}/workload:${name}/busy`),
+      ),
+    );
+  });
+
+  it("keeps an app someone opened in view while others start", () => {
+    const names = Array.from({ length: 20 }, (_, index) => `app-${index + 10}`);
+    const busy: WorkspaceContents = {
+      ...contents([]),
+      workloads: names.map((name) => workload({ id: name, app: name, name: "job" })),
+      containers: names
+        .slice(-3)
+        .map((name) => container({ id: name, app: name, name: "job", kind: "function" })),
+    };
+    const opened = "workspace:ws-1/app:app-21";
+
+    const { nodes } = buildMapGraph(busy, new Map([[opened, 8]]), new Set());
+
+    expect(nodes.map((node) => node.id)).toContain(`${opened}/workload:app-21`);
   });
 });

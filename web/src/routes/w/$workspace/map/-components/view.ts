@@ -2,7 +2,7 @@ import type { Dimensions, Rect, Viewport, XYPosition } from "@xyflow/react";
 
 import {
   dataNodeId,
-  liveCount,
+  FIRST_ROWS,
   mapTree,
   opened,
   type AppNode,
@@ -22,6 +22,8 @@ const NARROW_CANVAS = 640;
 const PAN_MARGIN = 16;
 const WORTH_MOVING_GAIN = 1.15;
 const REBALANCE_GAIN = 1.05;
+const MAX_OFF_CENTER = 0.15;
+const ACTIVE_ROWS = [FIRST_ROWS, 3];
 
 type Fit = { columns: ColumnStarts; viewport: Viewport };
 
@@ -58,14 +60,48 @@ export function readable({ viewport }: Fit): boolean {
   return viewport.zoom >= READABLE_ZOOM;
 }
 
-export function worthOpening(contents: WorkspaceContents): string[] {
-  const busiest = mapTree(contents, new Map())
+type Openable = { id: string; active: number };
+
+export function worthOpening(contents: WorkspaceContents): Openable[] {
+  const apps = mapTree(contents, new Map())
     .children.filter((child) => child.type === "app")
-    .map(({ id, data }) => ({ id, live: liveCount((data as AppNode["data"]).counts) }))
-    .filter(({ live }) => live > 0)
-    .sort((left, right) => right.live - left.live)
-    .map(({ id }) => id);
-  return contents.resources.length > 0 ? [...busiest, dataNodeId(contents.workspace)] : busiest;
+    .map(({ id, data }) => ({ id, active: (data as AppNode["data"]).active }))
+    .sort((left, right) => right.active - left.active);
+  return contents.resources.length > 0
+    ? [...apps, { id: dataNodeId(contents.workspace), active: 0 }]
+    : apps;
+}
+
+export function openAtFirst(contents: WorkspaceContents, canvas: Dimensions): OpenCards {
+  const worth = worthOpening(contents);
+  const showingActive = (most: number) =>
+    worth
+      .filter(({ active }) => active > 0)
+      .reduce<OpenCards>(
+        (cards, { id, active }) => opened(cards, id, Math.min(active, most)),
+        new Map(),
+      );
+  const legibly = ACTIVE_ROWS.find(
+    (most) => fitMap(contents, showingActive(most), canvas).viewport.zoom >= LEGIBLE_ZOOM,
+  );
+  return openWhileReadable(
+    contents,
+    showingActive(legibly ?? 1),
+    worth.map(({ id }) => id),
+    canvas,
+  );
+}
+
+export function openWithActive(
+  contents: WorkspaceContents,
+  open: OpenCards,
+  canvas: Dimensions,
+): OpenCards {
+  const first = openAtFirst(contents, canvas);
+  const grown = [...first].reduce((cards, [id, rows]) => opened(cards, id, rows), open);
+  const next = readable(fitMap(contents, grown, canvas)) ? grown : first;
+  const same = next.size === open.size && [...next].every(([id, rows]) => open.get(id) === rows);
+  return same ? open : next;
 }
 
 export function openWhileReadable(
@@ -77,8 +113,7 @@ export function openWhileReadable(
   let cards = open;
   for (const id of ids) {
     const next = opened(cards, id);
-    if (!readable(fitMap(contents, next, canvas))) break;
-    cards = next;
+    if (readable(fitMap(contents, next, canvas))) cards = next;
   }
   return cards;
 }
@@ -100,11 +135,21 @@ function fitViewport(box: Rect, canvas: Dimensions): Viewport {
   };
 }
 
-export function panTo(box: Rect, { x, y, zoom }: Viewport, canvas: Dimensions): Viewport {
+function project(box: Rect, { x, y, zoom }: Viewport): Rect {
   return {
-    x: x + shift(x + box.x * zoom, box.width * zoom, canvas.width),
-    y: y + shift(y + box.y * zoom, box.height * zoom, canvas.height),
-    zoom,
+    x: x + box.x * zoom,
+    y: y + box.y * zoom,
+    width: box.width * zoom,
+    height: box.height * zoom,
+  };
+}
+
+export function panTo(box: Rect, viewport: Viewport, canvas: Dimensions): Viewport {
+  const at = project(box, viewport);
+  return {
+    x: viewport.x + shift(at.x, at.width, canvas.width),
+    y: viewport.y + shift(at.y, at.height, canvas.height),
+    zoom: viewport.zoom,
   };
 }
 
@@ -120,13 +165,19 @@ export function legible({ x, y, zoom }: Viewport, point: XYPosition): Viewport {
   return { x: x + point.x * (zoom - next), y: y + point.y * (zoom - next), zoom: next };
 }
 
-export function onScreen(box: Rect, viewport: Viewport, canvas: Dimensions): boolean {
-  const left = box.x * viewport.zoom + viewport.x;
-  const top = box.y * viewport.zoom + viewport.y;
+export function centered(box: Rect, viewport: Viewport, canvas: Dimensions): boolean {
+  const at = project(box, viewport);
+  const right = at.x + (at.width - canvas.width) / 2;
+  const down = at.y + (at.height - canvas.height) / 2;
   return (
-    left >= 0 &&
-    top >= 0 &&
-    left + box.width * viewport.zoom <= canvas.width &&
-    top + box.height * viewport.zoom <= canvas.height
+    Math.abs(right) <= canvas.width * MAX_OFF_CENTER &&
+    Math.abs(down) <= canvas.height * MAX_OFF_CENTER
+  );
+}
+
+export function onScreen(box: Rect, viewport: Viewport, canvas: Dimensions): boolean {
+  const at = project(box, viewport);
+  return (
+    at.x >= 0 && at.y >= 0 && at.x + at.width <= canvas.width && at.y + at.height <= canvas.height
   );
 }

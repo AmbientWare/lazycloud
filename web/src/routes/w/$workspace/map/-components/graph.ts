@@ -17,7 +17,6 @@ export type WorkspaceContents = {
   workloads: Schemas["Workload"][];
   containers: Schemas["Container"][];
   resources: Resource[];
-  failedTasks: ReadonlyMap<string, number>;
 };
 
 export type Resource =
@@ -32,13 +31,14 @@ export type ResourceKind = Resource["kind"];
 
 const RESOURCE_ORDER: ResourceKind[] = ["database", "volume", "disk", "secret", "map", "queue"];
 
-const FIRST_ROWS = 8;
+const FIRST_APPS = 12;
+export const FIRST_ROWS = 8;
 const MORE_ROWS = 25;
 
 export type OpenCards = ReadonlyMap<string, number>;
 
-export function opened(open: OpenCards, id: string): OpenCards {
-  return new Map(open).set(id, FIRST_ROWS);
+export function opened(open: OpenCards, id: string, rows = FIRST_ROWS): OpenCards {
+  return new Map(open).set(id, Math.max(open.get(id) ?? 0, rows));
 }
 
 export function closed(open: OpenCards, id: string): OpenCards {
@@ -48,67 +48,47 @@ export function closed(open: OpenCards, id: string): OpenCards {
 }
 
 export function extended(open: OpenCards, id: string): OpenCards {
-  return new Map(open).set(id, (open.get(id) ?? 0) + MORE_ROWS);
+  return new Map(open).set(id, (open.get(id) ?? FIRST_APPS) + MORE_ROWS);
 }
 
-export type Counts = { running: number; starting: number; failed: number };
-
-export function liveCount({ running, starting }: Counts): number {
-  return running + starting;
+function shownCount(length: number, limit: number): number {
+  return length <= limit + 1 ? length : limit;
 }
 
-export type WorkspaceNode = Node<{ name: string; apps: number; counts: Counts }, "workspace">;
+export type Counts = { running: number; starting: number };
+
+export type WorkspaceNode = Node<{ name: string; counts: Counts }, "workspace">;
 
 export type AppNode = Node<
-  { workspace: string; name: string; paused: boolean; counts: Counts; open: boolean },
+  {
+    workspace: string;
+    name: string;
+    paused: boolean;
+    active: number;
+    counts: Counts;
+    open: boolean;
+  },
   "app"
 >;
 
 export type WorkloadNode = Node<
-  { workspace: string; workload: Schemas["Workload"]; counts: Counts; open?: boolean },
+  { workspace: string; workload: Schemas["Workload"]; containers: Schemas["Container"][] },
   "workload"
 >;
 
-export type ContainerNode = Node<
-  { workspace: string; workload: Schemas["Workload"]; container: Schemas["Container"] },
-  "container"
->;
-
-export type IdleNode = Node<{ count: number; open: boolean }, "idle">;
-
-export type DataNode = Node<
-  { resources: number; counts: Counts; linked?: number; open: boolean },
-  "data"
->;
+export type DataNode = Node<{ failed: number; open: boolean }, "data">;
 
 export type KindNode = Node<
-  {
-    workspace: string;
-    kind: ResourceKind;
-    count: number;
-    counts: Counts;
-    linked?: number;
-    open: boolean;
-  },
+  { workspace: string; kind: ResourceKind; failed: number; open: boolean },
   "kind"
 >;
 
 export type ResourceNode = Node<{ workspace: string; resource: Resource }, "resource">;
 
-export type MoreNode = Node<{ owner: string; label: string; linked?: number }, "more">;
+export type MoreNode = Node<{ owner: string; label: string }, "more">;
 
 export type MapNode =
-  | WorkspaceNode
-  | AppNode
-  | WorkloadNode
-  | ContainerNode
-  | IdleNode
-  | DataNode
-  | KindNode
-  | ResourceNode
-  | MoreNode;
-
-export type LinkData = { resources: string[] };
+  WorkspaceNode | AppNode | WorkloadNode | DataNode | KindNode | ResourceNode | MoreNode;
 
 export type MapGraph = Layout & { edges: Edge[] };
 
@@ -126,7 +106,7 @@ export function mapTree(contents: WorkspaceContents, open: OpenCards): Tree {
   return workspaceTree(contents, open).tree;
 }
 
-function workspaceNodeId(workspace: Schemas["Workspace"]): string {
+export function workspaceNodeId(workspace: Schemas["Workspace"]): string {
   return `workspace:${workspace.id}`;
 }
 
@@ -183,7 +163,7 @@ function links(
     return at;
   };
   const byRef = new Map(contents.workloads.map((workload) => [workloadKey(workload), workload]));
-  const edges = new Map<string, Edge<LinkData>>();
+  const edges = new Map<string, Edge>();
   for (const resource of contents.resources) {
     const target = visible(resourceNodeId(workspace, resource));
     if (!target) continue;
@@ -193,12 +173,6 @@ function links(
       const source = visible(workloadNodeId(appNodeId(workspace, workload.app), workload));
       if (!source) continue;
       const id = `${source}~${target}`;
-      const key = `${resource.kind}:${resource.name}`;
-      const existing = edges.get(id);
-      if (existing?.data) {
-        existing.data.resources.push(key);
-        continue;
-      }
       edges.set(id, {
         id,
         source,
@@ -207,7 +181,6 @@ function links(
         targetHandle: LINK_HANDLE,
         type: LINK_EDGE,
         className: "map-link",
-        data: { resources: [key] },
       });
     }
   }
@@ -232,16 +205,21 @@ function workspaceTree(
   const containers = groupBy(contents.containers, containerKey);
   const foldedInto = new Map<string, string>();
 
-  const rows = (owner: string, plural: string, children: Tree[]): Tree[] => {
+  const rows = (
+    owner: string,
+    plural: string,
+    children: Tree[],
+    limit = open.get(owner),
+  ): Tree[] => {
     for (const child of children) foldedInto.set(child.id, owner);
-    const limit = open.get(owner);
     if (limit === undefined) return [];
-    if (children.length <= limit + 1) return children;
+    const shown = shownCount(children.length, limit);
+    if (shown === children.length) return children;
     const more = `${owner}/more`;
-    const folded = children.slice(limit);
+    const folded = children.slice(shown);
     for (const child of folded) foldedInto.set(child.id, more);
     return [
-      ...children.slice(0, limit),
+      ...children.slice(0, shown),
       {
         id: more,
         size: children[0].size,
@@ -252,54 +230,15 @@ function workspaceTree(
     ];
   };
 
-  const workloadTree = (appId: string, workload: Schemas["Workload"], size: Tree["size"]): Tree => {
-    const id = workloadNodeId(appId, workload);
-    const own = containersOf(workload, containers);
-    return {
-      id,
-      size,
-      type: "workload",
-      data: {
-        workspace: workspace.name,
-        workload,
-        counts: workloadCounts(workload, own),
-        open: own.length > 0 ? open.has(id) : undefined,
-      },
-      children: rows(
-        id,
-        "containers",
-        own.map((container) => ({
-          id: `${id}/container:${container.id}`,
-          size: SIZES.nested,
-          type: "container",
-          data: { workspace: workspace.name, workload, container },
-          children: [],
-        })),
-      ),
-    };
-  };
-
   const appTree = (name: string, own: Schemas["Workload"][]): Tree => {
     const id = appNodeId(workspace, name);
-    const idleId = `${id}/idle`;
-    const byName = [...own].sort((left, right) => left.name.localeCompare(right.name));
-    const live = byName.filter((workload) => isLive(workload, containers));
-    const idle = byName.filter((workload) => !isLive(workload, containers));
-    const idleRows = rows(
-      idleId,
-      "idle workloads",
-      idle.map((workload) => workloadTree(id, workload, SIZES.nested)),
-    );
-    const liveRows = rows(
-      id,
-      "workloads",
-      live.map((workload) => workloadTree(id, workload, SIZES.row)),
-    );
-    const isOpen = open.has(id);
-    foldedInto.set(idleId, id);
-    const counts = total(
-      own.map((workload) => workloadCounts(workload, containersOf(workload, containers))),
-    );
+    const cards = own
+      .map((workload) => ({ workload, containers: containersOf(workload, containers) }))
+      .sort(
+        (left, right) =>
+          Number(right.containers.length > 0) - Number(left.containers.length > 0) ||
+          left.workload.name.localeCompare(right.workload.name),
+      );
     return {
       id,
       size: SIZES.head,
@@ -308,22 +247,21 @@ function workspaceTree(
         workspace: workspace.name,
         name,
         paused: own.some((workload) => workload.app_state === "paused"),
-        counts: { ...counts, failed: contents.failedTasks.get(name) ?? 0 },
-        open: isOpen,
+        active: cards.filter((card) => card.containers.length > 0).length,
+        counts: containerCounts(cards.flatMap((card) => card.containers)),
+        open: open.has(id),
       },
-      children:
-        isOpen && idle.length > 0
-          ? [
-              ...liveRows,
-              {
-                id: idleId,
-                size: SIZES.row,
-                type: "idle",
-                data: { count: idle.length, open: open.has(idleId) },
-                children: idleRows,
-              },
-            ]
-          : liveRows,
+      children: rows(
+        id,
+        "workloads",
+        cards.map((card) => ({
+          id: workloadNodeId(id, card.workload),
+          size: SIZES.row,
+          type: "workload",
+          data: { workspace: workspace.name, ...card },
+          children: [],
+        })),
+      ),
     };
   };
 
@@ -339,8 +277,7 @@ function workspaceTree(
       data: {
         workspace: workspace.name,
         kind,
-        count: resources.length,
-        counts: total(resources.map(resourceCounts)),
+        failed: resources.filter(resourceFailed).length,
         open: open.has(id),
       },
       children: rows(
@@ -357,24 +294,36 @@ function workspaceTree(
     };
   };
 
-  const apps = [...groupBy(workloads, (workload) => workload.app)]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([name, own]) => appTree(name, own));
-  const children = [...apps];
+  const id = workspaceNodeId(workspace);
+  const appLimit = open.get(id) ?? FIRST_APPS;
+  const byApp = groupBy(workloads, (workload) => workload.app);
+  const rankOf = (name: string): number => {
+    if (byApp.get(name)?.some((own) => containersOf(own, containers).length > 0)) return 0;
+    return open.has(appNodeId(workspace, name)) ? 1 : 2;
+  };
+  const ranked = [...byApp.keys()]
+    .map((name) => ({ name, rank: rankOf(name) }))
+    .sort((left, right) => left.rank - right.rank || left.name.localeCompare(right.name))
+    .map(({ name }) => name);
+  const shown = shownCount(ranked.length, appLimit);
+  const apps = [
+    ...ranked.slice(0, shown).sort((left, right) => left.localeCompare(right)),
+    ...ranked.slice(shown),
+  ].map((name) => appTree(name, byApp.get(name) ?? []));
+  const children = [...rows(id, "apps", apps, appLimit)];
   if (contents.resources.length > 0) {
-    const id = dataNodeId(workspace);
+    const dataId = dataNodeId(workspace);
     const byKind = groupBy(contents.resources, (resource) => resource.kind);
     children.push({
-      id,
+      id: dataId,
       size: SIZES.head,
       type: "data",
       data: {
-        resources: contents.resources.length,
-        counts: total(contents.resources.map(resourceCounts)),
-        open: open.has(id),
+        failed: contents.resources.filter(resourceFailed).length,
+        open: open.has(dataId),
       },
       children: rows(
-        id,
+        dataId,
         "kinds",
         RESOURCE_ORDER.flatMap((kind) => {
           const resources = byKind.get(kind);
@@ -387,28 +336,16 @@ function workspaceTree(
   return {
     foldedInto,
     tree: {
-      id: workspaceNodeId(workspace),
+      id,
       size: SIZES.head,
       type: "workspace",
       data: {
         name: workspace.name,
-        apps: apps.length,
-        counts: total(apps.map((app) => (app.data as AppNode["data"]).counts)),
+        counts: containerCounts(workloads.flatMap((own) => containersOf(own, containers))),
       },
       children,
     },
   };
-}
-
-function total(counts: Counts[]): Counts {
-  return counts.reduce(
-    (sum, item) => ({
-      running: sum.running + item.running,
-      starting: sum.starting + item.starting,
-      failed: sum.failed + item.failed,
-    }),
-    { running: 0, starting: 0, failed: 0 },
-  );
 }
 
 function containerKey({ app, name }: { app: string; name: string }): string {
@@ -424,33 +361,16 @@ function containersOf(
   );
 }
 
-function isLive(
-  workload: Schemas["Workload"],
-  containers: ReadonlyMap<string, Schemas["Container"][]>,
-): boolean {
-  return workload.running_containers > 0 || containersOf(workload, containers).length > 0;
-}
-
-function workloadCounts(workload: Schemas["Workload"], own: Schemas["Container"][]): Counts {
-  return {
-    running: workload.running_containers,
-    starting: own.filter(({ state }) => state === "pending" || state === "starting").length,
-    failed: 0,
-  };
+export function containerCounts(containers: Schemas["Container"][]): Counts {
+  const starting = containers.filter(
+    ({ state }) => state === "pending" || state === "starting",
+  ).length;
+  return { running: containers.length - starting, starting };
 }
 
 export function resourceFailed(resource: Resource): boolean {
   if (resource.kind === "database") return resource.database.status.phase === "failed";
   return resource.kind === "disk" && resource.disk.failure !== undefined;
-}
-
-function resourceCounts(resource: Resource): Counts {
-  const phase = resource.kind === "database" ? resource.database.status.phase : undefined;
-  return {
-    running: 0,
-    starting: phase === "creating" || phase === "starting" ? 1 : 0,
-    failed: resourceFailed(resource) ? 1 : 0,
-  };
 }
 
 function rank(resource: Resource): number {

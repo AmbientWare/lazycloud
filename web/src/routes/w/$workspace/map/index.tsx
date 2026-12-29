@@ -7,8 +7,6 @@ import { Notice } from "@/components/shared/Notice";
 import { PanelError } from "@/components/shared/PanelError";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Schemas } from "@/lib/api/client";
-import { workspaceActivityQueryOptions } from "@/lib/queries/apps";
 import { mapsQueryOptions, queuesQueryOptions } from "@/lib/queries/collections";
 import { liveContainersQueryOptions } from "@/lib/queries/containers";
 import { databasesQueryOptions } from "@/lib/queries/databases";
@@ -20,7 +18,6 @@ import {
 } from "@/lib/queries/storage";
 import { useWorkspace } from "@/lib/workspace-context";
 
-import { useLingeringContainers } from "./-components/lingering";
 import type { Resource, WorkspaceContents } from "./-components/graph";
 import { WorkspaceMap } from "./-components/WorkspaceMap";
 
@@ -32,32 +29,27 @@ export const Route = createFileRoute("/w/$workspace/map/")({
 function MapPage() {
   const { workspace } = useWorkspace();
   const workloads = useQuery(workloadsQueryOptions(workspace.name));
-  const live = useQuery(liveContainersQueryOptions(workspace.name));
-  const containers = useLingeringContainers(live.data);
+  const containers = useQuery(liveContainersQueryOptions(workspace.name));
   const resources = useResources(workspace.name);
-  const activity = useQuery(workspaceActivityQueryOptions(workspace.name));
-  const failedTasks = useMemo(() => failedByApp(activity.data), [activity.data]);
 
   const contents = useMemo(
     (): WorkspaceContents | undefined =>
       workloads.data &&
-      containers &&
+      containers.data &&
       resources.data && {
         workspace,
         workloads: workloads.data,
-        containers,
+        containers: containers.data,
         resources: resources.data,
-        failedTasks,
       },
-    [workspace, workloads.data, containers, resources.data, failedTasks],
+    [workspace, workloads.data, containers.data, resources.data],
   );
   const failed = [
     ...(workloads.error ? ["workloads"] : []),
-    ...(live.error ? ["containers"] : []),
+    ...(containers.error ? ["containers"] : []),
     ...resources.failed,
-    ...(activity.isFetched && !activity.data ? ["failed tasks"] : []),
   ];
-  const error = contents ? null : (workloads.error ?? live.error);
+  const error = contents ? null : (workloads.error ?? containers.error);
 
   return (
     <WorkspacePage title="Map" contentClassName="panel relative rounded-md">
@@ -74,15 +66,6 @@ function MapPage() {
         </Notice>
       ) : null}
     </WorkspacePage>
-  );
-}
-
-function failedByApp(activity: Schemas["TaskActivity"] | undefined): ReadonlyMap<string, number> {
-  return new Map(
-    activity?.series.map((series) => [
-      series.app,
-      series.buckets.reduce((total, bucket) => total + bucket.status_counts.failed, 0),
-    ]),
   );
 }
 
