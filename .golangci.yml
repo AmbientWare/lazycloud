@@ -71,10 +71,13 @@ linters:
             - "**/internal/agent/**"
             - "**/internal/diskengine/**"
             - "**/internal/imagefs/**"
+            - "**/internal/serverlink/**"
             - "**/internal/supervisor/**"
+            - "**/internal/traffic/**"
             - "**/cmd/agent/**"
             - "**/cmd/snapshotter/**"
             - "**/cmd/supervisor/**"
+            - "**/cmd/traffic/**"
           # Lax mode lets the longer allow entry win over the storage deny,
           # so tests reach the development object store's settings.
           list-mode: lax

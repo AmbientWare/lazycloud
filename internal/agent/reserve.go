@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/diskengine"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/serverlink"
 )
 
 const sleepAttemptFile = "sleep-attempt.json"
@@ -41,7 +42,7 @@ func sleptSince(attempt sleepAttempt, bootID string, gap time.Duration) time.Dur
 	if attempt.ID == "" || attempt.BootID != bootID {
 		return 0
 	}
-	if slept := gap - attempt.Gap; slept > sleepThreshold {
+	if slept := gap - attempt.Gap; slept > serverlink.SleepThreshold {
 		return slept
 	}
 	return 0
@@ -92,7 +93,7 @@ func (a *Agent) readyForReserve(ctx context.Context, request *hostproto.PrepareR
 		ready.Refused = refused
 		return ready
 	}
-	attempt := sleepAttempt{ID: request.GetAttemptId(), BootID: a.bootID, Gap: a.clock.gap()}
+	attempt := sleepAttempt{ID: request.GetAttemptId(), BootID: a.bootID, Gap: a.clock.Gap()}
 	data, err := json.Marshal(attempt)
 	if err == nil {
 		err = hostproto.WriteFile(filepath.Join(a.cfg.StateDir, sleepAttemptFile), data, 0o600)

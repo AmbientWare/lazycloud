@@ -305,15 +305,15 @@ func (e *Execution) PodConnection(ctx context.Context, host compute.HostID, cont
 	}, nil
 }
 
-// PodEndpoint is where a host's agent accepts pod connections.
+// PodEndpoint is where a host accepts pod connections.
 type PodEndpoint struct {
 	// Address is host:port.
 	Address string
-	// Certificate is the certificate the agent presents, in DER.
+	// Certificate is the certificate the host presents, in DER.
 	Certificate []byte
 }
 
-// PodEndpoint returns where the agent of host to accepts pod connections
+// PodEndpoint returns where host to accepts pod connections
 // from host from; false when it accepts none or the two share no network:
 // they are in different regions or accounts, or one is a joined machine.
 func (e *Execution) PodEndpoint(ctx context.Context, from, to compute.HostID) (PodEndpoint, bool, error) {

@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// PodPort is the port a fleet host's agent accepts pod connections from
-// other hosts' agents on. The fleet's security group admits it between
+// PodPort is the port a fleet host accepts pod connections from other
+// hosts on. The fleet's security group admits it between
 // hosts, and every fleet host's agent drops it from its container bridges
 // before it listens.
 const PodPort = 12123
@@ -66,13 +66,13 @@ var (
 // PodTicket admits one connection to a port of a container.
 type PodTicket struct {
 	Container uuid.UUID
-	// Workspace is the container's, which an agent bounds connections by.
+	// Workspace is the container's, which a host bounds connections by.
 	Workspace uuid.UUID
 	Port      uint16
-	// Expires is when agents stop admitting the ticket, PodTicketSkew after
+	// Expires is when hosts stop admitting the ticket, PodTicketSkew after
 	// the time the server signed it for.
 	Expires time.Time
-	// Nonce tells one ticket from another, so an agent admits each once.
+	// Nonce tells one ticket from another, so a host admits each once.
 	Nonce [podNonceSize]byte
 }
 

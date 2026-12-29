@@ -31,7 +31,7 @@ func dropUnforwardedHeaders(h http.Header) {
 	h.Del(identifiedBySocketNotCredential)
 }
 
-func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto.ContainerLinkClient) error {
+func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto.ContainerTrafficClient) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove stale API socket: %w", err)
 	}
@@ -54,7 +54,7 @@ func (s *Supervisor) serveAPI(ctx context.Context, path string, client hostproto
 }
 
 type apiProxy struct {
-	client hostproto.ContainerLinkClient
+	client hostproto.ContainerTrafficClient
 }
 
 func (p *apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +108,7 @@ func (p *apiProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func sendBody(stream hostproto.ContainerLink_APIClient, head *hostproto.APIRequestHead, body io.Reader) error {
+func sendBody(stream hostproto.ContainerTraffic_APIClient, head *hostproto.APIRequestHead, body io.Reader) error {
 	msg := &hostproto.APIRequest{Head: head}
 	send := func(chunk []byte) error {
 		msg.Body = chunk

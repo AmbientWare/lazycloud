@@ -19,8 +19,8 @@ import (
 )
 
 // HostTraceSocket is where a host's agent receives OTLP spans from its own
-// tracer and from the snapshotter, which it sends to the server over its
-// session. Only root reaches it.
+// tracer, the snapshotter and the traffic program, which it sends to the
+// server over its session. Only root reaches it.
 const HostTraceSocket = "/run/lazycloud-traces.sock"
 
 const (
@@ -160,8 +160,8 @@ func hostRequest(host string, otlp []byte) (*collector.ExportTraceServiceRequest
 		for _, a := range rs.GetResource().GetAttributes() {
 			switch a.GetKey() {
 			case "service.name":
-				if a.GetValue().GetStringValue() == "lazycloud-snapshotter" {
-					service = "lazycloud-snapshotter"
+				if sent := a.GetValue().GetStringValue(); sent == "lazycloud-snapshotter" || sent == "lazycloud-traffic" {
+					service = sent
 				}
 			case "service.version":
 				version = a.GetValue().GetStringValue()

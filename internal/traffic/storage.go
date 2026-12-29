@@ -1,4 +1,4 @@
-package agent
+package traffic
 
 import (
 	"context"
@@ -19,20 +19,23 @@ import (
 )
 
 const (
-	labelStorage        = "lazycloud.storage"
 	maxStorageEndpoints = 8
 	maxStorageForwards  = 256
 	storageHelloTimeout = 10 * time.Second
 	storageDialTimeout  = 10 * time.Second
 )
 
-type storageForwards map[netip.AddrPort][]string
+// StorageForwards are the destinations a container reaches the platform's
+// storage at, each with the host names a connection there may ask for, or
+// none for a destination that is the store itself.
+type StorageForwards map[netip.AddrPort][]string
 
-func parseStorageForwards(endpoints []string) (storageForwards, error) {
+// ParseStorageForwards reads StartContainer.storage_endpoints.
+func ParseStorageForwards(endpoints []string) (StorageForwards, error) {
 	if len(endpoints) > maxStorageEndpoints {
 		return nil, fmt.Errorf("the start names %d storage endpoints, more than %d", len(endpoints), maxStorageEndpoints)
 	}
-	forwards := storageForwards{}
+	forwards := StorageForwards{}
 	for _, endpoint := range endpoints {
 		host, service, err := net.SplitHostPort(endpoint)
 		if err != nil {
@@ -73,7 +76,8 @@ func isHostName(name string) bool {
 	return true
 }
 
-func (s storageForwards) endpoints() []string {
+// Endpoints are the endpoints ParseStorageForwards reads as s.
+func (s StorageForwards) Endpoints() []string {
 	var out []string
 	for at, names := range s {
 		if len(names) == 0 {
@@ -87,7 +91,9 @@ func (s storageForwards) endpoints() []string {
 	return out
 }
 
-func (s storageForwards) hosts() []string {
+// Hosts are the hosts file entries that give the named stores their address,
+// each as name:address.
+func (s StorageForwards) Hosts() []string {
 	names := map[string]struct{}{}
 	for _, named := range s {
 		for _, name := range named {
@@ -97,38 +103,13 @@ func (s storageForwards) hosts() []string {
 	return slices.Sorted(maps.Keys(names))
 }
 
-func (s storageForwards) ranges() []string {
+// Ranges are the addresses the destinations are at, each as a prefix.
+func (s StorageForwards) Ranges() []string {
 	ranges := map[string]struct{}{}
 	for at := range s {
 		ranges[netip.PrefixFrom(at.Addr(), at.Addr().BitLen()).String()] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(ranges))
-}
-
-func (p *podEndpoint) forwarder(source netip.Addr, destination netip.AddrPort) (names []string, done func(), ok bool, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	c := p.sources[source]
-	if c == nil {
-		return nil, nil, false, nil
-	}
-	network := c.podNetwork.Load()
-	if network == nil || network.address != source {
-		return nil, nil, false, nil
-	}
-	names, ok = network.storage[destination]
-	if !ok {
-		return nil, nil, false, nil
-	}
-	if network.forwards >= maxStorageForwards {
-		return nil, nil, true, fmt.Errorf("container %s holds %d connections to storage open", c.id, maxStorageForwards)
-	}
-	network.forwards++
-	return names, func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		network.forwards--
-	}, true, nil
 }
 
 type storeReach struct {

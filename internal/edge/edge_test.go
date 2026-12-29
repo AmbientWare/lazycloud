@@ -68,7 +68,7 @@ func newTestEdgeConfig(t *testing.T, pool *pgxpool.Pool, cfg Config) *Edge {
 	return e
 }
 
-// answeringStream is one host stream whose agent answers 200 and reports
+// answeringStream is one host stream that answers 200 and reports
 // the container each request was sent to.
 type answeringStream struct {
 	grpc.ServerStream
@@ -133,7 +133,7 @@ func parkStreams(t *testing.T, e *Edge, host uuid.UUID, next func(context.Contex
 	testkit.Eventually(t, "the host parks a stream", func() bool { return e.hosts.connected(host) })
 }
 
-// restartingStream is one host stream of an agent that refuses its
+// restartingStream is one stream of a host that refuses its
 // containers as not running for a number of requests, as while it restarts,
 // then answers.
 type restartingStream struct {
@@ -355,13 +355,20 @@ func TestUnknownHostsReachTheDatabaseAtMostOncePerInterval(t *testing.T) {
 type fakeListen struct {
 	grpc.ServerStream
 	ctx           context.Context
+	registered    chan struct{}
 	streamsWanted chan struct{}
 }
 
-func (f *fakeListen) Context() context.Context     { return f.ctx }
-func (f *fakeListen) SetHeader(metadata.MD) error  { return nil }
-func (f *fakeListen) SendHeader(metadata.MD) error { return nil }
-func (f *fakeListen) SetTrailer(metadata.MD)       {}
+func (f *fakeListen) Context() context.Context    { return f.ctx }
+func (f *fakeListen) SetHeader(metadata.MD) error { return nil }
+func (f *fakeListen) SetTrailer(metadata.MD)      {}
+
+func (f *fakeListen) SendHeader(metadata.MD) error {
+	if f.registered != nil {
+		close(f.registered)
+	}
+	return nil
+}
 
 func (f *fakeListen) Send(*hostproto.ListenEvent) error {
 	select {
@@ -387,11 +394,7 @@ func TestShutdownEndsListen(t *testing.T) {
 	}()
 	<-listening
 	e.Shutdown()
-	select {
-	case <-ended:
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("Listen kept running after Shutdown")
-	}
+	testkit.Receive(t, "Listen ends with Shutdown", ended)
 }
 
 func TestAnEdgeStoppedAsItStartsEndsWithoutAnError(t *testing.T) {
@@ -406,11 +409,7 @@ func TestAnEdgeStoppedAsItStartsEndsWithoutAnError(t *testing.T) {
 
 func waitForKick(t *testing.T, e *Edge) {
 	t.Helper()
-	select {
-	case <-e.publish:
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("no waiting request published its demand")
-	}
+	testkit.Receive(t, "a waiting request publishes its demand", e.publish)
 }
 
 func TestCustomHostnameServesOnlyThroughTheWorkspaceOwnersRegistration(t *testing.T) {

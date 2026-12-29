@@ -140,7 +140,7 @@ server:
     annotations: {}
   edgeService:
     annotations: {}
-  # Agents' host sessions and data connections. A LoadBalancer terminates
+  # Hosts' sessions and data connections. A LoadBalancer terminates
   # TLS with certificateArn (ACM) and forwards HTTP/2 to the pods' gRPC
   # port, which then serves plaintext inside the VPC.
   hostService:

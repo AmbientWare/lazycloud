@@ -55,11 +55,7 @@ func TestATunnelWhoseCallerEndedLastsWhileTheCallerReadsAndEndsOnceItHangsUp(t *
 	if err := caller.Close(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-piped:
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("the tunnel outlived its caller")
-	}
+	testkit.Receive(t, "the tunnel ends with its caller", piped)
 }
 
 func TestATunnelWhoseCallerStoppedReadingEndsWithItsServer(t *testing.T) {
@@ -93,9 +89,5 @@ func TestATunnelWhoseCallerStoppedReadingEndsWithItsServer(t *testing.T) {
 		t.Fatalf("filling the caller's buffers: %v", err)
 	}
 	stop()
-	select {
-	case <-piped:
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("the tunnel outlived its server")
-	}
+	testkit.Receive(t, "the tunnel ends with its server", piped)
 }

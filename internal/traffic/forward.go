@@ -1,4 +1,4 @@
-package agent
+package traffic
 
 import (
 	"context"
@@ -13,9 +13,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/google/uuid"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/serverlink"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
@@ -26,142 +29,133 @@ const (
 	inboundQueue       = 4
 	topUpInterval      = 5 * time.Second
 	closeWait          = 30 * time.Second
+	admitsWait         = 5 * time.Second
 )
 
-type dataLink struct {
-	a      *Agent
+type requests struct {
+	p      *Program
 	client hostproto.HostDataClient
 
-	mu       sync.Mutex
-	total    int
-	inFlight int
-	closed   bool
-	quiet    chan struct{}
-	streams  sync.WaitGroup
+	mu      sync.Mutex
+	total   int
+	streams sync.WaitGroup
 }
 
 type listening struct {
-	idle  int
-	ended bool
+	idle      int
+	ended     bool
+	drained   chan struct{}
+	abandoned context.Context
 }
 
-// admit counts a request in flight unless the link is closed.
-func (d *dataLink) admit() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return false
-	}
-	d.inFlight++
-	return true
-}
-
-func (d *dataLink) done() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.inFlight--
-	if d.inFlight == 0 {
-		select {
-		case d.quiet <- struct{}{}:
-		default:
-		}
+func (l *listening) drainLocked() {
+	if l.ended && l.idle == 0 {
+		close(l.drained)
 	}
 }
 
-// closeWhenIdle refuses every request from the moment none is in flight, or
-// once ctx ends, so a restart drops no request the agent took.
-func (d *dataLink) closeWhenIdle(ctx context.Context) {
-	for {
-		d.mu.Lock()
-		if d.inFlight == 0 || ctx.Err() != nil {
-			d.closed = true
-			d.mu.Unlock()
-			return
-		}
-		d.mu.Unlock()
-		select {
-		case <-d.quiet:
-		case <-ctx.Done():
-		}
-	}
-}
-
-func (d *dataLink) run(ctx context.Context) {
-	defer d.streams.Wait()
-	_ = d.a.reconnect(ctx, "data connection", nil, d.listen)
-}
-
-func (d *dataLink) listen(ctx context.Context) error {
-	l := &listening{}
-	defer func() {
-		d.mu.Lock()
-		l.ended = true
-		d.mu.Unlock()
-	}()
+func (r *requests) run(ctx context.Context) {
+	defer r.streams.Wait()
 	listenCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	events, err := d.client.Listen(listenCtx, &hostproto.ListenRequest{Admits: true})
+	stop := context.AfterFunc(r.p.finishing, cancel) //nolint:contextcheck // The program finishes; its context goes on.
+	defer stop()
+	_ = serverlink.Reconnect(listenCtx, r.p.log, "data connection", nil, nil, func(listenCtx context.Context) error {
+		return r.listen(ctx, listenCtx)
+	})
+}
+
+func (r *requests) listen(ctx, listenCtx context.Context) error {
+	listenCtx, cancel := context.WithCancel(listenCtx)
+	defer cancel()
+	id := uuid.NewString()
+	events, err := r.client.Listen(listenCtx, &hostproto.ListenRequest{Admits: true, Id: id})
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+	if _, err := events.Header(); err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	r.p.setListening(true)
+	defer r.p.setListening(false)
+	ctx = metadata.AppendToOutgoingContext(ctx, hostproto.ListenMetadata, id)
+	abandoned, abandon := context.WithCancel(ctx)
+	l := &listening{abandoned: abandoned, drained: make(chan struct{})}
+	defer func() {
+		r.mu.Lock()
+		l.ended = true
+		l.drainLocked()
+		r.mu.Unlock()
+		r.streams.Go(func() {
+			defer abandon()
+			timer := time.NewTimer(closeWait)
+			defer timer.Stop()
+			select {
+			case <-l.drained:
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+		})
+	}()
 	received := make(chan *hostproto.ListenEvent)
 	failed := make(chan error, 1)
-	d.streams.Go(func() { hostproto.Pump(listenCtx, events.Recv, received, failed) })
-	d.topUp(ctx, l)
+	r.streams.Go(func() { hostproto.Pump(listenCtx, events.Recv, received, failed) })
+	r.fill(ctx, l, minIdleStreams)
 	ticker := time.NewTicker(topUpInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return fmt.Errorf("listen: %w", ctx.Err())
+		case <-listenCtx.Done():
+			return fmt.Errorf("listen: %w", listenCtx.Err())
 		case err := <-failed:
 			return fmt.Errorf("receive: %w", err)
 		case event := <-received:
-			d.fill(ctx, l, min(int(event.GetStreams()), maxStreamsPerEvent))
+			r.fill(ctx, l, min(int(event.GetStreams()), maxStreamsPerEvent))
 		case <-ticker.C:
-			d.topUp(ctx, l)
+			r.fill(ctx, l, minIdleStreams)
 		}
 	}
 }
 
-func (d *dataLink) topUp(ctx context.Context, l *listening) { d.fill(ctx, l, minIdleStreams) }
-
-func (d *dataLink) fill(ctx context.Context, l *listening, n int) {
-	d.mu.Lock()
+func (r *requests) fill(ctx context.Context, l *listening, n int) {
+	r.mu.Lock()
 	missing := n - l.idle
-	d.mu.Unlock()
-	d.open(ctx, l, missing)
+	r.mu.Unlock()
+	r.open(ctx, l, missing)
 }
 
-func (d *dataLink) open(ctx context.Context, l *listening, n int) {
+func (r *requests) open(ctx context.Context, l *listening, n int) {
 	for range n {
-		d.mu.Lock()
-		if d.total >= maxDataStreams {
-			d.mu.Unlock()
+		r.mu.Lock()
+		if l.ended || r.total >= maxDataStreams {
+			r.mu.Unlock()
 			return
 		}
-		d.total++
+		r.total++
 		l.idle++
-		d.mu.Unlock()
-		d.streams.Go(func() { d.forward(ctx, l) })
+		r.mu.Unlock()
+		r.streams.Go(func() { r.forward(ctx, l) })
 	}
 }
 
 type forwardStream = hostproto.HostData_ForwardClient
 
-func (d *dataLink) forward(ctx context.Context, l *listening) {
+func (r *requests) forward(ctx context.Context, l *listening) {
 	assigned := false
 	defer func() {
-		d.mu.Lock()
-		d.total--
+		r.mu.Lock()
+		r.total--
 		if !assigned {
 			l.idle--
+			l.drainLocked()
 		}
-		d.mu.Unlock()
+		r.mu.Unlock()
 	}()
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := d.client.Forward(streamCtx)
+	keep := context.AfterFunc(l.abandoned, cancel) //nolint:contextcheck // Only an idle stream ends with its Listen.
+	defer keep()
+	stream, err := r.client.Forward(streamCtx)
 	if err != nil {
 		return
 	}
@@ -169,25 +163,20 @@ func (d *dataLink) forward(ctx context.Context, l *listening) {
 	if err != nil {
 		return
 	}
+	keep()
 	assigned = true
-	d.mu.Lock()
+	r.mu.Lock()
 	l.idle--
+	l.drainLocked()
 	refill := !l.ended && l.idle < minIdleStreams
-	d.mu.Unlock()
+	r.mu.Unlock()
 	if refill {
-		d.open(ctx, l, 1)
+		r.open(ctx, l, 1)
 	}
 	requestCtx, cancelRequest := context.WithCancel(streamCtx)
 	defer cancelRequest()
-	in := receive(stream, &d.streams, cancelRequest)
-	if d.admit() {
-		// In flight until the server ends the stream: what serve sent may not
-		// have left the agent before that.
-		defer d.done()
-		d.serve(requestCtx, stream, in, first.GetHead())
-	} else {
-		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the agent is restarting"))
-	}
+	in := receive(stream, &r.streams, cancelRequest)
+	r.serve(requestCtx, stream, in, first.GetHead())
 	_ = stream.CloseSend()
 	in.stop()
 	timer := time.NewTimer(closeWait)
@@ -200,51 +189,44 @@ func (d *dataLink) forward(ctx context.Context, l *listening) {
 	}
 }
 
-func (d *dataLink) serve(ctx context.Context, stream forwardStream, in *inbound, head *hostproto.RequestHead) {
-	c := d.a.lookup(head.GetContainerId())
+func (r *requests) serve(ctx context.Context, stream forwardStream, in *inbound, head *hostproto.RequestHead) {
+	refuse := func(kind hostproto.ForwardErrorKind, message string) {
+		_ = stream.Send(hostproto.ForwardRefusal(kind, message))
+	}
+	c := r.p.lookup(head.GetContainerId())
+	if c == nil {
+		refuse(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host")
+		return
+	}
 	switch kind := head.GetKind().(type) {
 	case *hostproto.RequestHead_Http:
-		var serves, admits bool
-		if c != nil {
-			serves, admits = c.servesHTTP()
-		}
-		if !serves {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not serve HTTP on this host"))
-			break
-		}
-		held := head.GetHeld()
-		if held && !admits {
-			held = false
-			if stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{}}}) != nil {
-				break
+		mode := toWorkload
+		if head.GetHeld() {
+			admits, known := r.p.admits(ctx, c)
+			switch {
+			case !known:
+				refuse(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container's supervisor has not linked to this host")
+				return
+			case admits:
+				mode = toWorkloadOnceAdmitted
+			case stream.Send(&hostproto.ForwardUp{Body: &hostproto.ForwardUp_Admitted{Admitted: &hostproto.Admitted{}}}) != nil:
+				return
 			}
 		}
-		mode := toWorkload
-		if held {
-			mode = toWorkloadOnceAdmitted
-		}
 		forwardHTTP(ctx, stream, in, c.requests, "http://container", kind.Http, mode)
-		c.served()
+		r.p.served(c)
 	case *hostproto.RequestHead_Control:
-		if c == nil || !c.reachable() {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
-			break
-		}
 		forwardHTTP(ctx, stream, in, c.control, "http://container", kind.Control, toSocket)
 	case *hostproto.RequestHead_Port:
 		port := kind.Port.GetPort()
 		if port < 1 || port > 65535 {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, fmt.Sprintf("port %d is not a TCP port", port)))
-			break
-		}
-		if c == nil || !c.reachable() {
-			_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, "the container does not run on this host"))
-			break
+			refuse(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, fmt.Sprintf("port %d is not a TCP port", port))
+			return
 		}
 		forwardHTTP(ctx, stream, in, c.ports, "http://127.0.0.1:"+strconv.Itoa(int(port)), kind.Port.GetHttp(), toSocket)
-		c.served()
+		r.p.served(c)
 	default:
-		_ = stream.Send(hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the first message must be a request head"))
+		refuse(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_FAILED, "the first message must be a request head")
 	}
 }
 

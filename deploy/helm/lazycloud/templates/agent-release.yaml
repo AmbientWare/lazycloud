@@ -21,7 +21,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lazycloud.labels" (list . "publish-agent-release") | nindent 8 }}
+        {{- include "lazycloud.podLabels" (list . "publish-agent-release") | nindent 8 }}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false

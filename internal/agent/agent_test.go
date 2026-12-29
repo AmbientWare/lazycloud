@@ -18,6 +18,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 const (
@@ -235,14 +236,12 @@ func TestAgentAdoptsRunningContainersAfterRestart(t *testing.T) {
 	}
 
 	s.phase(t, pod, ready)
-	if listing := e.server.data.forward(t, portHead(pod, 8000, "/"), ""); listing.status != http.StatusOK || !strings.Contains(listing.body, "app.py") {
+	if listing := e.server.data.Send(t, traffictest.Port(pod, 8000, "/"), ""); listing.Status != http.StatusOK || !strings.Contains(listing.Body, "app.py") {
 		t.Fatalf("port 8000 after adoption: %+v", listing)
 	}
-	head := controlHead(pod, http.MethodGet, "/ssh")
-	head.GetControl().Headers = []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: supervisor.TunnelProtocol}}
-	m, err := e.server.data.tunnel(t, head).stream.Recv()
-	if err != nil || !strings.HasPrefix(string(m.GetData()), "SSH-2.0-") {
-		t.Fatalf("SSH tunnel after adoption: %v %v", m, err)
+	tunnel := e.server.data.Tunnel(t, traffictest.Control(pod, http.MethodGet, "/ssh", traffictest.Upgrade(supervisor.TunnelProtocol)...))
+	if m := tunnel.Next(t); !strings.HasPrefix(string(m.GetData()), "SSH-2.0-") {
+		t.Fatalf("SSH tunnel after adoption: %v", m)
 	}
 }
 

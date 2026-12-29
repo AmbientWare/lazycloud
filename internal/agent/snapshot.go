@@ -11,7 +11,6 @@ import (
 	"hash"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -404,10 +403,7 @@ func (c *container) saveWorkspace(ctx context.Context, path string) error {
 
 const detachTimeout = 10 * time.Second
 
-// detachForCheckpoint has the supervisor close its sockets on the host and
-// closes the link, since no runtime checkpoints a container holding a host
-// socket. The returned function opens the link again; the supervisor
-// reopens its sockets once it reconnects.
+// No runtime checkpoints a container that holds a host socket.
 func (c *container) detachForCheckpoint(ctx context.Context) (func() error, error) {
 	c.mu.Lock()
 	if c.away != nil {
@@ -418,6 +414,14 @@ func (c *container) detachForCheckpoint(ctx context.Context) (func() error, erro
 	away := &supervisorAway{back: make(chan struct{})}
 	c.away = away
 	c.mu.Unlock()
+	if err := c.a.traffic.apply(ctx); err != nil {
+		c.mu.Lock()
+		close(away.back)
+		c.away = nil
+		c.mu.Unlock()
+		c.a.traffic.changed()
+		return nil, err
+	}
 	select {
 	case <-c.detached:
 	default:
@@ -435,11 +439,8 @@ func (c *container) detachForCheckpoint(ctx context.Context) (func() error, erro
 	c.mu.Lock()
 	away.linkStopped = true
 	c.mu.Unlock()
-	for _, t := range []*http.Transport{c.control, c.ports, c.requests} {
-		if t != nil {
-			t.CloseIdleConnections()
-		}
-	}
+	c.control.CloseIdleConnections()
+	c.ports.CloseIdleConnections()
 	return func() error {
 		if err := l.resume(c.work); err != nil {
 			c.mu.Lock()
@@ -457,16 +458,6 @@ type supervisorAway struct {
 	back        chan struct{}
 	linkStopped bool
 	err         error
-}
-
-func (c *container) dialer(socket string) supervisorDial {
-	path := filepath.Join(c.linkDir(), socket)
-	return func(ctx context.Context) (net.Conn, error) {
-		if err := c.awaitSupervisor(ctx); err != nil {
-			return nil, &net.OpError{Op: "dial", Net: "unix", Addr: &net.UnixAddr{Name: path, Net: "unix"}, Err: err}
-		}
-		return dialSupervisor(ctx, path)
-	}
 }
 
 func (c *container) awaitSupervisor(ctx context.Context) error {

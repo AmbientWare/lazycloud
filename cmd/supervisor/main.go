@@ -49,10 +49,15 @@ func run() int {
 		logger.Error("missing agent socket", "env", supervisor.SocketEnv)
 		return exitUsage
 	}
+	apiSocket, trafficSocket := os.Getenv(supervisor.APISocketEnv), os.Getenv(supervisor.TrafficSocketEnv)
+	if apiSocket != "" && trafficSocket == "" {
+		logger.Error("missing traffic socket", "env", supervisor.TrafficSocketEnv)
+		return exitUsage
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	err := supervisor.Run(ctx, supervisor.Config{
-		Socket: socket, APISocket: os.Getenv(supervisor.APISocketEnv), Reap: os.Getpid() == 1, Logger: logger,
+		Socket: socket, TrafficSocket: trafficSocket, APISocket: apiSocket, Reap: os.Getpid() == 1, Logger: logger,
 		RefusedCredentialRetry: 30 * time.Second,
 	})
 	var exited *supervisor.CommandExitedError

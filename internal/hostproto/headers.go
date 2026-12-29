@@ -11,10 +11,13 @@ const TaskHeader = "LazyCloud-Task"
 
 // AdmitHeader on a request to a container's supervisor asks for 100 Continue
 // once a worker has the request, after which the supervisor does not answer
-// it busy. Only the agent sets it, for a request whose body the edge holds
+// it busy. Only the traffic program sets it, for a request whose body the edge holds
 // until then: the edge removes a caller's own, and the supervisor removes it
 // before the workload sees the request.
 const AdmitHeader = "Lazycloud-Admit"
+
+// ListenMetadata names, on a Forward call, the Listen it belongs to.
+const ListenMetadata = "lazycloud-listen"
 
 // HeadersOut lists h as wire headers, one per value.
 func HeadersOut(h http.Header) []*Header {

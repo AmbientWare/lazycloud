@@ -29,6 +29,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 // Marker is the file that declares a machine one the host suites may reset.
@@ -39,9 +40,9 @@ const geesefsUnmountSeconds = 10
 
 // Suite is one suite's hold on its machine, from StartSuite to Close.
 type Suite struct {
-	// GeeseFS is the binary volume mounts run and Supervisor the supervisor
-	// built for this run.
-	GeeseFS, Supervisor string
+	// GeeseFS is the binary volume mounts run, and Supervisor and Traffic the
+	// supervisor and the traffic program built for this run.
+	GeeseFS, Supervisor, Traffic string
 	// Dir is the run's scratch directory, which Close removes.
 	Dir string
 
@@ -49,8 +50,8 @@ type Suite struct {
 }
 
 // StartSuite takes this machine for one run of a suite on a host: it checks
-// the machine, resets it and builds the supervisor. repository is the
-// checkout's root.
+// the machine, resets it and builds the supervisor and the traffic program.
+// repository is the checkout's root.
 //
 // It refuses, before it changes anything, a machine without Marker, one
 // another suite is running on, and one where a container no suite started
@@ -98,6 +99,10 @@ func StartSuite(ctx context.Context, repository string) (_ *Suite, err error) {
 		return nil, fmt.Errorf("create the scratch directory: %w", err)
 	}
 	if suite.Supervisor, err = supervisortest.Build(ctx, suite.Dir); err != nil {
+		return nil, err
+	}
+	suite.Traffic = filepath.Join(suite.Dir, "lazycloud-traffic")
+	if err := testkit.GoBuild(ctx, suite.Traffic, "github.com/AmbientWare/lazycloud/cmd/traffic"); err != nil {
 		return nil, err
 	}
 	return suite, nil

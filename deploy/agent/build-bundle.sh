@@ -46,6 +46,8 @@ for arch in "${arch_list[@]}"; do
   (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" \
     -o "$stage/supervisor" ./cmd/supervisor)
   (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" \
+    -o "$stage/lazycloud-traffic" ./cmd/traffic)
+  (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w" \
     -o "$stage/lazycloud-snapshotter" ./cmd/snapshotter)
   # The preload library is compiled in the architecture's own image, so an
   # archive for another architecture than this machine's needs Docker to
@@ -62,7 +64,7 @@ for arch in "${arch_list[@]}"; do
   cp "$root/bin/$geesefs" "$stage/geesefs"
   archive="$out/$version/lazycloud-agent-linux-$arch.tar.gz"
   tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -czf "$archive.tmp" \
-    VERSION lazycloud-agent lazycloud-snapshotter supervisor volume-cache.so runtime geesefs
+    VERSION lazycloud-agent lazycloud-snapshotter lazycloud-traffic supervisor volume-cache.so runtime geesefs
   mv "$archive.tmp" "$archive"
   echo "$arch $(sha256sum "$archive" | cut -d' ' -f1)"
 done

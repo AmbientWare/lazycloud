@@ -17,7 +17,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lazycloud.labels" (list . "scheduler") | nindent 8 }}
+        {{- include "lazycloud.podLabels" (list . "scheduler") | nindent 8 }}
     spec:
       serviceAccountName: {{ .Values.serviceAccounts.scheduler }}
       automountServiceAccountToken: false

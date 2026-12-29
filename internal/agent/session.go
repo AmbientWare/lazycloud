@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -14,13 +13,13 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/serverlink"
 )
 
 const (
-	sessionQueue      = 1024
-	minSessionBackoff = 250 * time.Millisecond
-	maxSessionBackoff = 10 * time.Second
-	stableConnection  = time.Minute
+	sessionQueue     = 1024
+	minEnrollBackoff = 250 * time.Millisecond
+	maxEnrollBackoff = 10 * time.Second
 )
 
 type sessionOut struct {
@@ -29,7 +28,7 @@ type sessionOut struct {
 }
 
 func (a *Agent) sessions(ctx context.Context) error {
-	return a.reconnect(ctx, "session", a.reconnectNow, func(ctx context.Context) error {
+	return serverlink.Reconnect(ctx, a.log, "session", a.reconnectNow, ErrCredentialRevoked, func(ctx context.Context) error {
 		err := a.runSession(ctx)
 		if status.Code(err) == codes.Unauthenticated && ctx.Err() == nil {
 			return errors.Join(fmt.Errorf("%w: %w", ErrCredentialRevoked, err), forgetIdentity(a.cfg.StateDir))
@@ -38,34 +37,35 @@ func (a *Agent) sessions(ctx context.Context) error {
 	})
 }
 
-func (a *Agent) reconnect(ctx context.Context, what string, now <-chan struct{}, connect func(context.Context) error) error {
-	retry := hostproto.NewBackoff(minSessionBackoff, maxSessionBackoff)
-	for ctx.Err() == nil {
-		began := time.Now()
-		err := connect(ctx)
-		if errors.Is(err, ErrCredentialRevoked) {
-			return err
-		}
-		if ctx.Err() == nil {
-			a.waitToReconnect(ctx, what, err, time.Since(began), now, &retry)
-		}
+func (a *Agent) watchSleep(ctx context.Context) {
+	err := serverlink.WatchSleep(ctx, a.clock, func(slept time.Duration) {
+		a.log.Info("resumed from sleep; reconnecting", "slept_seconds", slept.Seconds())
+		a.resumed(ctx)
+	})
+	if ctx.Err() == nil {
+		a.restart(fmt.Errorf("the clock jump watch failed, so a resume would go unseen: %w", err))
 	}
-	return nil
 }
 
-func (a *Agent) waitToReconnect(ctx context.Context, what string, ended error, lasted time.Duration, now <-chan struct{}, retry *hostproto.Backoff) {
-	if lasted > stableConnection {
-		retry.Reset()
+func (a *Agent) resumed(ctx context.Context) {
+	a.conns.Redial(ctx)
+	a.mu.Lock()
+	if a.interruption != nil && !a.interruption.reclaimAt.After(time.Now()) {
+		a.interruption = nil
 	}
-	delay := retry.Next()
-	a.log.Warn(what+" ended", "error", ended, "retry_in", delay)
-	wait := time.NewTimer(delay/2 + rand.N(delay/2+1)) //nolint:gosec // jitter needs no cryptographic randomness
-	defer wait.Stop()
+	out := a.session
+	a.mu.Unlock()
+	signal(a.reconnectNow)
+	signal(a.interruptionNow)
+	if out != nil {
+		out.cancel()
+	}
+}
+
+func signal(ch chan struct{}) {
 	select {
-	case <-ctx.Done():
-	case <-now:
-		retry.Reset()
-	case <-wait.C:
+	case ch <- struct{}{}:
+	default:
 	}
 }
 
@@ -189,11 +189,11 @@ func (a *Agent) hello(running []string) (*hostproto.HostMessage, []*container) {
 		AgentVersion:          a.cfg.Version,
 		Updatable:             a.updatable,
 		RejectedVersion:       readMarker(a.cfg.StateDir, RejectedFile),
-		SleptSeconds:          sleptSince(a.readyReserve, a.bootID, a.clock.gap()).Seconds(),
+		SleptSeconds:          sleptSince(a.readyReserve, a.bootID, a.clock.Gap()).Seconds(),
 		SleepAttemptId:        a.readyReserve.ID,
 		PeerAddress:           a.peerAddress,
-		PodAddress:            a.pods.advertised(),
-		PodCertificate:        a.pods.certificate.Certificate[0],
+		PodAddress:            a.traffic.podAddress(),
+		PodCertificate:        a.pods.identity.Certificate,
 		DatabaseHost:          a.cfg.DatabaseHost,
 		PlatformImages:        a.platform.named,
 		RunningPlatformImages: running,

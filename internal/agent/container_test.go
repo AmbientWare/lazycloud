@@ -17,17 +17,17 @@ import (
 	containertypes "github.com/moby/moby/api/types/container"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/serverlink"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
 func dialHost(t *testing.T, server *hostServer) *grpc.ClientConn {
 	t.Helper()
 	grpcServer, address := server.serve(t, "127.0.0.1:0")
-	conn, err := dialServer(Config{Server: address, ServerPlaintext: true}, server.hostToken)
+	conn, err := serverlink.Server{Address: address, Plaintext: true}.Dial(server.hostToken, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +55,9 @@ func newTestAgent(t *testing.T, server *hostServer, logs io.Writer) (*Agent, *gr
 		drain:      ctx,
 		containers: map[string]*container{},
 	}
+	a.traffic = newTrafficLink(a)
 	var err error
-	if a.pods, err = newPodEndpoint(a, hostproto.NewHostDataClient(conn)); err != nil {
+	if a.pods, err = newPodEndpoint(a); err != nil {
 		t.Fatal(err)
 	}
 	a.goOwned(a.pods.reconcile)
@@ -125,7 +126,7 @@ func TestAnAttemptSentBeforeItsSupervisorsReadyMessageStillRuns(t *testing.T) {
 	c.link.serve()
 	attempt := uuid.NewString()
 	c.dispatch(&hostproto.ClaimedTask{TaskId: uuid.NewString(), AttemptId: attempt})
-	stream, err := linkClient(t, c.link.path).Connect(t.Context())
+	stream, err := linkClient(t, c.link).Connect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +239,7 @@ func TestLinkDeliversEveryCommandAcrossReconnects(t *testing.T) {
 	}
 	l.serve()
 	t.Cleanup(func() { l.close(0) })
-	client := linkClient(t, l.path)
+	client := linkClient(t, l)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	var readers sync.WaitGroup
@@ -296,17 +297,12 @@ func newDatabaseNodeLink(t *testing.T) (*hostView, *container, hostproto.Contain
 	server := newHostServer()
 	c := newTestContainer(t, server)
 	c.link.serve()
-	return server.view, c, linkClient(t, c.link.path)
+	return server.view, c, linkClient(t, c.link)
 }
 
-func linkClient(t *testing.T, path string) hostproto.ContainerLinkClient {
+func linkClient(t *testing.T, l *link) hostproto.ContainerLinkClient {
 	t.Helper()
-	conn, err := grpc.NewClient("unix:"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return hostproto.NewContainerLinkClient(conn)
+	return hostproto.NewContainerLinkClient(testkit.DialUnix(t, filepath.Join(l.dir, linkSocketName)))
 }
 
 func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainer(t *testing.T) {

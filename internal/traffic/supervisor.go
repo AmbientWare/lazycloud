@@ -1,4 +1,4 @@
-package agent
+package traffic
 
 import (
 	"bufio"
@@ -19,11 +19,23 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
 )
 
-const maxPortErrorBytes = 1 << 10
+// The names of a container's sockets in its link directory.
+const (
+	// HTTPSocket and ControlSocket are its supervisor's.
+	HTTPSocket    = "http.sock"
+	ControlSocket = "control.sock"
+	// APISocket is the traffic program's, which serves ContainerTraffic.
+	APISocket = "traffic.sock"
+)
 
-type supervisorDial func(ctx context.Context) (net.Conn, error)
+const (
+	maxIdleRequestConns = 64
+	maxPortErrorBytes   = 1 << 10
+)
 
-func socketTransport(dial supervisorDial) *http.Transport {
+type SupervisorDial func(ctx context.Context) (net.Conn, error)
+
+func SocketTransport(dial SupervisorDial) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dial(ctx)
@@ -34,7 +46,9 @@ func socketTransport(dial supervisorDial) *http.Transport {
 	}
 }
 
-func portTransport(control supervisorDial) *http.Transport {
+// PortTransport sends each request to the port its URL names inside the
+// container whose control socket control dials.
+func PortTransport(control SupervisorDial) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			_, portText, err := net.SplitHostPort(address)
@@ -57,7 +71,7 @@ func portTransport(control supervisorDial) *http.Transport {
 	}
 }
 
-func dialPort(ctx context.Context, control supervisorDial, port int) (*hostproto.BufferedConn, error) {
+func dialPort(ctx context.Context, control SupervisorDial, port int) (*hostproto.BufferedConn, error) {
 	conn, err := control(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reach the supervisor: %w", err)
@@ -88,9 +102,19 @@ func dialPort(ctx context.Context, control supervisorDial, port int) (*hostproto
 	return &hostproto.BufferedConn{Conn: conn, Reader: reader}, nil
 }
 
-func dialSupervisor(ctx context.Context, socket string) (net.Conn, error) {
+// DialSupervisor connects to socket once ready returns. A container could
+// have replaced the socket, so no link is followed. An error is a
+// *net.OpError with Op "dial".
+func DialSupervisor(socket string, ready func(context.Context) error) SupervisorDial {
+	return func(ctx context.Context) (net.Conn, error) { return dialSupervisor(ctx, socket, ready) }
+}
+
+func dialSupervisor(ctx context.Context, socket string, ready func(context.Context) error) (net.Conn, error) {
 	fail := func(err error) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Net: "unix", Addr: &net.UnixAddr{Name: socket, Net: "unix"}, Err: err}
+	}
+	if err := ready(ctx); err != nil {
+		return fail(err)
 	}
 	fd, err := pinSocketWithoutFollowing(socket)
 	if err != nil {

@@ -29,6 +29,10 @@ import (
 // SocketEnv names the agent's ContainerLink socket inside the container.
 const SocketEnv = "LAZYCLOUD_SUPERVISOR_SOCKET"
 
+// TrafficSocketEnv names the socket inside the container on which the host's
+// traffic program serves ContainerTraffic.
+const TrafficSocketEnv = "LAZYCLOUD_TRAFFIC_SOCKET"
+
 // MaxMessageBytes bounds link messages; task inputs and results are at most
 // 16 MiB each.
 const MaxMessageBytes = 64 << 20
@@ -47,6 +51,9 @@ var ErrLoadFailed = errors.New("a runner failed to load the handler")
 type Config struct {
 	// Socket is the agent's ContainerLink socket.
 	Socket string
+	// TrafficSocket is the traffic program's ContainerTraffic socket, which
+	// carries the container API's calls.
+	TrafficSocket string
 	// APISocket is where the container API is served; empty serves none.
 	APISocket string
 	// Reap waits for orphaned processes, which PID 1 must do.
@@ -97,18 +104,16 @@ func Run(ctx context.Context, cfg Config) error {
 		drain:      make(chan struct{}),
 		finishing:  make(chan struct{}),
 	}
-	conn, err := grpc.NewClient("unix:"+cfg.Socket,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithConnectParams(grpc.ConnectParams{
-			Backoff:           backoff.Config{BaseDelay: minBackoff, Multiplier: 1.6, Jitter: 0.2, MaxDelay: maxBackoff},
-			MinConnectTimeout: time.Second,
-		}),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxMessageBytes), grpc.MaxCallSendMsgSize(MaxMessageBytes)),
-	)
+	conn, err := dialHost(cfg.Socket)
 	if err != nil {
-		return fmt.Errorf("create agent link client: %w", err)
+		return err
 	}
 	defer func() { _ = conn.Close() }()
+	traffic, err := dialHost(cfg.TrafficSocket)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = traffic.Close() }()
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -119,7 +124,7 @@ func Run(ctx context.Context, cfg Config) error {
 	client := hostproto.NewContainerLinkClient(conn)
 	if cfg.APISocket != "" {
 		wg.Go(func() {
-			if err := s.serveAPI(runCtx, cfg.APISocket, client); err != nil {
+			if err := s.serveAPI(runCtx, cfg.APISocket, hostproto.NewContainerTrafficClient(traffic)); err != nil {
 				s.log.Error("container API stopped", "error", err)
 			}
 		})
@@ -142,6 +147,21 @@ func Run(ctx context.Context, cfg Config) error {
 		return linkErr
 	}
 	return result
+}
+
+func dialHost(socket string) (*grpc.ClientConn, error) {
+	conn, err := grpc.NewClient("unix:"+socket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff:           backoff.Config{BaseDelay: minBackoff, Multiplier: 1.6, Jitter: 0.2, MaxDelay: maxBackoff},
+			MinConnectTimeout: time.Second,
+		}),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MaxMessageBytes), grpc.MaxCallSendMsgSize(MaxMessageBytes)),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create a client of the host's socket %s: %w", socket, err)
+	}
+	return conn, nil
 }
 
 func (s *Supervisor) work(ctx context.Context, client hostproto.ContainerLinkClient) error {

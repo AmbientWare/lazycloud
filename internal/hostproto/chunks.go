@@ -34,7 +34,7 @@ func SendChunks(r io.Reader, size int, send func([]byte) error) error {
 	}
 }
 
-// ForwardRefusal is the agent's answer that it could not forward an
+// ForwardRefusal is the host's answer that it could not forward an
 // exchange, for the reason kind names.
 func ForwardRefusal(kind ForwardErrorKind, message string) *ForwardUp {
 	return &ForwardUp{Body: &ForwardUp_Error{Error: &ForwardError{Kind: kind, Message: message}}}

@@ -18,10 +18,11 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lazycloud.labels" (list . "cloudflared") | nindent 8 }}
+        {{- include "lazycloud.podLabels" (list . "cloudflared") | nindent 8 }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/cloudflared-config.yaml") . | sha256sum }}
+        checksum/config: {{ include "lazycloud.cloudflaredConfig" . | sha256sum }}
     spec:
+      terminationGracePeriodSeconds: {{ include "lazycloud.tunnelDrainSeconds" . | int | add 10 }}
       automountServiceAccountToken: false
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}

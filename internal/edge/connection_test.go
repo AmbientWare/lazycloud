@@ -3,6 +3,7 @@ package edge
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -17,8 +18,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -277,8 +280,8 @@ func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 		name   string
 		admits bool
 	}{
-		{"to an agent that admits", true},
-		{"to an agent from before admission", false},
+		{"to a host that admits", true},
+		{"to a host from before admission", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -546,6 +549,130 @@ insert into host_data_links (host_id, edge_id, admits) select $1, id, true from 
 	close(host.release)
 	if status, _ := request.next(t, "whose host was changing servers"); status != http.StatusOK {
 		t.Fatalf("a request whose host was changing servers answered %d; want 200", status)
+	}
+}
+
+type hostProgram struct {
+	stop                     context.CancelFunc
+	listenEnded, streamEnded chan struct{}
+}
+
+func (h *boundedHost) program(t *testing.T, e *Edge, id uuid.UUID, name string) *hostProgram {
+	t.Helper()
+	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(id), true })
+	ctx, stop := context.WithCancel(t.Context())
+	p := &hostProgram{stop: stop, listenEnded: make(chan struct{}), streamEnded: make(chan struct{})}
+	listen := &fakeListen{ctx: ctx, registered: make(chan struct{})}
+	go func() {
+		defer close(p.listenEnded)
+		_ = s.Listen(&hostproto.ListenRequest{Id: name}, listen)
+	}()
+	testkit.Receive(t, "the edge registers the program's Listen", listen.registered)
+	go func() {
+		defer close(p.streamEnded)
+		_ = s.Forward(h.named(t, name))
+	}()
+	testkit.Eventually(t, "the program parks a stream", func() bool {
+		e.hosts.mu.Lock()
+		defer e.hosts.mu.Unlock()
+		return slices.ContainsFunc(e.hosts.poolLocked(id).idle, func(p *parkedStream) bool { return p.listen == name })
+	})
+	return p
+}
+
+func (h *boundedHost) named(t *testing.T, listen string) *boundedStream {
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(hostproto.ListenMetadata, listen))
+	return &boundedStream{ctx: ctx, host: h, headed: make(chan struct{}), sent: make(chan struct{})}
+}
+
+// midRenewal holds e's renewal where it has read its hosts and not yet
+// written their links.
+func midRenewal(t *testing.T, pool *pgxpool.Pool, e *Edge) (finish func()) {
+	t.Helper()
+	held, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Rollback(context.WithoutCancel(t.Context())) })
+	if _, err := held.Exec(t.Context(), "lock table hosts in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	renewed := make(chan struct{})
+	go func() {
+		defer close(renewed)
+		e.renew(t.Context())
+	}()
+	testkit.Eventually(t, "the renewal waits to write its hosts' links", func() bool {
+		var waits bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query like '%RestateHostLinks%')`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	})
+	return func() {
+		if err := held.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Receive(t, "the renewal ends", renewed)
+	}
+}
+
+func TestAHostWhoseProgramIsReplacedIsReachedThroughTheNext(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                      string
+		shared, reconnect, renews bool
+	}{
+		{name: "at the server the one before was at", shared: true},
+		{name: "at another server"},
+		{name: "at another server while the one before had to connect again", reconnect: true},
+		{name: "at another server while the one before renews its registration", renews: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			first := servingEdge(t, pool)
+			second := first
+			if !row.shared {
+				second = servingEdge(t, pool)
+			}
+			host := newBoundedHost()
+			close(host.release)
+			before := host.program(t, first, hostID, "before")
+			next := host.program(t, second, hostID, "next")
+			if row.reconnect {
+				before.stop()
+				testkit.Receive(t, "the program before loses its connection", before.listenEnded)
+				first = servingEdge(t, pool)
+				before = host.program(t, first, hostID, "before")
+			}
+			finishRenewal := func() {}
+			if row.renews {
+				finishRenewal = midRenewal(t, pool, first)
+			}
+			before.stop()
+			testkit.Receive(t, "the Listen of the program before ends", before.listenEnded)
+			finishRenewal()
+			testkit.Receive(t, "the idle stream of the program before ends with its Listen", before.streamEnded)
+			select {
+			case <-next.streamEnded:
+				t.Fatal("the next program's idle stream ended with the Listen of the one before")
+			default:
+			}
+			if !linked(t, pool, hostID, second) {
+				t.Fatal("no other server finds the host at the one its next program listens at")
+			}
+			answered(t, calling(t, servingEdge(t, pool), "/"), http.StatusOK, "as the host's program was replaced "+row.name)
+			late := make(chan struct{})
+			go func() {
+				defer close(late)
+				_ = first.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(hostID), true }).Forward(host.named(t, "before"))
+			}()
+			testkit.Receive(t, "a stream that names a Listen that ended ends at once", late)
+		})
 	}
 }
 

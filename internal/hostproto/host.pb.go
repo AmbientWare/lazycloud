@@ -1228,7 +1228,7 @@ func (x *PodConnections) GetContainerIds() []string {
 	return nil
 }
 
-// Traces is spans of the host's agent and snapshotter: one OTLP
+// Traces is spans of the host's own programs: one OTLP
 // ExportTraceServiceRequest, protobuf-encoded. The server marks each
 // resource with the host and forwards it to its collector.
 type Traces struct {
@@ -1563,11 +1563,10 @@ type Hello struct {
 	// The private address other hosts of the region reach the host's volume
 	// cache on, as host:port; empty when the host serves none.
 	PeerAddress string `protobuf:"bytes,74,opt,name=peer_address,json=peerAddress,proto3" json:"peer_address,omitempty"`
-	// Where the agent accepts pod connections from other hosts of the region,
+	// Where the host accepts pod connections from other hosts of the region,
 	// as host:port; empty when it accepts none.
 	PodAddress string `protobuf:"bytes,75,opt,name=pod_address,json=podAddress,proto3" json:"pod_address,omitempty"`
-	// The certificate the agent presents there, in DER, which it makes anew
-	// each time it starts.
+	// The certificate the host presents there, in DER.
 	PodCertificate []byte `protobuf:"bytes,76,opt,name=pod_certificate,json=podCertificate,proto3" json:"pod_certificate,omitempty"`
 	// The images the agent runs on its own, such as its image builder and
 	// volume mount image, by digest. The server answers with PlatformImages.
@@ -2897,7 +2896,7 @@ type InternalNetworks struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Networks []*InternalNetwork     `protobuf:"bytes,1,rep,name=networks,proto3" json:"networks,omitempty"`
 	// The Ed25519 public key that verifies the tickets of pod connections
-	// other hosts' agents open to this one.
+	// other hosts open to this one.
 	TicketKey     []byte `protobuf:"bytes,2,opt,name=ticket_key,json=ticketKey,proto3" json:"ticket_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3006,7 +3005,7 @@ type InternalPod struct {
 	// The name containers resolve, such as web.shop.internal.
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// The address the name resolves to in every container of the workspace.
-	// It routes nowhere: the host's agent takes connections to it.
+	// It routes nowhere: the host's traffic program takes connections to it.
 	Address       string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -8240,7 +8239,7 @@ func (x *APIRequest) GetBody() []byte {
 
 type APIRequestHead struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Set by the agent, which knows the container from the link socket.
+	// Set by the host, which knows the container from the socket it calls on.
 	ContainerId string `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	Method      string `protobuf:"bytes,2,opt,name=method,proto3" json:"method,omitempty"`
 	// The request target: path and query.

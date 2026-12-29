@@ -28,6 +28,8 @@ import (
 
 const maxPublishes = 2
 
+const maxControlErrorBytes = 1 << 10
+
 const unlimitedDiskArchiveBytes = 64 << 30
 
 func (a *Agent) publishFilesystem(request *hostproto.PublishFilesystem) {
@@ -94,7 +96,7 @@ func (a *Agent) pushFilesystem(ctx context.Context, request *hostproto.PublishFi
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, maxPortErrorBytes))
+		body, _ := io.ReadAll(io.LimitReader(response.Body, maxControlErrorBytes))
 		return "", "", fmt.Errorf("read the container's filesystem: %s %s", response.Status, strings.TrimSpace(string(body)))
 	}
 

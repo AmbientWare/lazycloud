@@ -25,9 +25,9 @@ type fakeClock struct {
 
 func newFakeClock() *fakeClock { return &fakeClock{jumps: make(chan struct{})} }
 
-func (c *fakeClock) gap() time.Duration { return time.Duration(c.gapNanos.Load()) }
+func (c *fakeClock) Gap() time.Duration { return time.Duration(c.gapNanos.Load()) }
 
-func (c *fakeClock) jumped(ctx context.Context) error {
+func (c *fakeClock) Jumped(ctx context.Context) error {
 	select {
 	case <-c.jumps:
 		return nil
@@ -36,7 +36,7 @@ func (c *fakeClock) jumped(ctx context.Context) error {
 	}
 }
 
-func (*fakeClock) close() error { return nil }
+func (*fakeClock) Close() error { return nil }
 
 func (c *fakeClock) sleep(t *testing.T, d time.Duration) {
 	t.Helper()
@@ -105,6 +105,7 @@ func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 
 	s.end()
 	e.session()
+	fresh := e.lastSessionRetry()
 	clock.sleep(t, 42*time.Second)
 	s = e.session()
 	if got := s.hello.GetSleepAttemptId(); got != attempt {
@@ -116,8 +117,8 @@ func TestAgentReconnectsAndReportsTheSleepAfterAResume(t *testing.T) {
 	// Only a reconnect that skipped its wait starts the backoff over.
 	s.end()
 	e.session()
-	if got := e.lastSessionRetry(); got != minSessionBackoff.String() {
-		t.Fatalf("the session after a resume ended with a retry in %s, want %s: the resume waited out its backoff", got, minSessionBackoff)
+	if got := e.lastSessionRetry(); fresh == "" || got != fresh {
+		t.Fatalf("the session after a resume ended with a retry in %s, want %s as the first did: the resume waited out its backoff", got, fresh)
 	}
 
 	a.stop()

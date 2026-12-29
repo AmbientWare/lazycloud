@@ -29,6 +29,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
 const (
@@ -63,7 +64,6 @@ type container struct {
 	runtime        containerRuntime
 	logs           *logBatcher[*hostproto.LogLine]
 	http           *hostproto.HttpServing
-	requests       *http.Transport
 	pod            *hostproto.PodProcess
 	docker         bool
 	checkpointable bool
@@ -109,7 +109,7 @@ type container struct {
 	lost             reason
 	link             *link
 	away             *supervisorAway
-	supervisorAdmits bool
+	supervisorAdmits *bool
 	claiming         bool
 	isBuild          bool
 
@@ -121,14 +121,15 @@ type container struct {
 	usage           atomic.Pointer[usageSource]
 	podNetwork      atomic.Pointer[podNetwork]
 	networkEndpoint atomic.Pointer[containerEndpoint]
-	storage         storageForwards
+	storage         traffic.StorageForwards
 }
 
 func dockerName(container string) string { return "lazycloud-" + container }
 
 type attemptTrace struct {
-	task string
-	span trace.Span
+	task        string
+	span        trace.Span
+	traceparent *string
 }
 
 func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostproto.HttpServing, phase hostproto.ContainerPhase) *container {
@@ -149,11 +150,9 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 	}
 	c.firstServed = make(chan struct{})
 	c.served = sync.OnceFunc(func() { close(c.firstServed) })
-	if httpServing != nil {
-		c.requests = socketTransport(c.dialer(httpSocketName))
-	}
-	c.control = socketTransport(c.dialer(controlSocketName))
-	c.ports = portTransport(c.dialer(controlSocketName))
+	controlSocket := traffic.DialSupervisor(filepath.Join(c.linkDir(), traffic.ControlSocket), c.awaitSupervisor)
+	c.control = traffic.SocketTransport(controlSocket)
+	c.ports = traffic.PortTransport(controlSocket)
 	c.work, c.cancelWork = context.WithCancel(a.ctx)
 	c.claims, c.cancelClaims = context.WithCancel(c.work)
 	c.logs = containerLogs(a.payload, id, c.log)
@@ -205,7 +204,7 @@ func (c *container) configure() *hostproto.Configure {
 	c.mu.Unlock()
 	if c.http != nil {
 		configure.Http = c.http
-		configure.HttpSocket = containerLinkDir + "/" + httpSocketName
+		configure.HttpSocket = containerLinkDir + "/" + traffic.HTTPSocket
 	}
 	return configure
 }
@@ -244,12 +243,6 @@ func (c *container) startingOrBuilding() bool {
 	defer c.mu.Unlock()
 	starting := c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_PREPARING || c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_STARTING
 	return starting || c.isBuild && c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_EXITED
-}
-
-func (c *container) relinking() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_STARTING
 }
 
 func (c *container) reachable() bool {
@@ -371,7 +364,7 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 		return err
 	}
 	if !c.a.cfg.DatabaseHost {
-		if c.storage, err = parseStorageForwards(spec.GetStorageEndpoints()); err != nil {
+		if c.storage, err = traffic.ParseStorageForwards(spec.GetStorageEndpoints()); err != nil {
 			return err
 		}
 	}
@@ -477,6 +470,9 @@ func (c *container) prepare(ctx context.Context, spec *hostproto.StartContainer)
 	c.mu.Lock()
 	c.link = l
 	c.mu.Unlock()
+	if err := c.a.traffic.apply(ctx); err != nil {
+		return failing(err, networkNotSetUp)
+	}
 	var slice string
 	var binds []mount.Mount
 	err = telemetry.Step(ctx, "agent.volumes", func(ctx context.Context) error {
@@ -615,6 +611,7 @@ func (c *container) watch(ctx context.Context) {
 
 func (c *container) observeExit(ctx context.Context) {
 	close(c.gone)
+	c.a.traffic.changed()
 	state, inspectErr := c.a.exitState(ctx, c.dockerName())
 	c.mu.Lock()
 	l := c.link
@@ -713,6 +710,7 @@ func (c *container) exited(exit *hostproto.ContainerExit) {
 	}
 	c.a.goOwned(func(ctx context.Context) { c.a.layers.release(ctx, c.log, c.id) })
 	c.cancelWork()
+	c.a.traffic.changed()
 	c.a.pods.detach(c)
 	if l != nil {
 		l.close(0)
@@ -733,9 +731,6 @@ func (c *container) cleanup(ctx context.Context) {
 	}
 	c.cleaned = true
 	c.mu.Unlock()
-	if c.requests != nil {
-		c.requests.CloseIdleConnections()
-	}
 	c.control.CloseIdleConnections()
 	c.ports.CloseIdleConnections()
 	if err := c.a.removeContainer(ctx, c.dockerName()); err != nil {
@@ -805,12 +800,6 @@ func (c *container) hasExited() bool {
 
 func (c *container) goWork(fn func(context.Context)) {
 	c.a.work.Go(func() { fn(c.work) })
-}
-
-func (c *container) servesHTTP() (serves, supervisorAdmits bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.http != nil && c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_READY, c.supervisorAdmits
 }
 
 func (c *container) isStopping() bool {
@@ -925,7 +914,7 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	uncancelled := c.attempts.reconcile(ready, c.link.unreadAttempts(), now)
 	running := len(c.attempts.running())
 	changed := c.phase != hostproto.ContainerPhase_CONTAINER_PHASE_READY
-	c.phase, c.supervisorAdmits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, ready.GetAdmits()
+	c.phase, c.supervisorAdmits = hostproto.ContainerPhase_CONTAINER_PHASE_READY, new(ready.GetAdmits())
 	if c.away != nil && c.away.linkStopped && c.away.err == nil {
 		close(c.away.back)
 		c.away = nil
@@ -943,6 +932,7 @@ func (c *container) onReady(ctx context.Context, ready *hostproto.SlotsReady) {
 	c.claiming = c.claiming || startClaims
 	created := c.created
 	c.mu.Unlock()
+	c.a.traffic.changed()
 	if span != nil {
 		_, runtime := telemetry.Start(trace.ContextWithSpan(ctx, span), "agent.runtime", trace.WithTimestamp(created))
 		runtime.End()
@@ -1001,26 +991,32 @@ func (c *container) claimLoop(ctx context.Context) {
 		}
 		retry.Reset()
 		for _, task := range response.GetTasks() {
-			c.dispatch(task)
+			c.dispatch(task) //nolint:contextcheck // an attempt outlives the claims that brought it
 		}
 	}
 }
 
 func (c *container) dispatch(task *hostproto.ClaimedTask) {
+	if c.runClaimed(task) {
+		c.a.traffic.changed()
+	}
+}
+
+func (c *container) runClaimed(task *hostproto.ClaimedTask) (traced bool) {
 	attempt := task.GetAttemptId()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.phase == hostproto.ContainerPhase_CONTAINER_PHASE_EXITED {
-		return
+		return false
 	}
 	if !c.attempts.claim(attempt, time.Now()) {
 		c.log.Info("dropping claimed attempt that was already cancelled", "attempt_id", attempt)
-		return
+		return false
 	}
-	_, span := telemetry.StartIn(c.work, c.a.tracer(), task.GetTraceparent(), "attempt", trace.WithAttributes( // Completion or cancel ends it.
+	ctx, span := telemetry.StartIn(c.work, c.a.tracer(), task.GetTraceparent(), "attempt", trace.WithAttributes(
 		telemetry.Task(task.GetTaskId()), attribute.String("lazycloud."+telemetry.KeyAttempt, attempt),
 		telemetry.Container(c.id), telemetry.Host(c.a.identity.HostID)))
-	c.traces[attempt] = attemptTrace{task: task.GetTaskId(), span: span}
+	c.traces[attempt] = attemptTrace{task: task.GetTaskId(), span: span, traceparent: telemetry.StoredTraceParent(ctx)}
 	c.link.enqueue(&hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Run{Run: &hostproto.RunAttempt{
 		TaskId:        task.GetTaskId(),
 		AttemptId:     attempt,
@@ -1033,6 +1029,7 @@ func (c *container) dispatch(task *hostproto.ClaimedTask) {
 		ParentTaskId:  task.GetParentTaskId(),
 		Dependencies:  task.GetDependencies(),
 	}}})
+	return c.traces[attempt].traceparent != nil
 }
 
 func cancelSlot(attempt string) *hostproto.SupervisorCommand {

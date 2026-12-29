@@ -8,8 +8,8 @@ is done. There is an SDK for Python and one for Go. User documentation lives in
 
 ## Layout
 
-- `cmd/` and `internal/`: the Go server, scheduler, host agent, snapshotter
-  and in-container supervisor, one package per owner.
+- `cmd/` and `internal/`: the Go server, scheduler, host agent, snapshotter,
+  traffic program and in-container supervisor, one package per owner.
 - `contracts/`: the public OpenAPI document, the host protocol, the local
   runner protocol and the image layer format. Go, Python and TypeScript
   bindings are generated from them.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
 const (
@@ -39,10 +40,10 @@ type linkInputs struct {
 type link struct {
 	hostproto.UnimplementedContainerLinkServer
 	linkInputs
-	path     string
+	dir      string
 	listener net.Listener
 	server   *grpc.Server
-	apiCalls chan struct{}
+	api      *traffic.APIRelay
 	// turn is held by the stream whose messages are being handled, so what a
 	// replaced stream said never lands after what its successor said.
 	turn chan struct{}
@@ -69,7 +70,7 @@ func listenLink(ctx context.Context, dir string, inputs linkInputs) (*link, erro
 	} else if err := os.Chmod(dir, anyUserLinkDirMode); err != nil {
 		return nil, fmt.Errorf("chmod link directory: %w", err)
 	}
-	l := &link{linkInputs: inputs, path: filepath.Join(dir, linkSocketName), apiCalls: make(chan struct{}, maxContainerAPICalls), turn: make(chan struct{}, 1)}
+	l := &link{linkInputs: inputs, dir: dir, api: traffic.NewAPIRelay(inputs.container, inputs.payload, inputs.taskContext), turn: make(chan struct{}, 1)}
 	listener, err := l.listen(ctx)
 	if err != nil {
 		return nil, err
@@ -79,38 +80,16 @@ func listenLink(ctx context.Context, dir string, inputs linkInputs) (*link, erro
 }
 
 func (l *link) listen(ctx context.Context) (net.Listener, error) {
-	if err := os.Remove(l.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("remove stale link socket: %w", err)
-	}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "unix", l.path)
-	if err != nil {
-		return nil, fmt.Errorf("listen on link socket: %w", err)
-	}
-	if err := l.admit(); err != nil {
-		_ = listener.Close()
-		return nil, err
-	}
-	return listener, nil
+	return traffic.ListenInLinkDir(ctx, l.dir, linkSocketName, l.database)
 }
 
-func (l *link) admit() error {
-	root, err := os.OpenRoot(filepath.Dir(l.path))
-	if err != nil {
-		return fmt.Errorf("open link directory: %w", err)
+func (l *link) removeSocket() {
+	if err := os.Remove(filepath.Join(l.dir, linkSocketName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		l.log.Warn("removing the link socket failed", "error", err)
 	}
-	defer func() { _ = root.Close() }()
-	mode := hostproto.AnyUserSocketMode
-	if l.database {
-		mode = 0o600
-		if err := root.Lchown(linkSocketName, int(hostproto.DatabaseRemapRoot), int(hostproto.DatabaseRemapRoot)); err != nil {
-			return fmt.Errorf("chown link socket: %w", err)
-		}
-	}
-	if err := root.Chmod(linkSocketName, mode); err != nil {
-		return fmt.Errorf("chmod link socket: %w", err)
-	}
-	return nil
 }
+
+func (l *link) API(stream hostproto.ContainerLink_APIServer) error { return l.api.API(stream) }
 
 func mountDatabaseLinkDir(dir string) error {
 	var at, parent unix.Stat_t
@@ -156,6 +135,8 @@ func (l *link) pause() {
 	l.mu.Unlock()
 	if serving {
 		server.Stop()
+		l.api.Wait()
+		l.removeSocket()
 	}
 }
 
@@ -221,7 +202,8 @@ func (l *link) close(timeout time.Duration) {
 	}
 	timer.Stop()
 	l.goroutines.Wait()
-	_ = os.Remove(l.path)
+	l.api.Wait()
+	l.removeSocket()
 }
 
 func (l *link) enqueue(command *hostproto.SupervisorCommand) {

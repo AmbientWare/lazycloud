@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package lazycloud.host.v1;
+
+import "host/v1/host.proto";
+
+option go_package = "github.com/AmbientWare/lazycloud/internal/hostproto";
+
+// TrafficControl is how a host's agent directs the traffic program, which
+// carries the host's requests, pod connections, storage connections and
+// container API calls. The program runs beside the agent and outlives it, so
+// an agent restart cuts none of them. Another build of the program takes over
+// by running beside the old one, which finishes what it holds. The program
+// serves this on a Unix socket only root reaches.
+service TrafficControl {
+  // Attach carries the agent's whole state each time it changes, and the
+  // program's own, the first at once. A later Attach ends an earlier one.
+  rpc Attach(stream TrafficState) returns (stream TrafficReport);
+}
+
+// TrafficState is everything the program knows from the agent. What an agent
+// that has just started does not know yet is absent, and what the program was
+// last told holds, but for a task's trace.
+message TrafficState {
+  // Rises with each state of an Attach and is never 0.
+  int64 revision = 1;
+  // Every container that runs on the host. One that is missing is gone.
+  repeated TrafficContainer containers = 2;
+  InternalNetworks networks = 3;
+  // Take no request, API call or connection from another host, and end once
+  // everything open has ended.
+  bool finish = 4;
+  // Another program serves the containers' API sockets.
+  bool superseded = 5;
+}
+
+message TrafficContainer {
+  string container_id = 1;
+  // The container's address on the container bridge.
+  optional string address = 2;
+  // As StartContainer.storage_endpoints.
+  repeated string storage_endpoints = 3;
+  // As SlotsReady.admits.
+  optional bool admits = 4;
+  // The supervisor closed its sockets for a checkpoint. No socket of the host
+  // stays open to the container and what is for it waits.
+  bool away = 5;
+  // The traceparent of each sampled task the container runs, by task id. The
+  // task's API calls belong to that trace.
+  map<string, string> traceparents = 6;
+  // The container's root is the host's DatabaseRemapRoot.
+  bool database = 7;
+}
+
+message TrafficReport {
+  // Names the program and the configuration it runs with, as the agent that
+  // started it did.
+  string build = 1;
+  // The newest revision of this Attach that holds.
+  int64 applied = 2;
+  // Where on the container bridge's gateway the program takes the pod and
+  // storage connections the host redirects to it.
+  int32 port = 3;
+  // Where other hosts reach this host's pods, as host:port. Empty when they
+  // reach them only through the server.
+  string pod_address = 4;
+  // The server gives requests to this program.
+  bool listening = 5;
+  // The containers with a pod connection open.
+  repeated string used_pods = 6;
+  // The containers that have served a request or a pod connection.
+  repeated string served = 7;
+  bool finishing = 8;
+  // Another program serves the containers' API sockets, for good.
+  bool superseded = 9;
+}

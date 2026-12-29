@@ -20,6 +20,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 func onlyAddress(address netip.Addr) *net.IPNet {
@@ -175,6 +176,12 @@ print("platform at", socket.gethostbyname("platform.store.test"), flush=True)
 print("platform stored", put("platform.store.test", "platform.store.test"), flush=True)
 print("workspace stored", put("workspace.store.test", "workspace.store.test"), flush=True)
 print("customer through the forward", put(os.environ["FORWARD_ADDRESS"], "customer.store.test"), flush=True)
+with socket.create_connection((os.environ["FORWARD_ADDRESS"], port), timeout=10) as plain:
+    plain.sendall(b"PUT /object HTTP/1.1\r\nHost: platform.store.test\r\nContent-Length: 0\r\n\r\n")
+    try:
+        print("a connection that names no host got", plain.recv(1), flush=True)
+    except OSError:
+        pass
 udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 for _ in range(10):
     udp.sendto(b"x" * 1000, (os.environ["STORE_ADDRESS"], 9))
@@ -190,7 +197,7 @@ func TestWhatAContainerSendsThePlatformsStorageIsCarriedByItsHostAndCountedOnlyW
 	const platform, workspace, customer = "platform.store.test", "workspace.store.test", "customer.store.test"
 	address := netip.MustParseAddr("203.0.113.200")
 	listener := awayListener(t, address, netip.MustParseAddr("203.0.113.201"))
-	certificate, requests := tlsStore(t, listener, platform, workspace, customer)
+	certificate, requests := traffictest.TLSStore(t, listener, platform, workspace, customer)
 	_, port, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -230,7 +237,7 @@ func TestWhatAContainerSendsThePlatformsStorageIsCarriedByItsHostAndCountedOnlyW
 					t.Fatalf("the container wrote %q; want %q in it", log, want)
 				}
 			}
-			if got, want := requests()[before:], []storeRequest{{name: platform, bytes: sent}, {name: workspace, bytes: sent}}; !slices.Equal(got, want) {
+			if got, want := requests()[before:], []traffictest.StoreRequest{{Name: platform, Bytes: sent}, {Name: workspace, Bytes: sent}}; !slices.Equal(got, want) {
 				t.Fatalf("the store answered %v; want %v", got, want)
 			}
 			testkit.Eventually(t, "the counter of "+id+" holds only the datagrams it sent past the forward", func() bool {
@@ -258,8 +265,8 @@ func TestOnlyAContainerStartedWithAStoreAtAnAddressOfItsHostReachesThatPortOfIt(
 	first := e.startAgent()
 	session := e.session()
 	gateway := netip.AddrPortFrom(e.bridgeGateway(t), 0).String()
-	store, _ := echoListener(t, "tcp4", gateway)
-	other, _ := echoListener(t, "tcp4", gateway)
+	store, _ := traffictest.EchoListener(t, "tcp4", gateway)
+	other, _ := traffictest.EchoListener(t, "tcp4", gateway)
 	with := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
 	with.GetStart().StorageEndpoints = []string{store}
 	without := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
@@ -278,8 +285,8 @@ func TestOnlyAContainerStartedWithAStoreAtAnAddressOfItsHostReachesThatPortOfIt(
 		t.Fatalf("the container started without the store printed %q; want both of the host's ports refused", got)
 	}
 	first.stop()
-	if got := reached(with, "away"); got != "away refused refused" {
-		t.Fatalf("with its agent away the container printed %q; want both of the host's ports refused", got)
+	if got := reached(with, "away"); got != "away open refused" {
+		t.Fatalf("with its agent away the container printed %q; want the store open and the host's other port refused", got)
 	}
 	e.startAgent()
 	e.session()
@@ -296,7 +303,7 @@ func TestNetworkPolicyWithAnAllowListStillReachesThePlatformsStorageAndABlockRea
 	const platform = "policy.store.test"
 	address := netip.MustParseAddr("203.0.113.202")
 	listener := awayListener(t, address, netip.MustParseAddr("203.0.113.203"))
-	certificate, requests := tlsStore(t, listener, platform)
+	certificate, requests := traffictest.TLSStore(t, listener, platform)
 	_, port, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -325,7 +332,7 @@ signal.pause()
 	if log := e.server.containerLog(blocked); strings.Contains(log, "platform stored "+strconv.Itoa(sent)) {
 		t.Fatalf("a container with no network wrote %q", log)
 	}
-	if got, want := requests(), []storeRequest{{name: platform, bytes: sent}}; !slices.Equal(got, want) {
+	if got, want := requests(), []traffictest.StoreRequest{{Name: platform, Bytes: sent}}; !slices.Equal(got, want) {
 		t.Fatalf("the store answered %v; want %v", got, want)
 	}
 }

@@ -111,13 +111,16 @@ func (h *boundedHost) connect(t *testing.T, pool *pgxpool.Pool, e *Edge, id uuid
 		_ = s.Listen(&hostproto.ListenRequest{Admits: h.admits}, &fakeListen{ctx: t.Context(), streamsWanted: h.streamsWanted})
 	}()
 	t.Cleanup(func() { <-listening })
-	testkit.Eventually(t, "the edge records the host's data connection", func() bool {
-		var linked bool
-		if err := pool.QueryRow(t.Context(), `select exists (select 1 from host_data_links where host_id = $1 and edge_id = $2)`, id, e.id).Scan(&linked); err != nil {
-			t.Fatal(err)
-		}
-		return linked
-	})
+	testkit.Eventually(t, "the edge records the host's data connection", func() bool { return linked(t, pool, id, e) })
+}
+
+func linked(t *testing.T, pool *pgxpool.Pool, host uuid.UUID, e *Edge) bool {
+	t.Helper()
+	var linked bool
+	if err := pool.QueryRow(t.Context(), `select exists (select 1 from host_data_links where host_id = $1 and edge_id = $2)`, host, e.id).Scan(&linked); err != nil {
+		t.Fatal(err)
+	}
+	return linked
 }
 
 type hostAnswer string
@@ -179,7 +182,7 @@ func (s *boundedStream) Send(down *hostproto.ForwardDown) error {
 		hostproto.HeadersIn(headers, request.GetHeaders())
 		s.host.heads = append(s.host.heads, headers)
 		if s.held && !s.host.admits {
-			s.host.breakLocked("it held the body of a request to an agent that does not admit")
+			s.host.breakLocked("it held the body of a request to a host that does not admit")
 		}
 		if s.admitted = !s.host.serving[s.container]; s.admitted {
 			s.host.serving[s.container] = true
@@ -390,14 +393,14 @@ func TestARequestWaitingForARestartingAgentIsServedThroughTheEdgeItReconnectsTo(
 	first, second := servingEdge(t, pool), servingEdge(t, pool)
 
 	waiting := calling(t, first, "/")
-	testkit.Eventually(t, "the request waits for the host's agent", func() bool {
+	testkit.Eventually(t, "the request waits for the host", func() bool {
 		first.hosts.mu.Lock()
 		defer first.hosts.mu.Unlock()
 		pool := first.hosts.hosts[hostID]
 		return pool != nil && pool.waiting > 0
 	})
 	newBoundedHost().connect(t, pool, second, hostID, 2)
-	answered(t, waiting, http.StatusOK, "whose host's agent connected to another edge")
+	answered(t, waiting, http.StatusOK, "whose host connected to another edge")
 }
 
 func TestMaxPendingTasksCountsTheRequestsWaitingAtEveryEdge(t *testing.T) {
@@ -436,8 +439,8 @@ func TestARequestRefusedByAnOlderAgentOrContainerWaitsAndArrivesWhole(t *testing
 		name                  string
 		admits, oldContainers bool
 	}{
-		{"an agent that does not admit", false, false},
-		{"a container that refuses after its agent admitted", true, true},
+		{"a host that does not admit", false, false},
+		{"a container that refuses after its host admitted", true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

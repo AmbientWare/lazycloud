@@ -28,26 +28,32 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// HostData carries workload traffic between the edge and a host's agent. The
-// agent dials out on its own connection, separate from the control session,
-// so request bodies never delay commands or presence, and every call carries
-// `authorization: Bearer <host token>` metadata.
+// HostData carries workload traffic between the edge and a host's traffic
+// program, called the host here. The host dials out on its own connection,
+// separate from the control session, so request bodies never delay commands
+// or presence, and every call carries `authorization: Bearer <host token>`
+// metadata.
 //
-// The agent opens Forward streams in advance. Each waits idle until the edge
+// The host opens Forward streams in advance. Each waits idle until the edge
 // sends a RequestHead on it, so a request costs no extra round trip. The
 // edge asks for more idle streams on Listen when it has none.
 type HostDataClient interface {
-	// Listen registers the agent with the edge for as long as it stays open.
+	// Listen registers the host with the edge for as long as it stays open.
+	// The edge sends its response header once it has. A host may hold several
+	// open, as while one build of its traffic program replaces another.
 	Listen(ctx context.Context, in *ListenRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ListenEvent], error)
 	// Forward carries one request and its response. Bodies stream in both
-	// directions under gRPC's per-stream flow control.
+	// directions under gRPC's per-stream flow control. Its `lazycloud-listen`
+	// metadata names the Listen it belongs to, and the edge ends it, idle, once
+	// that Listen is not open. A host that ends its Listen first and waits for
+	// its idle streams to end therefore loses no request.
 	Forward(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ForwardUp, ForwardDown], error)
 	// ConnectPod opens one connection from a container on the host to a pod
 	// port of the container's workspace. The edge wakes the pod, holds one of
 	// its containers until the call ends and answers with the route. The
-	// agent then reaches the route's host itself and ends the call, after
-	// which that host's agent reports the pod in use, or it sends relay and
-	// the bytes travel on the call.
+	// calling host then reaches the route's host itself and ends the call,
+	// after which that host reports the pod in use, or it sends relay and the
+	// bytes travel on the call.
 	ConnectPod(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PodConnectUp, PodConnectDown], error)
 }
 
@@ -108,26 +114,32 @@ type HostData_ConnectPodClient = grpc.BidiStreamingClient[PodConnectUp, PodConne
 // All implementations must embed UnimplementedHostDataServer
 // for forward compatibility.
 //
-// HostData carries workload traffic between the edge and a host's agent. The
-// agent dials out on its own connection, separate from the control session,
-// so request bodies never delay commands or presence, and every call carries
-// `authorization: Bearer <host token>` metadata.
+// HostData carries workload traffic between the edge and a host's traffic
+// program, called the host here. The host dials out on its own connection,
+// separate from the control session, so request bodies never delay commands
+// or presence, and every call carries `authorization: Bearer <host token>`
+// metadata.
 //
-// The agent opens Forward streams in advance. Each waits idle until the edge
+// The host opens Forward streams in advance. Each waits idle until the edge
 // sends a RequestHead on it, so a request costs no extra round trip. The
 // edge asks for more idle streams on Listen when it has none.
 type HostDataServer interface {
-	// Listen registers the agent with the edge for as long as it stays open.
+	// Listen registers the host with the edge for as long as it stays open.
+	// The edge sends its response header once it has. A host may hold several
+	// open, as while one build of its traffic program replaces another.
 	Listen(*ListenRequest, grpc.ServerStreamingServer[ListenEvent]) error
 	// Forward carries one request and its response. Bodies stream in both
-	// directions under gRPC's per-stream flow control.
+	// directions under gRPC's per-stream flow control. Its `lazycloud-listen`
+	// metadata names the Listen it belongs to, and the edge ends it, idle, once
+	// that Listen is not open. A host that ends its Listen first and waits for
+	// its idle streams to end therefore loses no request.
 	Forward(grpc.BidiStreamingServer[ForwardUp, ForwardDown]) error
 	// ConnectPod opens one connection from a container on the host to a pod
 	// port of the container's workspace. The edge wakes the pod, holds one of
 	// its containers until the call ends and answers with the route. The
-	// agent then reaches the route's host itself and ends the call, after
-	// which that host's agent reports the pod in use, or it sends relay and
-	// the bytes travel on the call.
+	// calling host then reaches the route's host itself and ends the call,
+	// after which that host reports the pod in use, or it sends relay and the
+	// bytes travel on the call.
 	ConnectPod(grpc.BidiStreamingServer[PodConnectUp, PodConnectDown]) error
 	mustEmbedUnimplementedHostDataServer()
 }

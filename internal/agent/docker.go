@@ -24,6 +24,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
 const (
@@ -34,6 +35,7 @@ const (
 	labelHTTPKind        = "lazycloud.http-kind"
 	labelHTTPConcurrency = "lazycloud.http-concurrency"
 	labelRuntime         = "lazycloud.runtime"
+	labelStorage         = "lazycloud.storage"
 )
 
 func (a *Agent) hostLabels() map[string]string {
@@ -68,13 +70,6 @@ const pidsLimit = 4096
 const hostUserNamespace containertypes.UsernsMode = "host"
 
 const (
-	// relinkWait outlasts the longest a supervisor waits between attempts
-	// to link to the agent.
-	relinkWait = 3 * time.Second
-	relinkPoll = 10 * time.Millisecond
-)
-
-const (
 	runtimeRunc        = "runc"
 	runtimeRunsc       = "runsc"
 	runtimeRunscDocker = "runsc-docker"
@@ -104,6 +99,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	}
 	env = append(env,
 		supervisor.SocketEnv+"="+containerLinkDir+"/"+linkSocketName,
+		supervisor.TrafficSocketEnv+"="+containerLinkDir+"/"+traffic.APISocket,
 		supervisor.APISocketEnv+"="+containerAPISocket,
 		"LAZYCLOUD_WORKSPACE="+spec.GetWorkspace(),
 		"WORKSPACE_NAME="+spec.GetWorkspace(),
@@ -125,7 +121,7 @@ func (a *Agent) createAndStart(ctx context.Context, c *container, spec *hostprot
 	}
 	labels[labelRuntime] = string(runtimeLabel)
 	if len(c.storage) > 0 {
-		labels[labelStorage] = strings.Join(c.storage.endpoints(), ",")
+		labels[labelStorage] = strings.Join(c.storage.Endpoints(), ",")
 	}
 	if len(gpus) > 0 {
 		labels[labelGPUs] = strings.Join(gpus, ",")
@@ -332,10 +328,10 @@ func (a *Agent) hostContainers(ctx context.Context, all bool) ([]containertypes.
 	return list.Items, nil
 }
 
-func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
+func (a *Agent) adopt(ctx context.Context) error {
 	list, err := a.hostContainers(ctx, true)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var holders []containertypes.Summary
 	var adopted []*container
@@ -348,7 +344,7 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			continue
 		case kindNetfilter:
 			if err := a.removeContainer(ctx, summary.ID); err != nil {
-				return nil, err
+				return err
 			}
 			continue
 		}
@@ -367,13 +363,13 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 			}
 			c.adoptChanges()
 			if endpoints := summary.Labels[labelStorage]; endpoints != "" {
-				if c.storage, err = parseStorageForwards(strings.Split(endpoints, ",")); err != nil {
+				if c.storage, err = traffic.ParseStorageForwards(strings.Split(endpoints, ",")); err != nil {
 					c.log.Error("the container reaches the platform's storage through no forward", "error", err)
 				}
 			}
 			l, err := c.listenLink(ctx)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			c.link, c.started = l, true
 			a.gpus.hold(c.id, parseGPULabel(summary.Labels[labelGPUs]))
@@ -418,47 +414,36 @@ func (a *Agent) adopt(ctx context.Context) ([]*container, error) {
 		}
 		held.Wait()
 		if ctx.Err() == nil {
-			a.pods.removeStaleTablesOnceAdoptedAttach(ctx)
+			a.pods.takeOverOnceAdoptedAttach(ctx)
 		}
 	})
 	for _, h := range holders {
 		if a.lookup(h.Labels[labelContainer]) == nil {
 			if err := a.removeContainer(ctx, h.ID); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	if err := a.volumes.adopt(ctx, list); err != nil {
-		return nil, err
+		return err
 	}
 	entries, err := os.ReadDir(filepath.Join(a.cfg.StateDir, "containers"))
 	if err != nil {
-		return nil, fmt.Errorf("list container directories: %w", err)
+		return fmt.Errorf("list container directories: %w", err)
 	}
 	for _, entry := range entries {
 		if a.lookup(entry.Name()) == nil {
 			_ = os.RemoveAll(filepath.Join(a.cfg.StateDir, "containers", entry.Name()))
 		}
 	}
-	return adopted, nil
-}
-
-// awaitRelinked returns once every adopted container's supervisor has linked
-// again and said whether it serves, or after relinkWait. Until then a
-// request for one would be refused although the server holds it ready; held
-// back, the request waits at the edge for this agent's streams instead.
-func awaitRelinked(ctx context.Context, adopted []*container) {
-	ctx, cancel := context.WithTimeout(ctx, relinkWait)
-	defer cancel()
-	for slices.ContainsFunc(adopted, (*container).relinking) && hostproto.Sleep(ctx, relinkPoll) {
-	}
+	return nil
 }
 
 func extraHosts(c *container) []string {
 	if c.onHolderNetwork() {
 		return nil
 	}
-	return c.storage.hosts()
+	return c.storage.Hosts()
 }
 
 func networkMode(c *container) containertypes.NetworkMode {

@@ -60,7 +60,7 @@ func (a *Agent) startHolder(ctx context.Context, c *container) error {
 			CapDrop:        []string{"ALL"},
 			SecurityOpt:    []string{"no-new-privileges"},
 			ReadonlyRootfs: true,
-			ExtraHosts:     c.storage.hosts(),
+			ExtraHosts:     c.storage.Hosts(),
 			Resources:      containertypes.Resources{Memory: holderMemory, PidsLimit: &pids},
 		},
 	}

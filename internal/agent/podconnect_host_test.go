@@ -29,6 +29,8 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 const podCaller = `
@@ -36,6 +38,7 @@ import os, socket
 own = socket.create_server(("0.0.0.0", 8000))
 os.setgid(65534)
 os.setuid(65534)
+held = socket.create_connection(("web.shop.internal", 8000), timeout=30)
 conn = socket.create_connection(("web.shop.internal", 8000), timeout=30)
 conn.sendall(b"GET / HTTP/1.0\r\n\r\n")
 conn.shutdown(socket.SHUT_WR)
@@ -43,6 +46,8 @@ reply = b""
 while chunk := conn.recv(65536):
     reply += chunk
 print("the pod answered", reply.split(b"\r\n")[0].decode(), flush=True)
+held.settimeout(None)
+held.recv(1)
 `
 
 func TestAContainerReachesAPodByNameOnAPortItAlsoListensOn(t *testing.T) {
@@ -53,8 +58,8 @@ func TestAContainerReachesAPodByNameOnAPortItAlsoListensOn(t *testing.T) {
 	pod := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
 	session.send(t, pod)
 	session.phase(t, pod.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	s := newPodServer(nil, &hostproto.PodRoute{ContainerId: pod.GetStart().GetContainerId()})
-	e.server.data.pods.Store(s)
+	s := traffictest.NewPods(nil, &hostproto.PodRoute{ContainerId: pod.GetStart().GetContainerId()})
+	e.server.data.ServePods(s)
 
 	caller := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", podCaller}})
 	id := caller.GetStart().GetContainerId()
@@ -63,7 +68,7 @@ func TestAContainerReachesAPodByNameOnAPortItAlsoListensOn(t *testing.T) {
 	}}})
 	session.send(t, caller)
 	waitLog(t, e.server, id, "the pod answered HTTP/1.0 200 OK")
-	if asked := <-s.asked; asked.GetContainerId() != id || asked.GetAddress() != "198.18.0.5" || asked.GetPort() != 8000 {
+	if asked := <-s.Asked; asked.GetContainerId() != id || asked.GetAddress() != "198.18.0.5" || asked.GetPort() != 8000 {
 		t.Fatalf("the agent asked the server for %v; want the calling container, the pod's address and port 8000", asked)
 	}
 	session.await(t, "the agent reports the pod's container in use by a pod connection", func() bool {
@@ -127,64 +132,60 @@ print("the pod ended with", conn.recv(1), flush=True)
 func TestAContainersConnectionReachesAPodOnAnotherHost(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		route  func(*testing.T, *podHost) *hostproto.PodRoute
+		route  func(*testing.T, *traffictest.PodHost) *hostproto.PodRoute
 		relays int32
 		busy   bool
 	}{
-		"directly to the pod's host": {route: func(_ *testing.T, h *podHost) *hostproto.PodRoute { return h.route() }},
-		"through the server when the pod's host accepts no connections": {relays: 1, route: func(_ *testing.T, h *podHost) *hostproto.PodRoute {
-			return &hostproto.PodRoute{ContainerId: h.container.id}
+		"directly to the pod's host": {route: func(_ *testing.T, h *traffictest.PodHost) *hostproto.PodRoute { return h.Route() }},
+		"through the server when the pod's host accepts no connections": {relays: 1, route: func(_ *testing.T, h *traffictest.PodHost) *hostproto.PodRoute {
+			return &hostproto.PodRoute{ContainerId: h.Container}
 		}},
-		"through the server when the pod's host presents another certificate": {relays: 1, route: func(t *testing.T, h *podHost) *hostproto.PodRoute {
-			route := h.route()
-			another, err := newPodCertificate()
+		"through the server when the pod's host presents another certificate": {relays: 1, route: func(t *testing.T, h *traffictest.PodHost) *hostproto.PodRoute {
+			route := h.Route()
+			another, err := traffic.NewPodIdentity()
 			if err != nil {
 				t.Fatal(err)
 			}
-			route.Certificate = another.Certificate[0]
+			route.Certificate = another.Certificate
 			return route
 		}},
-		"through the server when the pod's host lacks the container": {relays: 1, route: func(_ *testing.T, h *podHost) *hostproto.PodRoute {
-			route := h.route()
-			route.Ticket = hostproto.SignPodTicket(h.signer, uuid.New(), h.workspace, h.port, time.Now().Add(time.Minute))
+		"through the server when the pod's host lacks the container": {relays: 1, route: func(_ *testing.T, h *traffictest.PodHost) *hostproto.PodRoute {
+			route := h.Route()
+			route.Ticket = hostproto.SignPodTicket(h.Signer, uuid.New(), h.Workspace, h.Port, time.Now().Add(time.Minute))
 			return route
 		}},
-		"not at all when the pod's host has no room for the workspace": {busy: true, route: func(t *testing.T, h *podHost) *hostproto.PodRoute {
-			for range maxWorkspacePodConnections {
-				if answer, _ := h.present(t, h.ticket(h.signer, h.workspace, time.Now().Add(time.Minute))); answer != podAdmitted {
-					t.Fatalf("the pod's host answered %d before the workspace held its share", answer)
-				}
-			}
-			return h.route()
+		"not at all when the pod's host has no room for the workspace": {busy: true, route: func(t *testing.T, h *traffictest.PodHost) *hostproto.PodRoute {
+			h.Fill(t)
+			return h.Route()
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			pod := newPodHost(t)
-			s := newPodServer(pod, tc.route(t, pod))
+			pod := traffictest.NewPodHost(t)
+			s := traffictest.NewPods(pod, tc.route(t, pod))
 			e := newEnv(t)
-			e.server.data.pods.Store(s)
+			e.server.data.ServePods(s)
 			e.startAgent()
 			session := e.session()
-			caller := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", podClient, strconv.Itoa(int(pod.port))}})
+			caller := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", podClient, strconv.Itoa(int(pod.Port))}})
 			id := caller.GetStart().GetContainerId()
 			named := map[string]string{"db.shop.internal": "198.18.0.7"}
 			session.send(t, podNames(named, id))
 			session.send(t, caller)
 			if tc.busy {
 				waitLog(t, e.server, id, "the connection closed")
-				if relays := s.relays.Load(); relays != 0 {
+				if relays := s.Relays.Load(); relays != 0 {
 					t.Fatalf("the server relayed %d connections past the workspace's share of the pod's host", relays)
 				}
 				return
 			}
 			waitLog(t, e.server, id, "echoed once")
-			if asked := <-s.asked; asked.GetContainerId() != id || asked.GetAddress() != "198.18.0.7" || asked.GetPort() != int32(pod.port) {
+			if asked := <-s.Asked; asked.GetContainerId() != id || asked.GetAddress() != "198.18.0.7" || asked.GetPort() != int32(pod.Port) {
 				t.Fatalf("the agent asked for %v; want its container, the pod's address and port", asked)
 			}
 			if tc.relays == 0 {
 				select {
-				case <-s.finished:
+				case <-s.Finished:
 				case <-time.After(testkit.WaitLimit):
 					t.Fatal("the agent kept its call to the server open after it reached the pod's host")
 				}
@@ -193,7 +194,7 @@ func TestAContainersConnectionReachesAPodOnAnotherHost(t *testing.T) {
 			session.send(t, podNames(named, id))
 			waitLog(t, e.server, id, "echoed twice")
 			waitLog(t, e.server, id, "the pod ended with b''")
-			if relays := s.relays.Load(); relays != tc.relays {
+			if relays := s.Relays.Load(); relays != tc.relays {
 				t.Fatalf("the server relayed %d connections; want %d", relays, tc.relays)
 			}
 		})
@@ -233,7 +234,7 @@ func podRangeListener(t *testing.T, gateway netip.Addr) (control, pod string, re
 	t.Cleanup(func() {
 		_ = exec.CommandContext(context.Background(), "ip", "addr", "del", address+"/32", "dev", "lo").Run()
 	})
-	pod, count := echoListener(t, "tcp4", address+":0")
+	pod, count := traffictest.EchoListener(t, "tcp4", address+":0")
 	datagrams, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", pod)
 	if err != nil {
 		t.Fatal(err)
@@ -251,10 +252,10 @@ func podRangeListener(t *testing.T, gateway netip.Addr) (control, pod string, re
 	if err != nil {
 		t.Fatalf("the host does not reach its own listener: %v", err)
 	}
-	echoed(t, local, "ping")
+	traffictest.Echoed(t, local, "ping")
 	_ = local.Close()
 	count.Store(0)
-	control, _ = echoListener(t, "tcp4", netip.AddrPortFrom(gateway, 0).String())
+	control, _ = traffictest.EchoListener(t, "tcp4", netip.AddrPortFrom(gateway, 0).String())
 	return control, pod, count.Load
 }
 
@@ -262,8 +263,8 @@ func podRangeListener(t *testing.T, gateway netip.Addr) (control, pod string, re
 // that leaves containers running drops what it would have refused.
 func TestOnlyAPodOfAContainersWorkspaceIsReachedAtAPodAddress(t *testing.T) {
 	e := newEnv(t)
-	s := newPodServer(nil, nil)
-	e.server.data.pods.Store(s)
+	s := traffictest.NewPods(nil, nil)
+	e.server.data.ServePods(s)
 	e.startAgent()
 	session := e.session()
 	control, pod, received := podRangeListener(t, e.bridgeGateway(t))
@@ -298,7 +299,7 @@ func TestOnlyAPodOfAContainersWorkspaceIsReachedAtAPodAddress(t *testing.T) {
 		t.Fatalf("%d connections and datagrams from containers reached a pod address on the host", n)
 	}
 	select {
-	case asked := <-s.asked:
+	case asked := <-s.Asked:
 		t.Fatalf("the agent asked the server for %v", asked)
 	default:
 	}
@@ -504,8 +505,8 @@ time.sleep(3600)
 // is the stopped container's only while no other test starts one.
 func TestAnAddressReusedByANewContainerBelongsToTheNewOne(t *testing.T) { //nolint:paralleltest // see above
 	e := newEnv(t)
-	s := newPodServer(nil, nil)
-	e.server.data.pods.Store(s)
+	s := traffictest.NewPods(nil, nil)
+	e.server.data.ServePods(s)
 	e.startAgent()
 	session := e.session()
 	first := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", podProbe}})
@@ -530,17 +531,18 @@ func TestAnAddressReusedByANewContainerBelongsToTheNewOne(t *testing.T) { //noli
 	if got := e.bridgeAddress(t, secondID); got != address {
 		t.Fatalf("Docker gave the new container %s, not the stopped one's %s; this test needs it reused", got, address)
 	}
-	if asked := <-s.asked; len(s.asked) != 0 || asked.GetContainerId() != secondID || asked.GetAddress() != "198.18.0.2" {
-		t.Fatalf("the agent asked the server for %v and %d more; want only the new container's own pod", asked, len(s.asked))
+	if asked := <-s.Asked; len(s.Asked) != 0 || asked.GetContainerId() != secondID || asked.GetAddress() != "198.18.0.2" {
+		t.Fatalf("the agent asked the server for %v and %d more; want only the new container's own pod", asked, len(s.Asked))
 	}
 }
 
-func TestAnAgentReplacesTheTableOfOneThatIsGoneAndRedirectsNothingOnceItStops(t *testing.T) {
+func TestAnAgentReplacesTheTableOfOneThatIsGoneAndLeavesItsOwnWhileContainersRunOn(t *testing.T) {
 	t.Parallel()
 	stale := staleTable(t)
 	e := newEnv(t)
 	agent := e.startAgent()
 	session := e.session()
+	session.send(t, podNames(nil))
 	testkit.Eventually(t, "the table whose agent is gone goes once the next agent has adopted its containers", func() bool {
 		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, hostproto.BridgeTablePrefix), stale)
 	})
@@ -554,8 +556,8 @@ func TestAnAgentReplacesTheTableOfOneThatIsGoneAndRedirectsNothingOnceItStops(t 
 		return tableHolds(t, "pods", address)
 	})
 	agent.stop()
-	if tableHolds(t, "pods", address) {
-		t.Fatal("a stopped agent's table still redirects its container's pod address")
+	if !tableHolds(t, "pods", address) {
+		t.Fatal("a stopped agent's table no longer redirects its container's pod address")
 	}
 	if !tableHolds(t, "containers", address) {
 		t.Fatal("a stopped agent's table no longer keeps its container, which runs on, from the host")
@@ -668,12 +670,12 @@ func TestAContainerWithADockerDaemonReachesOnlyItsOwnWorkspacesPods(t *testing.T
 	target := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
 	session.send(t, target)
 	session.phase(t, target.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	s := newPodServer(nil, &hostproto.PodRoute{ContainerId: target.GetStart().GetContainerId()})
-	e.server.data.pods.Store(s)
+	s := traffictest.NewPods(nil, &hostproto.PodRoute{ContainerId: target.GetStart().GetContainerId()})
+	e.server.data.ServePods(s)
 	asked := func() map[string][]string {
 		byContainer := map[string][]string{}
-		for len(s.asked) > 0 {
-			ask := <-s.asked
+		for len(s.Asked) > 0 {
+			ask := <-s.Asked
 			byContainer[ask.GetContainerId()] = append(byContainer[ask.GetContainerId()], ask.GetAddress())
 		}
 		return byContainer
@@ -858,7 +860,7 @@ func TestContainersOnOneHostExchangeNoFrameAcrossTheBridge(t *testing.T) {
 	target := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
 	session.send(t, target)
 	session.phase(t, target.GetStart().GetContainerId(), hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	e.server.data.pods.Store(newPodServer(nil, &hostproto.PodRoute{ContainerId: target.GetStart().GetContainerId()}))
+	e.server.data.ServePods(traffictest.NewPods(nil, &hostproto.PodRoute{ContainerId: target.GetStart().GetContainerId()}))
 	gateway := e.bridgeGateway(t).String()
 	host, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", net.JoinHostPort(gateway, "0"))
 	if err != nil {
@@ -1067,13 +1069,13 @@ func reachFromHost(t *testing.T, databaseHost bool, want string) {
 	primaryID := primary.GetStart().GetContainerId()
 	primarySession.send(t, primary)
 	primarySession.phase(t, primaryID, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
-	if got := primaryHost.server.data.forward(t, portHead(primaryID, 8000, "/"), ""); got.status != http.StatusOK {
+	if got := primaryHost.server.data.Send(t, traffictest.Port(primaryID, 8000, "/"), ""); got.Status != http.StatusOK {
 		t.Fatalf("the edge's request to the primary got %+v; want 200", got)
 	}
 
 	e := newEnv(t)
-	relay := &podHost{data: primaryHost.server.data, container: &container{id: primaryID}, port: 8000}
-	e.server.data.pods.Store(newPodServer(relay, &hostproto.PodRoute{ContainerId: primaryID}))
+	relay := &traffictest.PodHost{Edge: primaryHost.server.data, Container: primaryID, Port: 8000}
+	e.server.data.ServePods(traffictest.NewPods(relay, &hostproto.PodRoute{ContainerId: primaryID}))
 	firstReport := make(chan string, 1)
 	e.server.mu.Lock()
 	e.server.onNodeReport = func(r *hostproto.DatabaseNodeReport) {

@@ -39,6 +39,19 @@ run_helm template lazycloud /charts/lazycloud $prod --kube-version "$kubernetes"
   --set server.tcpService.enabled=false --set server.hostService.type=ClusterIP \
   --set externalSecrets.enabled=false --namespace lazycloud-prod >"$out/variant.yaml"
 
+for version in 0.0.1 0.0.2; do
+  # shellcheck disable=SC2086
+  run_helm template lazycloud /charts/lazycloud $prod --kube-version "$kubernetes" \
+    --set-string release.version="$version" \
+    --show-only templates/cloudflared.yaml --show-only templates/telemetry.yaml |
+    sed '/^    app.kubernetes.io\/version:/d' >"$out/pods-$version"
+done
+if ! diff "$out/pods-0.0.1" "$out/pods-0.0.2"; then
+  echo "a new version alone replaces the tunnel's or the collector's pods" >&2
+  exit 1
+fi
+rm "$out"/pods-*
+
 # Settings that must refuse to render.
 refuse() {
   reason=$1

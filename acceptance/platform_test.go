@@ -72,6 +72,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 const pythonVersion = "3.12"
@@ -563,7 +564,7 @@ func (p *platform) runAgent() {
 	p.wg.Go(func() {
 		err := agent.Run(p.ctx, agent.Config{
 			Server: p.hosts, StateDir: stateDir, SocketDir: p.socketDir, JoinToken: p.join,
-			RuntimeDir: runtime, SupervisorPath: suite.Supervisor, OCIRuntime: imagefstest.OCIRuntime(),
+			RuntimeDir: runtime, SupervisorPath: suite.Supervisor, TrafficPath: suite.Traffic, OCIRuntime: imagefstest.OCIRuntime(),
 			GeeseFSPath: suite.GeeseFS, TrustBundle: tlsStore.CA, ServerPlaintext: true, BuildNetwork: "host",
 			Labels: map[string]string{imagefstest.Label: p.t.Name()}, Version: "test", Logger: p.logger, Telemetry: tel, CommitAfter: agent.DefaultCommitAfter,
 		})
@@ -596,6 +597,9 @@ func (p *platform) removeContainers() {
 		return
 	}
 	defer func() { _ = docker.Close() }()
+	if err := traffictest.Kill(context.Background(), p.socketDir); err != nil {
+		p.t.Error(err)
+	}
 	if err := agenttest.RemoveContainers(context.Background(), docker, imagefstest.Label+"="+p.t.Name(), p.dirs); err != nil {
 		p.t.Error(err)
 	}

@@ -675,7 +675,7 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 		close(ex.sending)
 	}
 	if err == nil && first.GetHead() == nil && first.GetError() == nil {
-		err = errors.New("the agent answered without a response head")
+		err = errors.New("the host answered without a response head")
 	}
 	if err != nil {
 		left := ex.close()

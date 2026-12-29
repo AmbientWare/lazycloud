@@ -8,9 +8,8 @@ X-Ray names a segment after its service only for a server span or a span
 marked as its process's local root, and folds any other span into its
 parent's segment. The transform marks each span that starts a trace or
 continues one from another process (OTLP flags 0x100 and 0x200 set: the
-parent is known to be remote), so the scheduler, server, agent and
-snapshotter each get their own segments, and keeps the span's name in the
-lazycloud.span annotation.
+parent is known to be remote), so each process gets its own segments, and
+keeps the span's name in the lazycloud.span annotation.
 
 The collector's own metrics, spans received, sent and failed among them, are
 on its metrics port; the processes' metrics are on their own /metrics.
@@ -81,7 +80,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lazycloud.labels" (list . "otel-collector") | nindent 8 }}
+        {{- include "lazycloud.podLabels" (list . "otel-collector") | nindent 8 }}
       annotations:
         checksum/config: {{ include "lazycloud.otelCollectorConfig" . | sha256sum }}
     spec:
