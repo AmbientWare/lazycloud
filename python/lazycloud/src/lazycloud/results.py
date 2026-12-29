@@ -103,6 +103,7 @@ class LogEntry:
     stream: LogStream
     data: str
     time: datetime
+    container_id: str
     task_id: str | None = None
     attempt: int | None = None
 
@@ -114,6 +115,7 @@ def log_entry(entry: TaskLogEntry | ContainerLogEntry) -> LogEntry:
         stream=entry.stream,
         data=entry.data,
         time=entry.time,
+        container_id=entry.container_id,
         task_id=task.task_id if task else None,
         attempt=task.attempt if task else None,
     )

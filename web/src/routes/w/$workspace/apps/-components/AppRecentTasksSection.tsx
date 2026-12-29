@@ -9,6 +9,7 @@ import { StatusChip } from "@/components/shared/StatusChip";
 import { StubKindIcon } from "@/components/shared/StubKindIcon";
 import type { Schemas } from "@/lib/api/client";
 import { startupBetween } from "@/lib/format";
+import { taskLink } from "@/lib/task-link";
 
 export function AppRecentTasksSection({
   workspaceName,
@@ -68,8 +69,12 @@ function RecentRunsList({
         >
           <span className="min-w-0">
             <Link
-              to="/w/$workspace/apps/$app/tasks/$taskId"
-              params={{ workspace: workspaceName, app, taskId: task.id }}
+              {...taskLink(workspaceName, {
+                id: task.id,
+                app,
+                kind: "function",
+                name: task.function,
+              })}
               className="interactive-link block min-w-0 truncate text-sm font-medium text-foreground"
             >
               {task.function}

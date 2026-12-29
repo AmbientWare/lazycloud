@@ -1,37 +1,31 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { isWorkloadKind } from "@/lib/queries/deployments";
 import { useWorkspace } from "@/lib/workspace-context";
 
-import { PodInstanceDrawer } from "./-workloads/PodInstanceDrawer";
+import { ContainerPane } from "./-workloads/ContainerPane";
+import { DEFAULT_RANGE } from "./-workloads/metric-search";
 
 export const Route = createFileRoute(
   "/w/$workspace/apps/$app_/workloads/$kind/$name/instances/$containerId",
 )({
-  component: PodInstanceDrawerRoute,
+  component: ContainerPaneRoute,
   errorComponent: RouteErrorFallback,
 });
 
-function PodInstanceDrawerRoute() {
+function ContainerPaneRoute() {
   const { app, kind, name, containerId } = Route.useParams();
+  const { range = DEFAULT_RANGE } = Route.useSearch();
   const { workspace } = useWorkspace();
-  const navigate = useNavigate();
   if (!isWorkloadKind(kind)) return null;
-
   return (
-    <PodInstanceDrawer
+    <ContainerPane
+      key={containerId}
       workspace={workspace.name}
-      app={app}
-      workloadName={name}
-      workloadKind={kind}
+      workload={{ app, kind, name }}
       containerId={containerId}
-      onClose={() => {
-        void navigate({
-          to: "/w/$workspace/apps/$app/workloads/$kind/$name",
-          params: { workspace: workspace.name, app, kind, name },
-        });
-      }}
+      range={range}
     />
   );
 }

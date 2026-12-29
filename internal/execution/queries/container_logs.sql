@@ -33,7 +33,7 @@ join containers c on c.id = l.container_id
 where l.id = @id and c.release_id = @release_id::uuid;
 
 -- name: PreviewOutputAfter :many
-select l.id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
+select l.id, c.id as container_id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
        (l.writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from containers c
 cross join lateral (
@@ -93,7 +93,7 @@ delete from container_logs where id in (
 select writer::text::bigint as writer from container_logs where id = @id and writer is not null;
 
 -- name: WorkloadOutputAfter :many
-select id, stream, data, logged_at, writer::text::bigint as writer,
+select id, container_id, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from container_logs
 where workload_id = @workload_id and (writer, id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { PanelError } from "@/components/shared/PanelError";
@@ -98,7 +98,6 @@ function AppDetailPage() {
           </div>
         )}
       </WorkspacePage>
-      <Outlet />
     </div>
   );
 }

@@ -9,7 +9,3 @@ export function DrawerHeader({ children, className }: { children: ReactNode; cla
     </header>
   );
 }
-
-export function DrawerHeaderSkeleton({ children }: { children: ReactNode }) {
-  return <DrawerHeader className="flex min-h-14 items-center gap-2.5">{children}</DrawerHeader>;
-}

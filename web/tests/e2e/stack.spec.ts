@@ -80,13 +80,14 @@ test("a deployed app is listed, invoked from the playground and its task opened 
   await expect(page.getByText(`"hello ${who}"`)).toBeVisible({ timeout: 60_000 });
 
   await page.getByRole("link", { name: "Open task" }).click();
-  const drawer = page.getByRole("dialog", { name: "greet" });
-  await expect(drawer.getByText("succeeded", { exact: true })).toBeVisible();
-  await drawer.getByRole("tab", { name: "Logs" }).click();
-  await expect(drawer.getByRole("list", { name: "Log output" })).toContainText(`greeting ${who}`);
-  await drawer.getByRole("tab", { name: "Container" }).click();
-  await expect(drawer.getByText("Container ID")).toBeVisible();
-  await page.keyboard.press("Escape");
+  const activity = page.getByRole("region", { name: "Activity" });
+  await expect(activity.getByText("succeeded", { exact: true })).toBeVisible();
+  await activity.getByRole("tab", { name: "Logs" }).click();
+  await expect(activity.getByRole("list", { name: "Log output" })).toContainText(`greeting ${who}`);
+  await activity.getByRole("link", { name: /^Show container/ }).click();
+  await expect(activity.getByText("Placement")).toBeVisible();
+  await activity.getByRole("link", { name: "Show all" }).click();
+  await expect(activity.getByText("All containers")).toBeVisible();
 
   await page.goto(`/w/${workspace}/tasks`);
   await expect(page.getByRole("heading", { name: "Tasks", exact: true })).toBeVisible();
@@ -267,11 +268,10 @@ test("an artifact a task saved is previewed from the task and listed in storage"
   await expect(outcome.getByText("succeeded", { exact: true })).toBeVisible({ timeout: 60_000 });
   await page.getByRole("link", { name: "Open task" }).click();
 
-  const drawer = page.getByRole("dialog", { name: "report" });
-  await drawer.getByRole("tab", { name: "Artifacts" }).click();
-  await drawer.getByRole("button", { name: "Preview report.txt" }).click();
+  const activity = page.getByRole("region", { name: "Activity" });
+  await activity.getByRole("tab", { name: "Artifacts" }).click();
+  await activity.getByRole("button", { name: "Preview report.txt" }).click();
   await expect(page.getByText(`report ${title}`)).toBeVisible();
-  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
 
   await page.goto(`/w/${workspace}/storage?view=artifacts`);

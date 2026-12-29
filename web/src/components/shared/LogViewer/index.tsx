@@ -1,6 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Download, Pause, Play, Search } from "lucide-react";
+import { Download, Search } from "lucide-react";
 
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { CopyButton } from "@/components/shared/CopyButton";
@@ -20,14 +20,18 @@ const MAX_LIVE_LINES = 2_000;
 export function LogViewer({
   workspace,
   source,
+  container,
   className,
 }: {
   workspace: string;
   source: LogSource;
+  /** Names the container of each line, for a source that several write to. */
+  container?: (containerId: string) => ReactNode;
   className?: string;
 }) {
   const [follow, setFollow] = useState(true);
   const [filter, setFilter] = useState("");
+  const [stderrOnly, setStderrOnly] = useState(false);
   const [liveLines, setLiveLines] = useState<LogLine[]>([]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -56,9 +60,11 @@ export function LogViewer({
 
   const visible = useMemo(() => {
     const needle = filter.trim().toLowerCase();
-    const filtered = needle ? lines.filter((line) => searchText(line).includes(needle)) : lines;
-    return filtered.slice(-MAX_RENDERED_LINES);
-  }, [filter, lines]);
+    return lines
+      .filter((line) => !stderrOnly || line.stream === "stderr")
+      .filter((line) => !needle || searchText(line).includes(needle))
+      .slice(-MAX_RENDERED_LINES);
+  }, [filter, stderrOnly, lines]);
 
   useLayoutEffect(() => {
     const node = scrollRef.current;
@@ -67,61 +73,60 @@ export function LogViewer({
 
   return (
     <div className={cn("flex min-h-0 flex-col", className)}>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-2">
-        <label className="flex h-8 min-w-40 flex-1 items-center gap-2 rounded-md border border-input bg-muted px-2 focus-within:border-ring">
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-card pl-3 pr-1.5">
+        <label className="flex h-full min-w-0 flex-1 items-center gap-2">
           <Search className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="sr-only">Filter logs</span>
           <input
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             placeholder="Filter logs"
-            className="font-mono min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none"
+            className="h-full min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
           />
         </label>
         <Button
-          variant={follow ? "default" : "outline"}
+          variant="ghost"
           size="sm"
-          onClick={() => setFollow((previous) => !previous)}
+          aria-pressed={stderrOnly}
+          title="Show only stderr"
+          className="font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+          onClick={() => setStderrOnly((previous) => !previous)}
         >
-          {follow ? <Pause className="size-3" /> : <Play className="size-3" />}
-          {follow ? "Following" : "Follow"}
+          stderr
         </Button>
-        {follow ? (
-          <span
-            className="flex items-center gap-1.5 text-2xs text-muted-foreground"
+        {"request" in source || streamStatus === "closed" ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            title={follow ? "Pause new lines" : "Show new lines as they arrive"}
+            className="font-normal text-muted-foreground"
             data-stream-stale={streamStatus === "reconnecting" ? "" : undefined}
+            onClick={() => setFollow((previous) => !previous)}
           >
             <span
-              className={cn(
-                "size-1.5 rounded-full",
-                streamStatus === "open"
-                  ? "pulse-live bg-positive"
-                  : streamStatus === "reconnecting"
-                    ? "bg-warning"
-                    : "bg-muted-foreground/50",
-              )}
+              className={cn("size-1.5 rounded-full", streamDot(streamStatus))}
               aria-hidden="true"
             />
-            {streamStatusLabel(streamStatus)}
-          </span>
-        ) : null}
+            {follow ? streamStatusLabel(streamStatus) : "Paused"}
+          </Button>
+        )}
         <CopyButton
           value={() => formatLines(visible)}
           label="visible logs"
+          size="icon-sm"
           disabled={visible.length === 0}
+          className="text-muted-foreground"
         />
-        {lines.length > MAX_RENDERED_LINES && !filter ? (
-          <span className="text-2xs text-muted-foreground">Latest 1,000 lines</span>
-        ) : null}
         <Button
           variant="ghost"
-          size="icon"
+          size="icon-sm"
           disabled={lines.length === 0}
           aria-label="Download loaded logs"
           title="Download loaded logs"
+          className="text-muted-foreground"
           onClick={() => downloadLines(lines)}
         >
-          <Download className="size-3.5" />
+          <Download />
         </Button>
       </div>
       <div
@@ -143,20 +148,25 @@ export function LogViewer({
             retrying={history.isFetching}
           />
         ) : visible.length === 0 ? (
-          <PanelEmpty message="No log lines" className="h-32" />
+          <PanelEmpty
+            message={lines.length > 0 ? "No loaded lines match" : "No log lines"}
+            className="h-32"
+          />
         ) : (
-          <div
-            className="content-transition font-mono py-2 text-xs leading-5"
-            role="list"
-            aria-label="Log output"
-          >
-            {visible.map((line, index) => (
-              <LogLineRow
-                key={line.id}
-                line={line}
-                showDate={index === 0 || dateKey(line) !== dateKey(visible[index - 1])}
-              />
-            ))}
+          <div className="content-transition font-mono py-2 text-xs leading-5">
+            {lines.length > MAX_RENDERED_LINES && !filter ? (
+              <p className="px-3 pb-1 text-2xs text-muted-foreground">Latest 1,000 lines</p>
+            ) : null}
+            <div role="list" aria-label="Log output">
+              {visible.map((line, index) => (
+                <LogLineRow
+                  key={line.id}
+                  line={line}
+                  container={container?.(line.container_id)}
+                  showDate={index === 0 || dateKey(line) !== dateKey(visible[index - 1])}
+                />
+              ))}
+            </div>
           </div>
         )}
       </div>
@@ -166,13 +176,26 @@ export function LogViewer({
 
 function streamStatusLabel(status: EventStreamStatus): string {
   if (status === "open") return "Live";
-  if (status === "reconnecting") return "Reconnecting · loaded logs";
-  if (status === "connecting") return "Connecting";
+  if (status === "reconnecting") return "Reconnecting";
   if (status === "error") return "Disconnected";
-  return status === "closed" ? "Closed" : "Paused";
+  return "Connecting";
 }
 
-function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
+function streamDot(status: EventStreamStatus): string {
+  if (status === "open") return "pulse-live bg-positive";
+  if (status === "reconnecting" || status === "error") return "bg-warning";
+  return "bg-muted-foreground/50";
+}
+
+function LogLineRow({
+  line,
+  container,
+  showDate,
+}: {
+  line: LogLine;
+  container: ReactNode;
+  showDate: boolean;
+}) {
   const showStream = line.stream !== "stdout";
   const stderr = line.stream === "stderr";
   const system = line.stream === "system";
@@ -187,7 +210,10 @@ function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
       ) : null}
       <div
         className={cn(
-          "grid grid-cols-[4.5rem_minmax(0,1fr)] items-start gap-2 border-l-2 border-transparent px-3 py-px whitespace-pre-wrap break-all transition-colors hover:bg-accent/45",
+          "grid items-start gap-2 border-l-2 border-transparent px-3 py-px whitespace-pre-wrap wrap-anywhere transition-colors hover:bg-accent/45",
+          container
+            ? "grid-cols-[4.5rem_4.5rem_minmax(0,1fr)]"
+            : "grid-cols-[4.5rem_minmax(0,1fr)]",
           stderr && "border-destructive bg-destructive/8",
           system && "border-brand/40 bg-brand/5",
         )}
@@ -200,6 +226,7 @@ function LogLineRow({ line, showDate }: { line: LogLine; showDate: boolean }) {
         >
           {formatTimestamp(line.time, "HH:mm:ss")}
         </time>
+        {container}
         <span className="min-w-0">
           {showStream ? (
             <span
@@ -224,7 +251,7 @@ function dateKey(line: LogLine | undefined): string {
 }
 
 function searchText(line: LogLine): string {
-  return `${line.time} ${line.stream} ${line.data}`.toLowerCase();
+  return `${line.time} ${line.container_id} ${line.stream} ${line.data}`.toLowerCase();
 }
 
 function mergeLines(history: LogLine[], live: LogLine[]): LogLine[] {
@@ -238,8 +265,5 @@ function formatLines(lines: LogLine[]): string {
 }
 
 function downloadLines(lines: LogLine[]): void {
-  downloadBlob(
-    "task-logs.txt",
-    new Blob([formatLines(lines)], { type: "text/plain;charset=utf-8" }),
-  );
+  downloadBlob("logs.txt", new Blob([formatLines(lines)], { type: "text/plain;charset=utf-8" }));
 }

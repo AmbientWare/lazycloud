@@ -129,4 +129,4 @@ function CommandItem({ className, ...props }: React.ComponentProps<typeof Comman
   );
 }
 
-export { CommandDialog, CommandInput, CommandList, CommandGroup, CommandItem };
+export { Command, CommandDialog, CommandInput, CommandList, CommandGroup, CommandItem };

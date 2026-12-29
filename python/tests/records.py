@@ -142,6 +142,7 @@ def log_record(task_id: str, number: int, data: str, stream: str = "stdout") -> 
     return {
         "id": number,
         "task_id": task_id,
+        "container_id": record_id(3),
         "attempt": 1,
         "stream": stream,
         "data": data,

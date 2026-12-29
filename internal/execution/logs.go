@@ -37,12 +37,13 @@ type LogLine struct {
 
 // LogEntry is a stored log line.
 type LogEntry struct {
-	ID      int64
-	Task    TaskID
-	Attempt int
-	Stream  LogStream
-	Data    string
-	Time    time.Time
+	ID        int64
+	Task      TaskID
+	Container ContainerID
+	Attempt   int
+	Stream    LogStream
+	Data      string
+	Time      time.Time
 }
 
 // AppendLogs stores lines in order in one statement. Lines for attempts that
@@ -236,7 +237,7 @@ func outputLines(rows []PreviewOutputAfterRow) []storedLine[ContainerLogEntry] {
 	lines := make([]storedLine[ContainerLogEntry], len(rows))
 	for n, row := range rows {
 		lines[n] = storedLine[ContainerLogEntry]{
-			entry: ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt},
+			entry: ContainerLogEntry{ID: row.ID, Container: ContainerID(row.ContainerID), Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt},
 			at:    logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,
 		}
 	}
@@ -481,7 +482,7 @@ func (e *Execution) logLines(ctx context.Context, source LogSource, cursor logPo
 	for n, row := range rows {
 		lines[n] = storedLine[LogEntry]{
 			entry: LogEntry{
-				ID: row.ID, Task: TaskID(row.TaskID), Attempt: int(row.Attempt), Stream: LogStream(row.Stream),
+				ID: row.ID, Task: TaskID(row.TaskID), Container: ContainerID(row.ContainerID), Attempt: int(row.Attempt), Stream: LogStream(row.Stream),
 				Data: row.Data, Time: row.LoggedAt,
 			},
 			at: logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,

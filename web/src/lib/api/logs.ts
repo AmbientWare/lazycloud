@@ -1,10 +1,12 @@
 import { api, notFound, ok, type Schemas } from "@/lib/api/client";
 import { readNdjson } from "@/lib/api/ndjson";
 import { taskFinished } from "@/lib/queries/tasks";
+import type { WorkloadRef } from "@/lib/queries/workspace-keys";
 
 export type LogLine = Schemas["ContainerLogEntry"];
 
 export type LogSource =
+  | { workload: WorkloadRef }
   | { task: string }
   | { container: string }
   | { output: string }
@@ -14,6 +16,7 @@ export type LogSource =
 type StreamSource = Exclude<LogSource, { request: string }>;
 
 const LOG_HISTORY_LINES = 200;
+const WORKLOAD_HISTORY_LINES = 1000;
 
 const LOG_FOLLOW_IDLE_MS = 30_000;
 
@@ -26,6 +29,7 @@ function openStream(
   signal: AbortSignal,
 ) {
   const options = { parseAs: "stream" as const, signal };
+  if ("workload" in source) return openWorkloadStream(workspace, source.workload, query, options);
   return ok(
     "task" in source
       ? api.GET("/v1/workspaces/{workspace}/tasks/{task}/logs", {
@@ -52,8 +56,27 @@ function openStream(
               ...options,
               params: { path: { workspace, container: source.container }, query },
             }),
-    // An empty body sent with Content-Length 0 arrives without a stream.
-  ).then((body) => (body as ReadableStream<Uint8Array> | undefined) ?? new Blob().stream());
+  ).then(bodyStream);
+}
+
+/** A function's lines belong to its tasks; every other kind prints outside tasks. */
+function openWorkloadStream(
+  workspace: string,
+  { app, kind, name }: WorkloadRef,
+  query: { after?: number; tail?: number; follow: boolean },
+  options: { parseAs: "stream"; signal: AbortSignal },
+) {
+  const request = { ...options, params: { path: { workspace, app, kind, name }, query } };
+  return ok(
+    kind === "function"
+      ? api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/logs", request)
+      : api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/output", request),
+  ).then(bodyStream);
+}
+
+function bodyStream(body: unknown): ReadableStream<Uint8Array> {
+  // An empty body sent with Content-Length 0 arrives without a stream.
+  return (body as ReadableStream<Uint8Array> | undefined) ?? new Blob().stream();
 }
 
 export async function readLogHistory(
@@ -63,15 +86,11 @@ export async function readLogHistory(
 ): Promise<LogLine[]> {
   if ("request" in source) return readRequestLogTail(workspace, source.request, signal);
   const lines: LogLine[] = [];
-  const body = await openStream(
-    workspace,
-    source,
-    { tail: LOG_HISTORY_LINES, follow: false },
-    signal,
-  );
+  const tail = "workload" in source ? WORKLOAD_HISTORY_LINES : LOG_HISTORY_LINES;
+  const body = await openStream(workspace, source, { tail, follow: false }, signal);
   await readNdjson<LogLine>(body, (line) => {
     lines.push(line);
-    if (lines.length > LOG_HISTORY_LINES) lines.shift();
+    if (lines.length > tail) lines.shift();
   });
   return lines;
 }
@@ -105,6 +124,7 @@ async function sourceFinished(
   source: StreamSource,
   signal: AbortSignal,
 ): Promise<boolean> {
+  if ("workload" in source) return false;
   if ("task" in source) {
     const task = await ok(
       api.GET("/v1/workspaces/{workspace}/tasks/{task}", {

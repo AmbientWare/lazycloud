@@ -466,7 +466,7 @@ func ndjson[E, L any](s *server, ctx context.Context, line func(E) L, stream fun
 
 func logEntryOut(e execution.LogEntry) apitypes.LogEntry {
 	return apitypes.LogEntry{
-		Id: e.ID, TaskId: uuid.UUID(e.Task), Attempt: e.Attempt,
+		Id: e.ID, TaskId: uuid.UUID(e.Task), ContainerId: uuid.UUID(e.Container), Attempt: e.Attempt,
 		Stream: apitypes.LogEntryStream(e.Stream), Data: e.Data, Time: e.Time,
 	}
 }

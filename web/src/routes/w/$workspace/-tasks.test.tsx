@@ -6,7 +6,7 @@ import { openStreamResponse, stubFetch } from "@/test/fetch";
 import { statusCounts } from "@/test/fixtures";
 import { renderWorkspaceRoutes } from "@/test/workspace-routes";
 
-import { Route as TaskRoute } from "./tasks.$taskId";
+import { Route as TaskRoute } from "./apps/$app_.workloads.$kind.$name.tasks.$taskId";
 import { Route as TasksRoute } from "./tasks";
 
 const fetchMock = stubFetch();
@@ -64,7 +64,10 @@ function serve(shown: Schemas["Task"]) {
 
 it("cancels a task only once the cancel is confirmed", async () => {
   const { posts } = serve(task());
-  await renderWorkspaceRoutes(`/w/dev/tasks/${taskId}`, { "/tasks/$taskId": TaskRoute });
+  const workload = "/apps/$app/workloads/$kind/$name";
+  await renderWorkspaceRoutes(`/w/dev/apps/audit_k_demo/workloads/function/hello/tasks/${taskId}`, {
+    [`${workload}/tasks/$taskId`]: TaskRoute,
+  });
 
   fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("dialog", { name: "Cancel hello?" })).toHaveTextContent(taskId);

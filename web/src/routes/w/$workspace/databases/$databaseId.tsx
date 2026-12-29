@@ -13,7 +13,7 @@ import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
-import { LogViewer } from "@/components/shared/TaskDrawer/LogViewer";
+import { LogViewer } from "@/components/shared/LogViewer";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

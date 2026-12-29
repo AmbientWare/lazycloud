@@ -1,4 +1,4 @@
-import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
@@ -165,11 +165,6 @@ function TasksPage() {
           ) : (
             <TaskTable
               tasks={tasks.isPending ? undefined : taskList.items}
-              taskLink={(taskId) => ({
-                to: "/w/$workspace/tasks/$taskId",
-                params: { workspace: workspace.name, taskId },
-                search,
-              })}
               emptyMessage={
                 search.status || search.app || search.workload || search.version
                   ? "No tasks match these filters"
@@ -186,8 +181,6 @@ function TasksPage() {
           )}
         </section>
       </WorkspacePage>
-
-      <Outlet />
     </div>
   );
 }

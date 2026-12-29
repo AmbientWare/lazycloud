@@ -300,6 +300,9 @@ func TestLogsByWorkloadAndContainerWithTail(t *testing.T) {
 		err := e.StreamLogs(t.Context(), l, f.workspace, source, LogQuery{Tail: tail}, func(batch []LogEntry) error {
 			for _, entry := range batch {
 				out += entry.Data
+				if entry.Container != container {
+					t.Errorf("line %q names container %s, want the one that wrote it, %s", entry.Data, entry.Container, container)
+				}
 			}
 			return nil
 		})
@@ -360,6 +363,9 @@ func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
 		err := c.read(LogQuery{Tail: c.tail}, func(batch []ContainerLogEntry) error {
 			for _, entry := range batch {
 				out += entry.Data
+				if entry.Container != container {
+					t.Errorf("line %q names container %s, want the one that wrote it, %s", entry.Data, entry.Container, container)
+				}
 			}
 			return nil
 		})

@@ -39,6 +39,17 @@ export function formatTimestamp(value: string, pattern: string): string {
   }
 }
 
+/** The shortest time format that tells the points of a chart apart. */
+export function timePattern(
+  start: string | undefined,
+  end: string | undefined,
+  stepSeconds: number,
+): string {
+  const spanMs = (parseMs(end) ?? 0) - (parseMs(start) ?? 0);
+  if (spanMs >= 24 * 3_600_000) return "MMM d, HH:mm";
+  return stepSeconds < 60 ? "HH:mm:ss" : "HH:mm";
+}
+
 export function exactTime(value: string | number): string {
   const timestamp = new Date(value);
   return Number.isNaN(timestamp.getTime()) ? String(value) : timestamp.toLocaleString();

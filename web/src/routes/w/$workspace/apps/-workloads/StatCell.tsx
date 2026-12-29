@@ -12,9 +12,9 @@ export function StatCell({
   className?: string;
 }) {
   return (
-    <div className={cn("px-4 py-2.5", className)}>
+    <div className={cn("min-w-0 px-4 py-2.5", className)}>
       <div className="micro-label">{label}</div>
-      <div className="readout mt-1 text-base">{value}</div>
+      <div className="readout mt-1 truncate text-base">{value}</div>
     </div>
   );
 }

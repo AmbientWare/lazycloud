@@ -17,7 +17,7 @@ import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
 import { DrawerHeader } from "@/components/shared/DrawerHeader";
 import { ShellButton } from "@/components/shared/ShellDialog";
-import { LogViewer } from "@/components/shared/TaskDrawer/LogViewer";
+import { LogViewer } from "@/components/shared/LogViewer";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";

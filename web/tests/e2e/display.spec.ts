@@ -10,6 +10,7 @@ const locale = Intl.DateTimeFormat().resolvedOptions().locale;
 test.use({ timezoneId: timeZone, locale });
 
 const taskId = "01a27221-b0ce-7e39-8c64-1f2600000001";
+const containerId = "01a27221-b0ce-7e39-8c64-1f2600000003";
 const created = "2026-12-11T06:26:58Z";
 const started = "2026-12-11T06:27:00Z";
 const finished = "2026-12-11T06:28:30.500Z";
@@ -51,7 +52,7 @@ test("times show on the viewer's clock, and results, durations and money as the 
   await page.route(workspaceRoute(`tasks/${taskId}/logs`), (route) =>
     route.fulfill({
       contentType: "application/x-ndjson",
-      body: `${JSON.stringify({ id: 1, task_id: taskId, attempt: 1, stream: "stdout", time: started, data: "squaring" })}\n`,
+      body: `${JSON.stringify({ id: 1, task_id: taskId, container_id: containerId, attempt: 1, stream: "stdout", time: started, data: "squaring" })}\n`,
     }),
   );
   await page.route(/\/v1\/billing\/cost-series\?/, (route) => {
@@ -74,20 +75,20 @@ test("times show on the viewer's clock, and results, durations and money as the 
   );
 
   await page.goto(`/w/acme/tasks/${taskId}`);
-  const drawer = page.getByRole("dialog", { name: "square" });
-  await expect(drawer.getByText("Requested").locator("time")).toHaveAttribute(
+  const activity = page.getByRole("region", { name: "Activity" });
+  await expect(activity.locator("time").first()).toHaveAttribute(
     "title",
     new Date(created).toLocaleString(locale, { timeZone }),
   );
   await expect(
-    drawer
+    activity
       .getByText(formatDuration(Date.parse(finished) - Date.parse(started)), { exact: true })
       .first(),
   ).toBeVisible();
-  await expect(drawer.getByText('"squared": 144')).toBeVisible();
+  await expect(activity.getByText('"squared": 144')).toBeVisible();
 
-  await drawer.getByRole("tab", { name: "Logs" }).click();
-  const log = drawer.getByRole("list", { name: "Log output" });
+  await activity.getByRole("tab", { name: "Logs" }).click();
+  const log = activity.getByRole("list", { name: "Log output" });
   await expect(log).toContainText("squaring");
   await expect(log.locator("time")).toHaveText(
     local(started, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }),

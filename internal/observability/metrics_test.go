@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -186,5 +187,76 @@ func TestLifecycleCombinesTransitionsAndHostStages(t *testing.T) {
 	otherWS, _, _, _ := f.addFunction("other", "reports", "summarize", `{}`)
 	if other, err := f.obs.ContainerLifecycles(t.Context(), otherWS, []execution.ContainerID{container}); err != nil || len(other) != 0 {
 		t.Fatalf("another workspace read the lifecycle: %+v %v", other, err)
+	}
+}
+
+func TestWorkloadMetricsAddUpEveryContainerThatRan(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, `{}`)
+	step := 10 * time.Minute
+	bucket := time.Now().Add(-30 * time.Minute).Truncate(step)
+	folded := bucket.Add(2 * time.Minute)
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", bucket)
+	hostA, a := f.placedContainer(f.release)
+	hostB, b := f.placedContainer(f.release)
+	_, _, _, other := f.addFunction("acme", "billing", "charge", `{}`)
+	hostC, c := f.placedContainer(other)
+	dbtest.Exec(t, f.pool, "update containers set created_at = $1", bucket)
+	dbtest.Exec(t, f.pool, "update containers set stopped_at = $1, state = 'stopped' where id = $2", bucket.Add(step/2), uuid.UUID(b))
+	var samples []observability.MetricSample
+	for at := bucket; at.Before(bucket.Add(step)); at = at.Add(5 * time.Second) {
+		samples = append(samples, sample(hostA, a, at, 2_500_000, 100<<20), sample(hostC, c, at, 5_000_000, 1<<30))
+		if at.Before(bucket.Add(step / 2)) {
+			samples = append(samples, sample(hostB, b, at, 5_000_000, 60<<20))
+		}
+	}
+	if _, err := f.obs.StoreSamples(t.Context(), samples); err != nil {
+		t.Fatal(err)
+	}
+	// The rollup stops inside the step, so part of it is minutes and part samples.
+	dbtest.Exec(t, f.pool, `
+insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes, memory_swap_bytes,
+    network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
+select container_id, date_trunc('minute', sampled_at), count(*), sum(interval_ms), sum(cpu_usage_usec), max(memory_rss_bytes), 0, 0, 0, 0, 0
+from container_metric_samples where sampled_at < $1 group by 1, 2`, folded)
+	dbtest.Exec(t, f.pool, "update container_metric_rollup set rolled_through = $1", folded)
+	quarter := bucket.Truncate(billing.MeteringPeriod)
+	priced := quarter.Add(-billing.MeteringPeriod)
+	dbtest.Exec(t, f.pool, `
+insert into ledger_entries (source_kind, source_id, started_at, ended_at, user_id, workspace_id, app_id, workload_id, billing_owner, rate_class,
+    gpu_count, cpu_millis, memory_bytes, pricing_version, container_nanos, cpu_nanos, memory_nanos, gpu_nanos, egress_bytes)
+select 'egress', $1::uuid, $2::timestamptz, $3::timestamptz, m.user_id, m.workspace_id, $4, $1, 'platform_fleet', 'auto', 0, 0, 0, 'test', 0, 0, 0, 0, 300
+from workspace_members m where m.workspace_id = $5 and m.role = 'owner'`, f.workload, priced, quarter, f.app, uuid.UUID(f.workspace))
+	sent := billing.Egress{Workspace: uuid.UUID(f.workspace), App: f.app, Workload: f.workload, At: quarter}
+	if err := billing.RecordEgress(t.Context(), f.pool, map[billing.Egress]int64{sent: 700}); err != nil {
+		t.Fatal(err)
+	}
+
+	start, end := bucket, bucket.Add(2*step)
+	q := observability.RangeQuery{Start: &start, End: &end, Width: step}
+	metrics, err := f.obs.WorkloadMetrics(t.Context(), f.workspace, f.workload, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(metrics.Points) != 2 {
+		t.Fatalf("points %+v, want one per step", metrics.Points)
+	}
+	if p := metrics.Points[0]; p.Containers != 1.5 || p.CpuMillis != 1000 || p.CpuTotalMillis != 1500 ||
+		p.MemoryRssBytes != 130<<20 || p.MemoryTotalBytes != 3<<27 {
+		t.Fatalf("a step one container ran through and another half of: %+v", p)
+	}
+	if p := metrics.Points[1]; p.Containers != 0 || p.CpuTotalMillis != 0 || p.GpuMemoryTotalBytes != nil {
+		t.Fatalf("a step nothing ran in: %+v", p)
+	}
+	billed, err := f.obs.WorkloadMetrics(t.Context(), f.workspace, f.workload, observability.RangeQuery{Start: &priced, End: &end, Width: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := billed.Egress; e.StepSeconds != 900 || len(e.Points) < 2 || e.Points[0].Bytes != 300 || e.Points[1].Bytes != 700 {
+		t.Fatalf("egress %+v, want the priced quarter's 300 bytes, then the open one's 700", e)
+	}
+	outsider, _, _, _ := f.addFunction("rival", "reports", "summarize", `{}`)
+	if _, err := f.obs.WorkloadMetrics(t.Context(), outsider, f.workload, q); !errors.Is(err, observability.ErrNotFound) {
+		t.Fatalf("another workspace's workload: %v", err)
 	}
 }

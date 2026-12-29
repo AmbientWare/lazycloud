@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -194,6 +195,92 @@ func (p pointRow) out() apitypes.ContainerMetricPoint {
 		out.GpuUtilizationPct, out.GpuMemoryUsedBytes, out.GpuMemoryTotalBytes, out.GpuType = &util, &used, &total, &kind
 	}
 	return out
+}
+
+// egressStep is the period egress is counted in.
+const egressStep = 15 * time.Minute
+
+// WorkloadMetrics returns what all the workload's containers used together
+// per step. It ends at the last whole minute whose samples have arrived, so
+// the newest point is never an average over missing samples.
+func (o *Observability) WorkloadMetrics(ctx context.Context, ws identity.WorkspaceID, workload uuid.UUID, q RangeQuery) (apitypes.WorkloadMetrics, error) {
+	if err := o.workloadInWorkspace(ctx, ws, workload); err != nil {
+		return apitypes.WorkloadMetrics{}, err
+	}
+	width := q.width()
+	now := time.Now()
+	settled := floorEpoch(now.Add(-2*sampleStep), minuteStep)
+	end := settled
+	if q.End != nil {
+		end = pick.Earlier(floorEpoch(*q.End, minuteStep), settled)
+	}
+	start := end.Add(-24 * time.Hour)
+	if q.Start != nil {
+		start = *q.Start
+	}
+	s, err := alignedSpan(&start, &end, width, 0, now)
+	if err != nil {
+		return apitypes.WorkloadMetrics{}, err
+	}
+	if end.Sub(start) > minuteRetention {
+		return apitypes.WorkloadMetrics{}, fmt.Errorf("%w: metrics are kept 7 days", ErrInvalidRange)
+	}
+	rows, err := o.queries.WorkloadMetricPoints(ctx, WorkloadMetricPointsParams{
+		Step: s.interval(), WorkloadID: &workload, StartAt: s.start, EndAt: end,
+	})
+	if err != nil {
+		return apitypes.WorkloadMetrics{}, fmt.Errorf("read workload metrics: %w", err)
+	}
+	used := make(map[time.Time]WorkloadMetricPointsRow, len(rows))
+	for _, r := range rows {
+		used[r.Bucket.UTC()] = r
+	}
+	out := apitypes.WorkloadMetrics{
+		WorkloadId: workload, StepSeconds: int(width / time.Second), Start: s.start, End: end.UTC(),
+		Points: make([]apitypes.WorkloadMetricPoint, 0, len(used)),
+	}
+	for _, bucket := range s.buckets() {
+		length := pick.Earlier(bucket.Add(width), end).Sub(bucket)
+		out.Points = append(out.Points, used[bucket].out(bucket, float64(length.Milliseconds())))
+	}
+	if out.Egress, err = o.workloadEgress(ctx, workload, start, q.End, width, now); err != nil {
+		return apitypes.WorkloadMetrics{}, err
+	}
+	return out, nil
+}
+
+func (r WorkloadMetricPointsRow) out(bucket time.Time, lengthMs float64) apitypes.WorkloadMetricPoint {
+	out := apitypes.WorkloadMetricPoint{
+		Timestamp: bucket, Containers: r.ContainerMs / lengthMs,
+		CpuMillis: r.CpuUsageUsec / lengthMs, CpuTotalMillis: r.CpuTotalMillisMs / lengthMs,
+		MemoryRssBytes: int64(r.MemoryRssByteMs / lengthMs), MemoryTotalBytes: int64(r.MemoryTotalByteMs / lengthMs),
+	}
+	if r.GpuPoints > 0 {
+		used, total := int64(r.GpuMemoryUsedByteMs/lengthMs), int64(r.GpuMemoryTotalByteMs/lengthMs)
+		out.GpuMemoryUsedBytes, out.GpuMemoryTotalBytes = &used, &total
+	}
+	return out
+}
+
+func (o *Observability) workloadEgress(ctx context.Context, workload uuid.UUID, start time.Time, end *time.Time, width time.Duration, now time.Time) (apitypes.WorkloadEgress, error) {
+	step := arith.CeilDiv(width, egressStep) * egressStep
+	s, err := alignedSpan(&start, end, step, 0, now)
+	if err != nil {
+		return apitypes.WorkloadEgress{}, err
+	}
+	rows, err := o.queries.WorkloadEgress(ctx, WorkloadEgressParams{Step: s.interval(), WorkloadID: workload, StartAt: s.start, EndAt: s.end})
+	if err != nil {
+		return apitypes.WorkloadEgress{}, fmt.Errorf("read workload egress: %w", err)
+	}
+	sent := make(map[time.Time]int64, len(rows))
+	for _, r := range rows {
+		sent[r.Bucket.UTC()] = r.Bytes
+	}
+	out := apitypes.WorkloadEgress{StepSeconds: int(step / time.Second)}
+	for _, bucket := range s.buckets() {
+		out.Points = append(out.Points, apitypes.WorkloadEgressPoint{Timestamp: bucket, Bytes: sent[bucket]})
+	}
+	return out, nil
 }
 
 // StartupStageKind names a stage of a container's start.

@@ -1,6 +1,5 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
-import { activityStart } from "@/lib/activity-window";
 import { api, notFound, ok, type Schemas } from "@/lib/api/client";
 import type { operations } from "@/lib/api/generated/openapi";
 
@@ -10,6 +9,7 @@ import {
   selectInfiniteList,
   type InfiniteListQueryData,
 } from "./infinite-list";
+import { metricRefreshMs, metricWindow, type MetricRange } from "./metric-range";
 import {
   criticalLiveQueryMeta,
   type WorkloadRef,
@@ -141,21 +141,39 @@ export function selectVersionList(
   return selectInfiniteList(data, hasNextPage, (version) => String(version.version));
 }
 
-export function performanceQueryOptions(workspace: string, workload: Schemas["Workload"]) {
-  const stepSeconds = 3600;
+export function performanceQueryOptions(
+  workspace: string,
+  workload: Schemas["Workload"],
+  range: MetricRange,
+) {
   return queryOptions({
-    queryKey: workspaceQueryKeys.workloads.performance(workspace, workload.id, stepSeconds),
+    queryKey: workspaceQueryKeys.workloads.performance(workspace, workload.id, range),
     queryFn: ({ signal }) =>
       ok(
         api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/performance", {
-          params: {
-            path: workloadPath(workspace, workload),
-            query: { step_seconds: stepSeconds, start: activityStart() },
-          },
+          params: { path: workloadPath(workspace, workload), query: metricWindow(range) },
           signal,
         }),
       ),
     meta: criticalLiveQueryMeta,
+  });
+}
+
+export function workloadMetricsQueryOptions(
+  workspace: string,
+  workload: Schemas["Workload"],
+  range: MetricRange,
+) {
+  return queryOptions({
+    queryKey: workspaceQueryKeys.workloads.metrics(workspace, workload.id, range),
+    queryFn: ({ signal }) =>
+      ok(
+        api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/metrics", {
+          params: { path: workloadPath(workspace, workload), query: metricWindow(range) },
+          signal,
+        }),
+      ),
+    refetchInterval: metricRefreshMs(range),
   });
 }
 

@@ -462,6 +462,7 @@ class Stream(StrEnum):
 class LogEntry(APIModel):
     id: int
     task_id: str
+    container_id: str
     attempt: int
     stream: Stream
     data: Annotated[str, Field(description="One line of output without its trailing newline.")]
@@ -1670,6 +1671,7 @@ class HttpRequestList(APIModel):
 
 class ContainerLogEntry(APIModel):
     id: int
+    container_id: str
     stream: Stream
     data: Annotated[str, Field(description="One line of output without its trailing newline.")]
     time: AwareDatetime
@@ -1739,6 +1741,28 @@ class ContainerMetricPoint(APIModel):
     gpu_memory_used_bytes: int | None = None
     gpu_memory_total_bytes: int | None = None
     gpu_type: str | None = None
+
+
+class WorkloadMetricPoint(APIModel):
+    timestamp: AwareDatetime
+    containers: Annotated[float, Field(description="How many containers ran.")]
+    cpu_millis: float
+    cpu_total_millis: Annotated[
+        float, Field(description="The CPU the running containers reserved.")
+    ]
+    memory_rss_bytes: int
+    memory_total_bytes: Annotated[
+        int, Field(description="The memory the running containers reserved.")
+    ]
+    gpu_memory_used_bytes: Annotated[
+        int | None, Field(description="Absent when no container with a GPU ran.")
+    ] = None
+    gpu_memory_total_bytes: int | None = None
+
+
+class WorkloadEgressPoint(APIModel):
+    timestamp: AwareDatetime
+    bytes: int
 
 
 class LifecycleStageKind(StrEnum):
@@ -3830,6 +3854,11 @@ class ContainerMetrics(APIModel):
     points: list[ContainerMetricPoint]
 
 
+class WorkloadEgress(APIModel):
+    step_seconds: int
+    points: list[WorkloadEgressPoint]
+
+
 class ComputeConnection(APIModel):
     account_id: str
     phase: AwsConnectionPhase
@@ -4241,6 +4270,15 @@ class Invocation(APIModel):
     result: Annotated[
         Any | None, Field(description="The JSON value the function returned, once it succeeded.")
     ] = None
+
+
+class WorkloadMetrics(APIModel):
+    workload_id: str
+    step_seconds: int
+    start: AwareDatetime
+    end: AwareDatetime
+    points: list[WorkloadMetricPoint]
+    egress: WorkloadEgress
 
 
 class ComputeSummary(APIModel):

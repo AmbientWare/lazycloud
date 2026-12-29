@@ -1147,6 +1147,32 @@ paths:
               schema: { $ref: "#/components/schemas/WorkloadPerformance" }
         default: { $ref: "#/components/responses/Error" }
 
+  /v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/metrics:
+    parameters:
+      - $ref: "#/components/parameters/WorkspacePath"
+      - $ref: "#/components/parameters/AppPath"
+      - $ref: "#/components/parameters/KindPath"
+      - $ref: "#/components/parameters/WorkloadPath"
+    get:
+      operationId: getWorkloadMetrics
+      tags: [observability]
+      summary: CPU, memory, GPU memory and egress of all the workload's containers together
+      description: >-
+        Each point sums every container that ran in its step, weighted by how
+        much of the step it ran. The range ends at the last whole minute
+        measured, defaults to the last 24 hours and spans at most 7 days.
+      parameters:
+        - $ref: "#/components/parameters/StepSeconds"
+        - $ref: "#/components/parameters/RangeStart"
+        - $ref: "#/components/parameters/RangeEnd"
+      responses:
+        "200":
+          description: One point per step, oldest first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkloadMetrics" }
+        default: { $ref: "#/components/responses/Error" }
+
   /v1/workspaces/{workspace}/tasks:
     parameters:
       - $ref: "#/components/parameters/WorkspacePath"
@@ -5924,10 +5950,11 @@ components:
 
     LogEntry:
       type: object
-      required: [id, task_id, attempt, stream, data, time]
+      required: [id, task_id, container_id, attempt, stream, data, time]
       properties:
         id: { type: integer, format: int64 }
         task_id: { type: string, format: uuid }
+        container_id: { type: string, format: uuid }
         attempt: { type: integer }
         stream:
           type: string
@@ -7973,9 +8000,10 @@ components:
 
     ContainerLogEntry:
       type: object
-      required: [id, stream, data, time]
+      required: [id, container_id, stream, data, time]
       properties:
         id: { type: integer, format: int64 }
+        container_id: { type: string, format: uuid }
         stream:
           type: string
           enum: [stdout, stderr, system]
@@ -8094,6 +8122,67 @@ components:
         gpu_memory_used_bytes: { type: integer, format: int64 }
         gpu_memory_total_bytes: { type: integer, format: int64 }
         gpu_type: { type: string }
+
+    WorkloadMetrics:
+      type: object
+      required: [workload_id, step_seconds, start, end, points, egress]
+      properties:
+        workload_id: { type: string, format: uuid }
+        step_seconds: { type: integer }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/WorkloadMetricPoint" }
+        egress: { $ref: "#/components/schemas/WorkloadEgress" }
+
+    WorkloadMetricPoint:
+      description: >-
+        The average over the step that starts at timestamp, added up across
+        containers. A step in which none ran holds zeros.
+      type: object
+      required: [timestamp, containers, cpu_millis, cpu_total_millis, memory_rss_bytes, memory_total_bytes]
+      properties:
+        timestamp: { type: string, format: date-time }
+        containers:
+          description: How many containers ran.
+          type: number
+          format: double
+        cpu_millis: { type: number, format: double }
+        cpu_total_millis:
+          description: The CPU the running containers reserved.
+          type: number
+          format: double
+        memory_rss_bytes: { type: integer, format: int64 }
+        memory_total_bytes:
+          description: The memory the running containers reserved.
+          type: integer
+          format: int64
+        gpu_memory_used_bytes:
+          description: Absent when no container with a GPU ran.
+          type: integer
+          format: int64
+        gpu_memory_total_bytes: { type: integer, format: int64 }
+
+    WorkloadEgress:
+      description: >-
+        The bytes the workload sent out of the platform, the ones its bill
+        counts. They are counted per quarter of an hour, so step_seconds is a
+        multiple of 900.
+      type: object
+      required: [step_seconds, points]
+      properties:
+        step_seconds: { type: integer }
+        points:
+          type: array
+          items: { $ref: "#/components/schemas/WorkloadEgressPoint" }
+
+    WorkloadEgressPoint:
+      type: object
+      required: [timestamp, bytes]
+      properties:
+        timestamp: { type: string, format: date-time }
+        bytes: { type: integer, format: int64 }
 
     LifecycleStageKind:
       type: string

@@ -149,7 +149,7 @@ func (q *Queries) OutputCursor(ctx context.Context, id int64) (int64, error) {
 }
 
 const previewOutputAfter = `-- name: PreviewOutputAfter :many
-select l.id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
+select l.id, c.id as container_id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
        (l.writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from containers c
 cross join lateral (
@@ -172,12 +172,13 @@ type PreviewOutputAfterParams struct {
 }
 
 type PreviewOutputAfterRow struct {
-	ID       int64
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-	Writer   int64
-	Settled  bool
+	ID          int64
+	ContainerID uuid.UUID
+	Stream      string
+	Data        string
+	LoggedAt    time.Time
+	Writer      int64
+	Settled     bool
 }
 
 func (q *Queries) PreviewOutputAfter(ctx context.Context, arg PreviewOutputAfterParams) ([]PreviewOutputAfterRow, error) {
@@ -196,6 +197,7 @@ func (q *Queries) PreviewOutputAfter(ctx context.Context, arg PreviewOutputAfter
 		var i PreviewOutputAfterRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.ContainerID,
 			&i.Stream,
 			&i.Data,
 			&i.LoggedAt,
@@ -439,7 +441,7 @@ func (q *Queries) RequestLogsAfter(ctx context.Context, arg RequestLogsAfterPara
 }
 
 const workloadOutputAfter = `-- name: WorkloadOutputAfter :many
-select id, stream, data, logged_at, writer::text::bigint as writer,
+select id, container_id, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from container_logs
 where workload_id = $1 and (writer, id) > (($2::bigint)::text::xid8, $3::bigint)
@@ -455,12 +457,13 @@ type WorkloadOutputAfterParams struct {
 }
 
 type WorkloadOutputAfterRow struct {
-	ID       int64
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-	Writer   int64
-	Settled  bool
+	ID          int64
+	ContainerID uuid.UUID
+	Stream      string
+	Data        string
+	LoggedAt    time.Time
+	Writer      int64
+	Settled     bool
 }
 
 func (q *Queries) WorkloadOutputAfter(ctx context.Context, arg WorkloadOutputAfterParams) ([]WorkloadOutputAfterRow, error) {
@@ -479,6 +482,7 @@ func (q *Queries) WorkloadOutputAfter(ctx context.Context, arg WorkloadOutputAft
 		var i WorkloadOutputAfterRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.ContainerID,
 			&i.Stream,
 			&i.Data,
 			&i.LoggedAt,

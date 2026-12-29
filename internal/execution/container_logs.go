@@ -23,10 +23,11 @@ const ChannelContainerLog database.Channel = "lc_container_log"
 
 // ContainerLogEntry is a stored line of a container's own output.
 type ContainerLogEntry struct {
-	ID     int64
-	Stream LogStream
-	Data   string
-	Time   time.Time
+	ID        int64
+	Container ContainerID
+	Stream    LogStream
+	Data      string
+	Time      time.Time
 }
 
 // ContainerLogLine is a line a container wrote outside attempts, for the
@@ -111,7 +112,7 @@ func (e *Execution) RequestLogs(ctx context.Context, workspace uuid.UUID, reques
 func containerLogEntries(rows []ContainerLog) []ContainerLogEntry {
 	out := make([]ContainerLogEntry, len(rows))
 	for n, row := range rows {
-		out[n] = ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt}
+		out[n] = ContainerLogEntry{ID: row.ID, Container: ContainerID(row.ContainerID), Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt}
 	}
 	return out
 }

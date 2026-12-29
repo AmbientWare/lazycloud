@@ -657,9 +657,10 @@ const (
 )
 
 // LogEntry is one line of a task's, container's, database's or image build's
-// output. Only a task's has a TaskID.
+// output. Only a task's has a TaskID, and an image build's has no ContainerID.
 type LogEntry struct {
-	Attempt int `json:"attempt"`
+	Attempt     int    `json:"attempt"`
+	ContainerID string `json:"container_id"`
 	// One line of output without its trailing newline.
 	Data   string    `json:"data"`
 	ID     int64     `json:"id"`

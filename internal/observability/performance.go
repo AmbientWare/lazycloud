@@ -28,16 +28,24 @@ func (q RangeQuery) width() time.Duration {
 	return q.Width
 }
 
+func (o *Observability) workloadInWorkspace(ctx context.Context, ws identity.WorkspaceID, workload uuid.UUID) error {
+	_, err := o.queries.WorkloadInWorkspace(ctx, WorkloadInWorkspaceParams{ID: workload, WorkspaceID: uuid.UUID(ws)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apitypes.Missing(ErrNotFound, "workload %s", workload)
+	}
+	if err != nil {
+		return fmt.Errorf("read workload: %w", err)
+	}
+	return nil
+}
+
 // WorkloadPerformance buckets a workload's tasks or HTTP requests by start:
 // run time percentiles of finished tasks, outcomes and the containers
 // started for it. Buckets without either are left out. The default range is
 // the last 24 hours.
 func (o *Observability) WorkloadPerformance(ctx context.Context, ws identity.WorkspaceID, workload uuid.UUID, q RangeQuery) (apitypes.WorkloadPerformance, error) {
-	if _, err := o.queries.WorkloadInWorkspace(ctx, WorkloadInWorkspaceParams{ID: workload, WorkspaceID: uuid.UUID(ws)}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return apitypes.WorkloadPerformance{}, apitypes.Missing(ErrNotFound, "workload %s", workload)
-		}
-		return apitypes.WorkloadPerformance{}, fmt.Errorf("read workload: %w", err)
+	if err := o.workloadInWorkspace(ctx, ws, workload); err != nil {
+		return apitypes.WorkloadPerformance{}, err
 	}
 	width := q.width()
 	start := q.Start

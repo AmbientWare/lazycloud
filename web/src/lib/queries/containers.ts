@@ -9,6 +9,7 @@ import {
   selectInfiniteList,
   type InfiniteListQueryData,
 } from "./infinite-list";
+import { metricRefreshMs, metricWindow, type MetricRange, type TimeWindow } from "./metric-range";
 import {
   criticalLiveQueryMeta,
   type WorkloadRef,
@@ -45,22 +46,33 @@ export function containersQueryOptions(
 
 const LIVE_CONTAINER_PAGE = 1000;
 
+async function allLiveContainers(workspace: string, workload_id?: string, signal?: AbortSignal) {
+  return allPages(async (cursor) => {
+    const page = await ok(
+      api.GET("/v1/workspaces/{workspace}/containers", {
+        params: {
+          path: { workspace },
+          query: { workload_id, live: true, limit: LIVE_CONTAINER_PAGE, cursor },
+        },
+        signal,
+      }),
+    );
+    return { items: page.containers, next: page.next_cursor };
+  });
+}
+
 export function liveContainersQueryOptions(workspace: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.containers.live(workspace),
-    queryFn: ({ signal }) =>
-      allPages(async (cursor) => {
-        const page = await ok(
-          api.GET("/v1/workspaces/{workspace}/containers", {
-            params: {
-              path: { workspace },
-              query: { live: true, limit: LIVE_CONTAINER_PAGE, cursor },
-            },
-            signal,
-          }),
-        );
-        return { items: page.containers, next: page.next_cursor };
-      }),
+    queryFn: ({ signal }) => allLiveContainers(workspace, undefined, signal),
+    meta: criticalLiveQueryMeta,
+  });
+}
+
+export function workloadLiveContainersQueryOptions(workspace: string, workloadId: string) {
+  return queryOptions({
+    queryKey: workspaceQueryKeys.containers.ofWorkload(workspace, workloadId),
+    queryFn: ({ signal }) => allLiveContainers(workspace, workloadId, signal),
     meta: criticalLiveQueryMeta,
   });
 }
@@ -97,21 +109,29 @@ export function stopContainerMutationOptions(workspace: string, containerId: str
   });
 }
 
+/** Without a window, the container's last hour of life. */
 export function containerMetricsQueryOptions(
   workspace: string,
   containerId: string,
   live: boolean,
+  window: MetricRange | TimeWindow | null = null,
 ) {
   return queryOptions({
-    queryKey: workspaceQueryKeys.containers.metrics(workspace, containerId),
+    queryKey: workspaceQueryKeys.containers.metrics(workspace, containerId, window),
     queryFn: ({ signal }) =>
       ok(
         api.GET("/v1/workspaces/{workspace}/containers/{container}/metrics", {
-          params: { path: { workspace, container: containerId } },
+          params: {
+            path: { workspace, container: containerId },
+            query:
+              typeof window === "string"
+                ? { start: metricWindow(window).start }
+                : (window ?? undefined),
+          },
           signal,
         }),
       ),
-    refetchInterval: live ? 5_000 : false,
+    refetchInterval: live ? (typeof window === "string" ? metricRefreshMs(window) : 5_000) : false,
   });
 }
 

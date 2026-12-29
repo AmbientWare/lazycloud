@@ -3,6 +3,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api, ok, type Schemas } from "@/lib/api/client";
 
 import { LIST_PAGE_SIZE, nextListCursor } from "./infinite-list";
+import { metricRefreshMs, metricWindow, type MetricRange } from "./metric-range";
 import { accountQueryKeys } from "./workspace-keys";
 
 export type UsageCostWindow = {
@@ -62,6 +63,28 @@ export function accountCostSeriesQueryOptions(
         }),
       ),
     staleTime: 30_000,
+  });
+}
+
+/** What the signed-in account paid for the workload; nothing for one another account pays for. */
+export function workloadCostQueryOptions(workloadId: string, range: MetricRange) {
+  return queryOptions({
+    queryKey: accountQueryKeys.usage.workload(workloadId, range),
+    queryFn: ({ signal }) =>
+      ok(
+        api.GET("/v1/billing/cost-series", {
+          params: {
+            query: {
+              start: metricWindow(range).start,
+              end: new Date().toISOString(),
+              workload_id: workloadId,
+              bucket: "day",
+            },
+          },
+          signal,
+        }),
+      ),
+    staleTime: metricRefreshMs(range),
   });
 }
 
