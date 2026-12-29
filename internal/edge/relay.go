@@ -21,6 +21,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/identity"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const (
@@ -135,25 +136,23 @@ func (e *Edge) unlinkHost(ctx context.Context, host uuid.UUID) {
 func (e *Edge) stream(ctx context.Context, host uuid.UUID) (*parkedStream, error) {
 	deadline := time.Now().Add(streamWait)
 	for {
-		until := deadline
-		if !e.hosts.connected(host) {
-			peer, err := e.peerFor(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			if peer.address != "" {
-				p, err := e.relayTo(ctx, peer, host)
-				if status.Code(err) != codes.Unavailable {
-					return p, err
-				}
-				peer = e.keepPeer(host, peerLink{})
-			}
-			if peer.until.Before(deadline) {
-				until = peer.until
-			}
+		p, err := e.hosts.takeConnected(ctx, host, deadline)
+		if !errors.Is(err, errNoStream) || !time.Now().Before(deadline) {
+			return p, err
 		}
-		p, err := e.hosts.take(ctx, host, until)
-		if !errors.Is(err, errNoStream) || until.Equal(deadline) {
+		peer, err := e.peerFor(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if peer.address != "" {
+			p, err := e.relayTo(ctx, peer, host, deadline)
+			if status.Code(err) != codes.Unavailable {
+				return p, err
+			}
+			peer = e.keepPeer(host, peerLink{})
+		}
+		p, err = e.hosts.take(ctx, host, pick.Earlier(peer.until, deadline))
+		if !errors.Is(err, errNoStream) {
 			return p, err
 		}
 	}
@@ -206,7 +205,7 @@ func (r *relaying) inClusterConn(address string) (*grpc.ClientConn, error) {
 	return c, nil
 }
 
-func (e *Edge) relayTo(ctx context.Context, peer peerLink, host uuid.UUID) (*parkedStream, error) {
+func (e *Edge) relayTo(ctx context.Context, peer peerLink, host uuid.UUID, deadline time.Time) (*parkedStream, error) {
 	address := peer.address
 	conn, err := e.relay.inClusterConn(address)
 	if err != nil {
@@ -217,6 +216,10 @@ func (e *Edge) relayTo(ctx context.Context, peer peerLink, host uuid.UUID) (*par
 		"authorization", "Bearer "+e.id.String()+":"+e.relay.token, hostMetadata, host.String())
 	stream, err := hostproto.NewEdgeRelayClient(conn).Forward(streamCtx)
 	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("relay to edge %s: %w", address, err)
+	}
+	if err := awaitTaken(ctx, stream, cancel, deadline); err != nil {
 		cancel()
 		return nil, fmt.Errorf("relay to edge %s: %w", address, err)
 	}
@@ -242,6 +245,25 @@ func (e *Edge) relayTo(ctx context.Context, peer peerLink, host uuid.UUID) (*par
 	return p, nil
 }
 
+func awaitTaken(ctx context.Context, stream grpc.ClientStream, cancel context.CancelFunc, deadline time.Time) error {
+	waiting, stop := context.WithDeadline(ctx, deadline)
+	defer stop()
+	waited := context.AfterFunc(waiting, cancel)
+	taken, err := stream.Header()
+	switch {
+	case !waited() && ctx.Err() != nil:
+		return ctx.Err()
+	case waiting.Err() != nil:
+		return errNoStream
+	case err == nil && taken == nil:
+		err = stream.RecvMsg(&hostproto.ForwardUp{})
+	}
+	if err != nil {
+		return fmt.Errorf("wait for it to take the request: %w", err)
+	}
+	return nil
+}
+
 // gRPC forbids Send concurrent with CloseSend, so relayedStream serializes
 // them; a Send after the half-close fails.
 type relayedStream struct {
@@ -257,17 +279,6 @@ func (s *relayedStream) Send(msg *hostproto.ForwardDown) error {
 		return io.ErrClosedPipe
 	}
 	return s.BidiStreamingClient.Send(msg)
-}
-
-// refused reports whether err ended the relay before the other edge gave the
-// request to the host. Its headers say it did, and from then on the workload
-// may have the request, so it is not sent again.
-func (s *relayedStream) refused(err error) bool {
-	if status.Code(err) != codes.Unavailable {
-		return false
-	}
-	taken, _ := s.Header()
-	return taken == nil
 }
 
 func (s *relayedStream) closeSend() {
@@ -342,10 +353,7 @@ func (s *RelayServer) Forward(stream hostproto.EdgeRelay_ForwardServer) error {
 	if err != nil {
 		return err
 	}
-	if !s.edge.hosts.connected(host) {
-		return status.Error(codes.Unavailable, "this edge does not hold the host's data connection")
-	}
-	p, err := s.edge.hosts.take(ctx, host, time.Now().Add(streamWait))
+	p, err := s.edge.hosts.takeConnected(ctx, host, time.Now().Add(streamWait))
 	if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
 	}

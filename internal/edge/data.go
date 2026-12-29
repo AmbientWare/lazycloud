@@ -16,6 +16,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/arith"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/pick"
 )
 
 const streamWait = 10 * time.Second
@@ -88,7 +89,7 @@ func (h *hostStreams) connected(host uuid.UUID) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	pool := h.hosts[host]
-	return pool != nil && (pool.demand != nil || len(pool.idle) > 0)
+	return !h.closed && pool != nil && (pool.demand != nil || len(pool.idle) > 0)
 }
 
 func (h *hostStreams) poolLocked(host uuid.UUID) *hostPool {
@@ -222,6 +223,16 @@ func (e *Edge) Shutdown() {
 }
 
 var errNoStream = errors.New("the container's host is not connected")
+
+func (h *hostStreams) takeConnected(ctx context.Context, host uuid.UUID, deadline time.Time) (*parkedStream, error) {
+	for h.connected(host) && time.Now().Before(deadline) {
+		p, err := h.take(ctx, host, pick.Earlier(time.Now().Add(peerRetry), deadline))
+		if !errors.Is(err, errNoStream) {
+			return p, err
+		}
+	}
+	return nil, errNoStream
+}
 
 func (h *hostStreams) take(ctx context.Context, host uuid.UUID, until time.Time) (*parkedStream, error) {
 	timer := time.NewTimer(time.Until(until))

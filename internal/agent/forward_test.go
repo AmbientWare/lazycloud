@@ -208,6 +208,32 @@ func TestARestartWaitsUntilTheServerHasEachAnswer(t *testing.T) {
 	}
 }
 
+func TestALeavingServerGetsTheAnswerToARequestItGave(t *testing.T) {
+	t.Parallel()
+	data, c := forwardingAgent(t, nil, os.Stderr)
+	asked, finish := make(chan struct{}), make(chan struct{})
+	serveSocket(t, c, controlSocketName, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(asked)
+		<-finish
+		_, _ = io.WriteString(w, "answered")
+	}))
+	call := data.assign(t, controlHead(c.id, http.MethodGet, "/"))
+	defer close(call.done)
+	call.sendBody(t, 0)
+	<-asked
+	for _, listen := range []string{"first", "next"} {
+		select {
+		case data.endListen <- struct{}{}:
+		case <-time.After(testkit.WaitLimit):
+			t.Fatalf("the agent's %s Listen call did not come", listen)
+		}
+	}
+	close(finish)
+	if got := call.answer(t); got.body != "answered" {
+		t.Fatalf("the request was answered %+v", got)
+	}
+}
+
 func TestATunnelsCallerReadsTheReplyAfterItEndsWhatItSends(t *testing.T) {
 	t.Parallel()
 	data, c := forwardingAgent(t, nil, os.Stderr)

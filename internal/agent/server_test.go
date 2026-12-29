@@ -55,7 +55,7 @@ type hostServer struct {
 func newHostServer() *hostServer {
 	return &hostServer{
 		joinToken: "lc_join", hostID: uuid.NewString(), hostToken: "lc_host_" + uuid.NewString(),
-		data:         &dataServer{calls: make(chan *forwardCall, 64)},
+		data:         &dataServer{calls: make(chan *forwardCall, 64), endListen: make(chan struct{})},
 		view:         newHostView(),
 		queued:       map[string][]*hostproto.ClaimedTask{},
 		queueChanged: make(chan struct{}),
@@ -604,8 +604,9 @@ func (s *serverSession) messages() []*hostproto.HostMessage {
 
 type dataServer struct {
 	hostproto.UnimplementedHostDataServer
-	calls chan *forwardCall
-	pods  atomic.Pointer[podServer]
+	calls     chan *forwardCall
+	endListen chan struct{}
+	pods      atomic.Pointer[podServer]
 }
 
 type forwardCall struct {
@@ -614,8 +615,12 @@ type forwardCall struct {
 }
 
 func (d *dataServer) Listen(_ *hostproto.ListenRequest, stream hostproto.HostData_ListenServer) error {
-	<-stream.Context().Done()
-	return nil
+	select {
+	case <-stream.Context().Done():
+		return nil
+	case <-d.endListen:
+		return status.Error(codes.Unavailable, "the server is shutting down")
+	}
 }
 
 func (d *dataServer) Forward(stream hostproto.HostData_ForwardServer) error {

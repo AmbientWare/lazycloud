@@ -33,12 +33,16 @@ type dataLink struct {
 	client hostproto.HostDataClient
 
 	mu       sync.Mutex
-	idle     int
 	total    int
 	inFlight int
 	closed   bool
 	quiet    chan struct{}
 	streams  sync.WaitGroup
+}
+
+type listening struct {
+	idle  int
+	ended bool
 }
 
 // admit counts a request in flight unless the link is closed.
@@ -88,16 +92,22 @@ func (d *dataLink) run(ctx context.Context) {
 }
 
 func (d *dataLink) listen(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
+	l := &listening{}
+	defer func() {
+		d.mu.Lock()
+		l.ended = true
+		d.mu.Unlock()
+	}()
+	listenCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	events, err := d.client.Listen(ctx, &hostproto.ListenRequest{Admits: true})
+	events, err := d.client.Listen(listenCtx, &hostproto.ListenRequest{Admits: true})
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	received := make(chan *hostproto.ListenEvent)
 	failed := make(chan error, 1)
-	d.streams.Go(func() { hostproto.Pump(ctx, events.Recv, received, failed) })
-	d.topUp(ctx)
+	d.streams.Go(func() { hostproto.Pump(listenCtx, events.Recv, received, failed) })
+	d.topUp(ctx, l)
 	ticker := time.NewTicker(topUpInterval)
 	defer ticker.Stop()
 	for {
@@ -107,23 +117,23 @@ func (d *dataLink) listen(ctx context.Context) error {
 		case err := <-failed:
 			return fmt.Errorf("receive: %w", err)
 		case event := <-received:
-			d.fill(ctx, min(int(event.GetStreams()), maxStreamsPerEvent))
+			d.fill(ctx, l, min(int(event.GetStreams()), maxStreamsPerEvent))
 		case <-ticker.C:
-			d.topUp(ctx)
+			d.topUp(ctx, l)
 		}
 	}
 }
 
-func (d *dataLink) topUp(ctx context.Context) { d.fill(ctx, minIdleStreams) }
+func (d *dataLink) topUp(ctx context.Context, l *listening) { d.fill(ctx, l, minIdleStreams) }
 
-func (d *dataLink) fill(ctx context.Context, n int) {
+func (d *dataLink) fill(ctx context.Context, l *listening, n int) {
 	d.mu.Lock()
-	missing := n - d.idle
+	missing := n - l.idle
 	d.mu.Unlock()
-	d.open(ctx, missing)
+	d.open(ctx, l, missing)
 }
 
-func (d *dataLink) open(ctx context.Context, n int) {
+func (d *dataLink) open(ctx context.Context, l *listening, n int) {
 	for range n {
 		d.mu.Lock()
 		if d.total >= maxDataStreams {
@@ -131,21 +141,21 @@ func (d *dataLink) open(ctx context.Context, n int) {
 			return
 		}
 		d.total++
-		d.idle++
+		l.idle++
 		d.mu.Unlock()
-		d.streams.Go(func() { d.forward(ctx) })
+		d.streams.Go(func() { d.forward(ctx, l) })
 	}
 }
 
 type forwardStream = hostproto.HostData_ForwardClient
 
-func (d *dataLink) forward(ctx context.Context) {
+func (d *dataLink) forward(ctx context.Context, l *listening) {
 	assigned := false
 	defer func() {
 		d.mu.Lock()
 		d.total--
 		if !assigned {
-			d.idle--
+			l.idle--
 		}
 		d.mu.Unlock()
 	}()
@@ -161,11 +171,11 @@ func (d *dataLink) forward(ctx context.Context) {
 	}
 	assigned = true
 	d.mu.Lock()
-	d.idle--
-	refill := d.idle < minIdleStreams
+	l.idle--
+	refill := !l.ended && l.idle < minIdleStreams
 	d.mu.Unlock()
 	if refill {
-		d.open(ctx, 1)
+		d.open(ctx, l, 1)
 	}
 	requestCtx, cancelRequest := context.WithCancel(streamCtx)
 	defer cancelRequest()

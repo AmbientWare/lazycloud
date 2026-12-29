@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -545,6 +546,53 @@ insert into host_data_links (host_id, edge_id, admits) select $1, id, true from 
 	close(host.release)
 	if status, _ := request.next(t, "whose host was changing servers"); status != http.StatusOK {
 		t.Fatalf("a request whose host was changing servers answered %d; want 200", status)
+	}
+}
+
+func TestARequestWaitingAtAServerThatLeavesFollowsItsHost(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		send func(t *testing.T, leaving, another *Edge, host uuid.UUID) <-chan int
+	}{
+		{"to a workload", func(t *testing.T, leaving, _ *Edge, _ uuid.UUID) <-chan int {
+			return calling(t, leaving, "/")
+		}},
+		{"to a container, through another server", func(t *testing.T, _, another *Edge, host uuid.UUID) <-chan int {
+			answer := make(chan int, 1)
+			go func() {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("a body"))
+				resp, err := another.RoundTrip(t.Context(), host, uuid.New(), req)
+				if err != nil {
+					t.Log(err)
+					answer <- http.StatusServiceUnavailable
+					return
+				}
+				_ = resp.Body.Close()
+				answer <- resp.StatusCode
+			}()
+			return answer
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			leaving, another := servingEdge(t, pool), servingEdge(t, pool)
+			host := newBoundedHost()
+			close(host.release)
+			host.connect(t, pool, leaving, hostID, 0)
+			answer := row.send(t, leaving, another, hostID)
+			select {
+			case <-host.streamsWanted:
+			case <-time.After(testkit.WaitLimit):
+				t.Fatal("the request does not wait for a stream of its host")
+			}
+			leaving.Shutdown()
+			host.connect(t, pool, servingEdge(t, pool), hostID, 4)
+			answered(t, answer, http.StatusOK, row.name+" whose server left")
+		})
 	}
 }
 
