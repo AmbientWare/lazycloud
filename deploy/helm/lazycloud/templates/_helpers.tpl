@@ -103,8 +103,9 @@ its secret keys as references. (list $ "server").
 {{- end -}}
 
 {{/*
-Replicas spread over nodes and zones, counting old and new revisions, so one
-node or zone loss leaves a replica. minDomains keeps a second replica Pending
+Replicas of one revision spread over nodes and zones, so one node or zone loss
+leaves a replica. Counting the old revision too would let a rollout end with
+every new replica on one node. minDomains keeps a second replica Pending
 in a single-zone cluster, which makes the autoscaler add capacity elsewhere.
 */}}
 {{- define "lazycloud.spread" -}}
@@ -116,6 +117,7 @@ in a single-zone cluster, which makes the autoscaler add capacity elsewhere.
   labelSelector:
     matchLabels:
       app.kubernetes.io/name: {{ $ }}
+  matchLabelKeys: [pod-template-hash]
 {{- end }}
 {{- end -}}
 
