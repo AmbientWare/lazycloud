@@ -22,8 +22,8 @@ spec:
     spec:
       serviceAccountName: {{ .Values.serviceAccounts.server }}
       automountServiceAccountToken: false
-      {{- if lt (int .Values.server.terminationGracePeriodSeconds) (add (int .Values.server.drainDelaySeconds) 15) }}
-      {{- fail "server.terminationGracePeriodSeconds must cover drainDelaySeconds plus the 10 second shutdown grace and 5 seconds of margin" }}
+      {{- if lt (int .Values.server.terminationGracePeriodSeconds) (add (int .Values.server.drainDelaySeconds) 135) }}
+      {{- fail "server.terminationGracePeriodSeconds must cover drainDelaySeconds plus the 130 second shutdown grace and 5 seconds of margin" }}
       {{- end }}
       terminationGracePeriodSeconds: {{ .Values.server.terminationGracePeriodSeconds }}
       securityContext:

@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -57,7 +61,9 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	}
 	cfg := serveConfig{objectStore: storagetest.Config(t), secretsKey: key, drainDelay: time.Millisecond}
 	cfg.images.Registry = "127.0.0.1:1"
-	ls := listeners{http: testkit.Listen(t), grpc: testkit.Listen(t), health: testkit.Listen(t), edge: testkit.Listen(t), relay: testkit.Listen(t)}
+	ls := listeners{http: testkit.Listen(t), grpc: testkit.Listen(t), health: testkit.Listen(t), edge: testkit.Listen(t), relay: testkit.Listen(t), tcp: testkit.Listen(t)}
+	cfg.tcp.url = "tls://tcp.lazycloud.localhost"
+	cfg.tcp.cert, cfg.tcp.key = certificateFiles(t)
 	cfg.edgeURL, cfg.relayURL = "http://lazycloud.localhost:8082", ls.relay.Addr().String()
 	api := "http://" + ls.http.Addr().String()
 	probes := "http://" + ls.health.Addr().String()
@@ -96,12 +102,17 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	if status := get(t, api+"/v1/me", token); status != http.StatusOK {
 		t.Fatalf("API while draining = %d, want 200", status)
 	}
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(t.Context(), "tcp", ls.tcp.Addr().String())
+	if err != nil {
+		t.Fatalf("a TCP connection while draining: %v", err)
+	}
+	_ = conn.Close()
 	endDrain()
 	if err := <-done; err != nil {
 		t.Fatalf("serve: %v", err)
 	}
-	var dialer net.Dialer
-	for _, l := range []net.Listener{ls.http, ls.health} {
+	for _, l := range []net.Listener{ls.http, ls.health, ls.tcp} {
 		if conn, err := dialer.DialContext(t.Context(), "tcp", l.Addr().String()); err == nil {
 			_ = conn.Close()
 			t.Fatalf("%s still accepts after shutdown", l.Addr())
@@ -111,6 +122,25 @@ func TestServeDrainsOnShutdown(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "select last_used_at from api_tokens where name = 'drain'").Scan(&used); err != nil || used == nil {
 		t.Fatalf("token use during the drain was not recorded: %v %v", used, err)
 	}
+}
+
+func certificateFiles(t *testing.T) (cert, key string) {
+	t.Helper()
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	pair := server.TLS.Certificates[0]
+	private, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cert, key = filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	for path, block := range map[string]*pem.Block{cert: {Type: "CERTIFICATE", Bytes: pair.Certificate[0]}, key: {Type: "PRIVATE KEY", Bytes: private}} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return cert, key
 }
 
 func get(t *testing.T, url, token string) int {
