@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -143,6 +144,7 @@ func TestAContainerIsServedAgainAfterItsHostsTrafficProgramIsGone(t *testing.T) 
 	e := newEnv(t)
 	close(e.server.api.Answer)
 	e.server.data.ServePods(traffictest.NewPods(pod, pod.Route()))
+	e.metricsInterval = 200 * time.Millisecond
 	first := e.startAgent()
 	session := e.session()
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
@@ -166,12 +168,16 @@ func TestAContainerIsServedAgainAfterItsHostsTrafficProgramIsGone(t *testing.T) 
 	served(t)
 
 	t.Run("because it crashed", func(t *testing.T) {
+		counter := counted(t, session, id)
 		for _, pid := range e.trafficPrograms(t) {
 			if err := unix.Kill(pid, unix.SIGKILL); err != nil {
 				t.Fatal(err)
 			}
 		}
 		served(t)
+		if now := counted(t, session, id); now != counter {
+			t.Fatalf("the container's egress is counted anew by %s, so what %s held is not billed", now, counter)
+		}
 	})
 	t.Run("because an agent of another build came and went without a session's word", func(t *testing.T) {
 		programs := e.trafficPrograms(t)
@@ -190,6 +196,23 @@ func TestAContainerIsServedAgainAfterItsHostsTrafficProgramIsGone(t *testing.T) 
 		})
 		served(t)
 	})
+}
+
+func counted(t *testing.T, s *serverSession, container string) string {
+	t.Helper()
+	seen := len(s.messages())
+	var id string
+	testkit.Eventually(t, "the agent reports the container's egress", func() bool {
+		for _, m := range s.messages()[seen:] {
+			for _, c := range m.GetMetrics().GetEgress() {
+				if c.GetContainerId() == container {
+					id = c.GetCounterId()
+				}
+			}
+		}
+		return id != ""
+	})
+	return id
 }
 
 func (e *env) trafficPrograms(t *testing.T) []int {

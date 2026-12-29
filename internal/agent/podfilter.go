@@ -85,6 +85,7 @@ type bridgeFilter struct {
 	containers *nftables.Set
 	hardware   *nftables.Set
 	held       bridgeElements
+	redirected *nftables.Chain
 	unreached  *nftables.Chain
 	egress     egressCounters
 }
@@ -123,7 +124,7 @@ func installBridgeFilter(host string, workloads containerBridge, builds []contai
 	name := fmt.Sprintf("%s%d-%d-%s-%s", hostproto.BridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8], host)
 	f := newBridgeFilter(name, workloads, builds, port, fleet)
 	f.host = host
-	return f, f.install(port)
+	return f, f.install()
 }
 
 func probeBridgeFilter(name string, workloads containerBridge) error {
@@ -132,7 +133,7 @@ func probeBridgeFilter(name string, workloads containerBridge) error {
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	if err := f.queue(conn, f.port); err != nil {
+	if err := f.queue(conn); err != nil {
 		return err
 	}
 	for _, family := range f.families {
@@ -146,12 +147,12 @@ func probeBridgeFilter(name string, workloads containerBridge) error {
 
 // install replaces the table in one batch, its addresses included, so a
 // container is held to the bridge throughout.
-func (f *bridgeFilter) install(port uint16) error {
+func (f *bridgeFilter) install() error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	if err := f.queue(conn, port); err != nil {
+	if err := f.queue(conn); err != nil {
 		return err
 	}
 	if _, err := f.queueElements(conn, bridgeElements{}, f.held); err != nil {
@@ -160,11 +161,46 @@ func (f *bridgeFilter) install(port uint16) error {
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("install the bridge table: %w", err)
 	}
-	f.port = port
 	f.egress.mu.Lock()
 	f.egress.counting = map[string]egressCounter{}
 	f.egress.mu.Unlock()
 	return nil
+}
+
+func (f *bridgeFilter) redirectTo(port uint16) error {
+	conn, err := nftables.New()
+	if err != nil {
+		return fmt.Errorf("open netfilter: %w", err)
+	}
+	conn.FlushChain(f.redirected)
+	f.queueRedirects(conn, port)
+	if err := conn.Flush(); err != nil {
+		return fmt.Errorf("redirect containers' connections to port %d: %w", port, err)
+	}
+	f.port = port
+	return nil
+}
+
+func (f *bridgeFilter) queueRedirects(conn *nftables.Conn, port uint16) {
+	from, tcp := inputDevice(expr.CmpOpEq, f.workloads.device), protocol(unix.IPPROTO_TCP)
+	// The source and destination addresses lie side by side in the header
+	// and are read as one key.
+	addresses := &expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 8}
+	toListener := []expr.Any{
+		&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
+		&expr.Redir{RegisterProtoMin: 1, RegisterProtoMax: 1, Flags: unix.NF_NAT_RANGE_PROTO_SPECIFIED},
+	}
+	addRule(conn, f.redirected, from, tcp, []expr.Any{
+		addresses,
+		&expr.Lookup{SourceRegister: 1, SetName: f.pods.Name, SetID: f.pods.ID},
+	}, toListener)
+	// The port follows the two addresses in the key, in the register after
+	// theirs.
+	addRule(conn, f.redirected, from, tcp, []expr.Any{
+		addresses,
+		&expr.Payload{DestRegister: unix.NFT_REG32_02, Base: expr.PayloadBaseTransportHeader, Offset: tcpDestinationOffset, Len: 2},
+		&expr.Lookup{SourceRegister: 1, SetName: f.storage.Name, SetID: f.storage.ID},
+	}, toListener)
 }
 
 func (f *bridgeFilter) restore() (bool, error) {
@@ -178,7 +214,7 @@ func (f *bridgeFilter) restore() (bool, error) {
 			return false, fmt.Errorf("list netfilter tables: %w", err)
 		}
 		if !slices.ContainsFunc(tables, func(table *nftables.Table) bool { return table.Name == f.name }) {
-			return true, f.install(f.port)
+			return true, f.install()
 		}
 	}
 	return false, nil
@@ -206,7 +242,7 @@ func (f *bridgeFilter) clear(conn *nftables.Conn) {
 	}
 }
 
-func (f *bridgeFilter) queue(conn *nftables.Conn, port uint16) error {
+func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	f.clear(conn)
 	workloads, builds := f.workloads, f.builds
 	table := conn.AddTable(f.table)
@@ -238,28 +274,12 @@ func (f *bridgeFilter) queue(conn *nftables.Conn, port uint16) error {
 	toPods := in(ipv4DestinationOffset, hostproto.PodAddresses())
 	tcp := protocol(unix.IPPROTO_TCP)
 	rule := func(chain *nftables.Chain, parts ...[]expr.Any) { addRule(conn, chain, parts...) }
-	redirect := conn.AddChain(&nftables.Chain{
+	f.pods, f.storage, f.containers = pods, storage, containers
+	f.redirected = conn.AddChain(&nftables.Chain{
 		Name: "redirect", Table: table, Type: nftables.ChainTypeNAT,
 		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityNATDest,
 	})
-	// The source and destination addresses lie side by side in the header
-	// and are read as one key.
-	addresses := &expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 8}
-	toListener := []expr.Any{
-		&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
-		&expr.Redir{RegisterProtoMin: 1, RegisterProtoMax: 1, Flags: unix.NF_NAT_RANGE_PROTO_SPECIFIED},
-	}
-	rule(redirect, from(workloads.device), tcp, []expr.Any{
-		addresses,
-		&expr.Lookup{SourceRegister: 1, SetName: pods.Name, SetID: pods.ID},
-	}, toListener)
-	// The port follows the two addresses in the key, in the register after
-	// theirs.
-	rule(redirect, from(workloads.device), tcp, []expr.Any{
-		addresses,
-		&expr.Payload{DestRegister: unix.NFT_REG32_02, Base: expr.PayloadBaseTransportHeader, Offset: tcpDestinationOffset, Len: 2},
-		&expr.Lookup{SourceRegister: 1, SetName: storage.Name, SetID: storage.ID},
-	}, toListener)
+	f.queueRedirects(conn, f.port)
 	dropped := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
 	bridges := append([]containerBridge{workloads}, builds...)
 	if f.fleet {
@@ -335,7 +355,7 @@ func (f *bridgeFilter) queue(conn *nftables.Conn, port uint16) error {
 	if err := f.queueEgressCount(conn, table, private); err != nil {
 		return err
 	}
-	f.pods, f.storage, f.containers, f.unreached = pods, storage, containers, unreached
+	f.unreached = unreached
 	if !slices.Contains(f.families, nftables.TableFamilyIPv6) {
 		return nil
 	}

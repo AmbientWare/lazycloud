@@ -100,15 +100,16 @@ func (p *parkedStream) finish(err error) {
 	})
 }
 
-func (h *hostStreams) listening() (hosts []uuid.UUID, admits []bool) {
+func (h *hostStreams) listening() map[uuid.UUID]*hostListen {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	listens := map[uuid.UUID]*hostListen{}
 	for id, pool := range h.hosts {
 		if l := pool.newest(); l != nil {
-			hosts, admits = append(hosts, id), append(admits, bool(l.heldBodies))
+			listens[id] = l
 		}
 	}
-	return hosts, admits
+	return listens
 }
 
 func (h *hostStreams) newestListen(host uuid.UUID) *hostListen {

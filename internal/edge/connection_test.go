@@ -585,15 +585,49 @@ func (h *boundedHost) named(t *testing.T, listen string) *boundedStream {
 	return &boundedStream{ctx: ctx, host: h, headed: make(chan struct{}), sent: make(chan struct{})}
 }
 
+// midRenewal holds e's renewal where it has read its hosts and not yet
+// written their links.
+func midRenewal(t *testing.T, pool *pgxpool.Pool, e *Edge) (finish func()) {
+	t.Helper()
+	held, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Rollback(context.WithoutCancel(t.Context())) })
+	if _, err := held.Exec(t.Context(), "lock table hosts in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	renewed := make(chan struct{})
+	go func() {
+		defer close(renewed)
+		e.renew(t.Context())
+	}()
+	testkit.Eventually(t, "the renewal waits to write its hosts' links", func() bool {
+		var waits bool
+		if err := pool.QueryRow(t.Context(), `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and query like '%RestateHostLinks%')`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	})
+	return func() {
+		if err := held.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Receive(t, "the renewal ends", renewed)
+	}
+}
+
 func TestAHostWhoseProgramIsReplacedIsReachedThroughTheNext(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name              string
-		shared, reconnect bool
+		name                      string
+		shared, reconnect, renews bool
 	}{
 		{name: "at the server the one before was at", shared: true},
 		{name: "at another server"},
 		{name: "at another server while the one before had to connect again", reconnect: true},
+		{name: "at another server while the one before renews its registration", renews: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -615,8 +649,13 @@ func TestAHostWhoseProgramIsReplacedIsReachedThroughTheNext(t *testing.T) {
 				first = servingEdge(t, pool)
 				before = host.program(t, first, hostID, "before")
 			}
+			finishRenewal := func() {}
+			if row.renews {
+				finishRenewal = midRenewal(t, pool, first)
+			}
 			before.stop()
 			testkit.Receive(t, "the Listen of the program before ends", before.listenEnded)
+			finishRenewal()
 			testkit.Receive(t, "the idle stream of the program before ends with its Listen", before.streamEnded)
 			select {
 			case <-next.streamEnded:

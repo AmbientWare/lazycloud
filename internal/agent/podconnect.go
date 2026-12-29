@@ -399,7 +399,7 @@ func (p *podEndpoint) redirectToCurrentProgram() error {
 	if p.filter.port == port {
 		return nil
 	}
-	return p.filter.install(port)
+	return p.filter.redirectTo(port)
 }
 
 func (p *podEndpoint) sessionOpened() { signal(p.sessions) }

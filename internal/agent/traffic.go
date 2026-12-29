@@ -95,6 +95,9 @@ func (t *trafficLink) open(ctx context.Context) error {
 	for _, entry := range entries {
 		socket := filepath.Join(t.dir, entry.Name())
 		pid, err := traffic.Process(ctx, socket)
+		if ctx.Err() != nil {
+			return fmt.Errorf("find the traffic programs that run: %w", ctx.Err())
+		}
 		if err != nil {
 			_ = os.Remove(socket)
 			continue

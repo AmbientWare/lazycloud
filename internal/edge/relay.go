@@ -88,13 +88,28 @@ func (e *Edge) renew(ctx context.Context) {
 		}
 		return
 	}
-	if hosts, admits := e.hosts.listening(); len(hosts) > 0 {
-		if err := e.queries.RestateHostLinks(ctx, RestateHostLinksParams{EdgeID: e.id, HostIds: hosts, Admits: admits}); err != nil && ctx.Err() == nil {
-			e.logger.WarnContext(ctx, "restate the hosts' data connections", "error", err)
-		}
-	}
+	e.restateLinks(ctx)
 	if err := e.queries.ForgetExpiredEdges(ctx); err != nil && ctx.Err() == nil {
 		e.logger.WarnContext(ctx, "forget expired edges", "error", err)
+	}
+}
+
+func (e *Edge) restateLinks(ctx context.Context) {
+	listening := e.hosts.listening()
+	if len(listening) == 0 {
+		return
+	}
+	links := RestateHostLinksParams{EdgeID: e.id}
+	for host, listen := range listening {
+		links.HostIds, links.Admits = append(links.HostIds, host), append(links.Admits, bool(listen.heldBodies))
+	}
+	if err := e.queries.RestateHostLinks(ctx, links); err != nil && ctx.Err() == nil {
+		e.logger.WarnContext(ctx, "restate the hosts' data connections", "error", err)
+	}
+	for host, stated := range listening {
+		if e.hosts.newestListen(host) != stated {
+			e.recordLink(ctx, host)
+		}
 	}
 }
 
