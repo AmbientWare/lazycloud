@@ -174,7 +174,8 @@ func (s *Server) ServerOptions() []grpc.ServerOption {
 	}
 }
 
-// Shutdown ends open sessions and long polls so a graceful stop completes.
+// Shutdown ends open sessions and long polls so a graceful stop waits only
+// for what containers asked of the API.
 func (s *Server) Shutdown() { s.shutdown() }
 
 // Wait returns once every session's receive goroutine, every completion

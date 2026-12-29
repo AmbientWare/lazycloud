@@ -688,11 +688,6 @@ func (e *Edge) exchange(ctx context.Context, host uuid.UUID, head *hostproto.Req
 			}
 			return nil, errNoCapacity
 		}
-		if relayed, ok := p.stream.(*relayedStream); ok && relayed.refused(err) {
-			e.keepPeer(host, peerLink{})
-			ex.first = hostproto.ForwardRefusal(hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING, errNoStream.Error())
-			return ex, nil
-		}
 		return nil, hostFailed(left, fmt.Errorf("receive response head: %w", err))
 	}
 	ex.first = first
@@ -756,7 +751,7 @@ func sendRequestBody(p *parkedStream, body *requestBody) error {
 func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState) {
 	head := ex.first.GetHead()
 	if head.GetStatus() == http.StatusSwitchingProtocols {
-		e.tunnel(w, ex)
+		e.tunnel(r.Context(), w, ex)
 		return
 	}
 	header := w.Header()
@@ -810,7 +805,7 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 	}
 }
 
-func (e *Edge) tunnel(w http.ResponseWriter, ex *exchangeState) {
+func (e *Edge) tunnel(ctx context.Context, w http.ResponseWriter, ex *exchangeState) {
 	defer ex.close()
 	header := http.Header{}
 	hostproto.HeadersIn(header, ex.first.GetHead().GetHeaders())
@@ -821,7 +816,7 @@ func (e *Edge) tunnel(w http.ResponseWriter, ex *exchangeState) {
 	if ex.body.client != nil {
 		ex.body.client.unwatch()
 	}
-	switchProtocols(w, header, &streamTunnel{stream: ex.stream})
+	switchProtocols(ctx, w, header, &streamTunnel{stream: ex.stream})
 }
 
 type streamTunnel struct {

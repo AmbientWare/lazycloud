@@ -1,8 +1,11 @@
 package edge
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -27,7 +30,7 @@ func TestATunnelWhoseCallerEndedLastsWhileTheCallerReadsAndEndsOnceItHangsUp(t *
 	defer func() { _ = container.Close() }()
 	piped := make(chan struct{})
 	go func() {
-		pipe(conn, conn, conn, tunnel)
+		pipe(t.Context(), conn, conn, conn, tunnel)
 		close(piped)
 	}()
 	if err := caller.CloseWrite(); err != nil {
@@ -56,5 +59,43 @@ func TestATunnelWhoseCallerEndedLastsWhileTheCallerReadsAndEndsOnceItHangsUp(t *
 	case <-piped:
 	case <-time.After(testkit.WaitLimit):
 		t.Fatal("the tunnel outlived its caller")
+	}
+}
+
+func TestATunnelWhoseCallerStoppedReadingEndsWithItsServer(t *testing.T) {
+	t.Parallel()
+	listener := testkit.Listen(t)
+	caller, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = caller.Close() }()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).SetWriteBuffer(1); err != nil {
+		t.Fatal(err)
+	}
+	tunnel, container := net.Pipe()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	piped := make(chan struct{})
+	go func() {
+		pipe(ctx, conn, conn, conn, tunnel)
+		close(piped)
+	}()
+	for chunk := make([]byte, 64<<10); err == nil; {
+		_ = container.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+		_, err = container.Write(chunk)
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("filling the caller's buffers: %v", err)
+	}
+	stop()
+	select {
+	case <-piped:
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("the tunnel outlived its server")
 	}
 }

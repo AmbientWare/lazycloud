@@ -148,6 +148,18 @@ func TestContainerAPIReachesOnlyTheContainersWorkspace(t *testing.T) {
 	}
 }
 
+func TestAContainersAPICallIsAnsweredWhileTheServerShutsDown(t *testing.T) {
+	t.Parallel()
+	h := start(t)
+	host, ctx := h.enroll()
+	_, container := h.startingContainer(host)
+	h.server.Shutdown()
+	reply, err := call(ctx, h.client, container, "GET", "/v1/workspaces/ws/secrets", nil, nil)
+	if err != nil || reply.status != 200 {
+		t.Fatalf("a call while the server shuts down: %d %s %v", reply.status, reply.body, err)
+	}
+}
+
 func TestContainerAPICallWhoseAnswerBreaksOffEndsWithAnError(t *testing.T) {
 	t.Parallel()
 	h := start(t)

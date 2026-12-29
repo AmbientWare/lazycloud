@@ -354,14 +354,22 @@ func TestUnknownHostsReachTheDatabaseAtMostOncePerInterval(t *testing.T) {
 
 type fakeListen struct {
 	grpc.ServerStream
-	ctx context.Context
+	ctx           context.Context
+	streamsWanted chan struct{}
 }
 
-func (f *fakeListen) Context() context.Context          { return f.ctx }
-func (f *fakeListen) Send(*hostproto.ListenEvent) error { return nil }
-func (f *fakeListen) SetHeader(metadata.MD) error       { return nil }
-func (f *fakeListen) SendHeader(metadata.MD) error      { return nil }
-func (f *fakeListen) SetTrailer(metadata.MD)            {}
+func (f *fakeListen) Context() context.Context     { return f.ctx }
+func (f *fakeListen) SetHeader(metadata.MD) error  { return nil }
+func (f *fakeListen) SendHeader(metadata.MD) error { return nil }
+func (f *fakeListen) SetTrailer(metadata.MD)       {}
+
+func (f *fakeListen) Send(*hostproto.ListenEvent) error {
+	select {
+	case f.streamsWanted <- struct{}{}:
+	default:
+	}
+	return nil
+}
 
 func TestShutdownEndsListen(t *testing.T) {
 	t.Parallel()

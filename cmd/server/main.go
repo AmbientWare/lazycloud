@@ -58,8 +58,10 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// Pod termination grace must cover the drain delay plus shutdownGrace.
-const shutdownGrace = 10 * time.Second
+// A request may wait RequestTimeout for its answer to start; the rest is for
+// the answer. Pod termination grace must cover the drain delay plus
+// shutdownGrace.
+const shutdownGrace = control.RequestTimeout + 10*time.Second
 
 // version is stamped by the image build with -ldflags "-X main.version=...".
 var version = "dev"
@@ -419,11 +421,12 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	grpcServer := grpc.NewServer(grpcOptions...)
 	hostproto.RegisterHostServiceServer(grpcServer, hosts)
 	hostproto.RegisterHostDataServer(grpcServer, edges.DataServer(hostsession.HostFrom))
-	edgeServer := &http.Server{Handler: tel.EdgeHandler(edges), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
+	var openRequests sync.WaitGroup
+	edgeServer := &http.Server{Handler: counted(&openRequests, tel.EdgeHandler(edges)), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	relayServer := grpc.NewServer()
 	hostproto.RegisterEdgeRelayServer(relayServer, edges.RelayServer())
 	probes := &health{}
-	httpServer := &http.Server{Handler: tel.HTTPHandler(handler, logger), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
+	httpServer := &http.Server{Handler: counted(&openRequests, tel.HTTPHandler(handler, logger)), ReadHeaderTimeout: 10 * time.Second, ConnContext: edge.ConnContext}
 	logger.InfoContext(ctx, "serving", "version", version, "http", ls.http.Addr().String(), "grpc", ls.grpc.Addr().String(),
 		"edge", ls.edge.Addr().String(), "edge_url", cfg.edgeURL, "edge_relay", ls.relay.Addr().String())
 
@@ -431,7 +434,9 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	outlivesServers, stopAfterServers := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopAfterServers()
 	g.Go(func() error { return listener.Run(outlivesServers) })
-	g.Go(func() error { return changes.Run(outlivesServers) })
+	streamChanges, endChanges := context.WithCancel(outlivesServers)
+	defer endChanges()
+	g.Go(func() error { return changes.Run(streamChanges) })
 	g.Go(func() error { return obs.RunIngest(outlivesServers) })
 	g.Go(func() error { return hostEgress.Run(outlivesServers) })
 	g.Go(func() error { return obs.RunStartedPublisher(outlivesServers) })
@@ -447,9 +452,16 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		}
 		return nil
 	})
-	if ls.tcp != nil {
-		g.Go(func() error { return edges.ServeTCP(gctx, ls.tcp, tcpConfig) })
-	}
+	tcpConnections, endTCP := context.WithCancel(context.WithoutCancel(ctx))
+	defer endTCP()
+	tcpServed := make(chan struct{})
+	g.Go(func() error {
+		defer close(tcpServed)
+		if ls.tcp == nil {
+			return nil
+		}
+		return edges.ServeTCP(tcpConnections, ls.tcp, tcpConfig)
+	})
 	g.Go(func() error {
 		if err := relayServer.Serve(ls.relay); err != nil {
 			return fmt.Errorf("serve edge relay: %w", err)
@@ -493,9 +505,28 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		logger.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(gctx), shutdownGrace)
 		defer cancel()
+		endChanges()
 		hosts.Shutdown()
 		edges.Shutdown()
-		finishRequests(shutdownCtx, []*grpc.Server{grpcServer, relayServer}, httpServer, edgeServer)
+		if ls.tcp != nil {
+			_ = ls.tcp.Close()
+		}
+		var finishing sync.WaitGroup
+		for _, server := range []*http.Server{httpServer, edgeServer} {
+			finishing.Go(func() {
+				if err := server.Shutdown(shutdownCtx); err != nil {
+					_ = server.Close()
+				}
+			})
+		}
+		for _, server := range []*grpc.Server{grpcServer, relayServer} {
+			finishing.Go(func() { finish(shutdownCtx, server.GracefulStop, server.Stop) })
+		}
+		finishing.Go(func() { finish(shutdownCtx, func() { <-tcpServed }, endTCP) })
+		finishing.Wait()
+		// Shutdown does not wait for upgraded connections, such as
+		// WebSockets.
+		finish(shutdownCtx, openRequests.Wait, func() {})
 		return nil
 	})
 	err = g.Wait()
@@ -506,28 +537,22 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	return nil
 }
 
-func finishRequests(ctx context.Context, hosts []*grpc.Server, servers ...*http.Server) {
-	var stopped sync.WaitGroup
-	for _, server := range servers {
-		stopped.Go(func() {
-			if err := server.Shutdown(ctx); err != nil {
-				_ = server.Close()
-			}
-		})
+// finish waits for wait to return, and ends what it waits for with ctx.
+func finish(ctx context.Context, wait, end func()) {
+	done := make(chan struct{})
+	go func() { wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		end()
 	}
-	for _, server := range hosts {
-		stopped.Go(func() { gracefulStop(ctx, server) })
-	}
-	stopped.Wait()
 }
 
-func gracefulStop(ctx context.Context, server *grpc.Server) {
-	stopped := make(chan struct{})
-	go func() { server.GracefulStop(); close(stopped) }()
-	select {
-	case <-stopped:
-	case <-ctx.Done():
-		server.Stop()
-		<-stopped
-	}
+// counted counts the requests handler serves, upgraded ones included.
+func counted(open *sync.WaitGroup, handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		open.Add(1)
+		defer open.Done()
+		handler.ServeHTTP(w, r)
+	})
 }

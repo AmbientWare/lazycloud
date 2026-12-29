@@ -49,6 +49,7 @@ func servingEdge(t *testing.T, pool *pgxpool.Pool) *Edge {
 
 type boundedHost struct {
 	release       chan struct{}
+	streamsWanted chan struct{}
 	admits        bool
 	oldContainers bool
 	mu            sync.Mutex
@@ -60,7 +61,7 @@ type boundedHost struct {
 }
 
 func newBoundedHost() *boundedHost {
-	return &boundedHost{release: make(chan struct{}), serving: map[string]bool{}}
+	return &boundedHost{release: make(chan struct{}), streamsWanted: make(chan struct{}, 1), serving: map[string]bool{}}
 }
 
 func (h *boundedHost) inFlight() int {
@@ -107,7 +108,7 @@ func (h *boundedHost) connect(t *testing.T, pool *pgxpool.Pool, e *Edge, id uuid
 	listening := make(chan struct{})
 	go func() {
 		defer close(listening)
-		_ = s.Listen(&hostproto.ListenRequest{Admits: h.admits}, &fakeListen{ctx: t.Context()})
+		_ = s.Listen(&hostproto.ListenRequest{Admits: h.admits}, &fakeListen{ctx: t.Context(), streamsWanted: h.streamsWanted})
 	}()
 	t.Cleanup(func() { <-listening })
 	testkit.Eventually(t, "the edge records the host's data connection", func() bool {
@@ -167,6 +168,9 @@ func (s *boundedStream) Send(down *hostproto.ForwardDown) error {
 		request := body.Head.GetHttp()
 		if port := body.Head.GetPort(); port != nil {
 			request = port.GetHttp()
+		}
+		if control := body.Head.GetControl(); control != nil {
+			request = control
 		}
 		uri := request.GetUri()
 		s.container, s.held = body.Head.GetContainerId(), body.Head.GetHeld()

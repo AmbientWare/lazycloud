@@ -304,7 +304,7 @@ func (e *Edge) servePod(w http.ResponseWriter, r *http.Request, id uuid.UUID, po
 	e.respond(w, r, ex)
 }
 
-func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWriteCloser) {
+func switchProtocols(ctx context.Context, w http.ResponseWriter, header http.Header, tunnel io.ReadWriteCloser) {
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		apitypes.WriteError(w, http.StatusInternalServerError, apitypes.Internal, "the connection cannot be upgraded")
@@ -317,10 +317,11 @@ func switchProtocols(w http.ResponseWriter, header http.Header, tunnel io.ReadWr
 	if err := rw.Flush(); err != nil {
 		return
 	}
-	pipe(conn, conn, rw.Reader, tunnel)
+	pipe(ctx, conn, conn, rw.Reader, tunnel)
 }
 
-func pipe(conn net.Conn, socket net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
+func pipe(ctx context.Context, conn net.Conn, socket net.Conn, in io.Reader, tunnel io.ReadWriteCloser) {
+	defer context.AfterFunc(ctx, func() { _ = socket.Close() })()
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		_, _ = io.Copy(tunnel, in)
