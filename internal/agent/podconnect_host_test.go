@@ -38,6 +38,7 @@ import os, socket
 own = socket.create_server(("0.0.0.0", 8000))
 os.setgid(65534)
 os.setuid(65534)
+held = socket.create_connection(("web.shop.internal", 8000), timeout=30)
 conn = socket.create_connection(("web.shop.internal", 8000), timeout=30)
 conn.sendall(b"GET / HTTP/1.0\r\n\r\n")
 conn.shutdown(socket.SHUT_WR)
@@ -45,6 +46,8 @@ reply = b""
 while chunk := conn.recv(65536):
     reply += chunk
 print("the pod answered", reply.split(b"\r\n")[0].decode(), flush=True)
+held.settimeout(None)
+held.recv(1)
 `
 
 func TestAContainerReachesAPodByNameOnAPortItAlsoListensOn(t *testing.T) {
