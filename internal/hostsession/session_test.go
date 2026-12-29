@@ -105,6 +105,7 @@ func TestMain(m *testing.M) {
 type harness struct {
 	t         *testing.T
 	pool      *pgxpool.Pool
+	server    *hostsession.Server
 	client    hostproto.HostServiceClient
 	data      hostproto.HostDataClient
 	compute   *compute.Compute
@@ -205,7 +206,7 @@ func serveWith(t *testing.T, pool *pgxpool.Pool, cfg storage.Config, configure .
 		wg.Wait()
 	})
 	return &harness{
-		t: t, pool: pool, client: hostproto.NewHostServiceClient(conn), data: hostproto.NewHostDataClient(conn), compute: c, execution: e, secrets: vault, obs: obs, listener: listener,
+		t: t, pool: pool, server: srv, client: hostproto.NewHostServiceClient(conn), data: hostproto.NewHostDataClient(conn), compute: c, execution: e, secrets: vault, obs: obs, listener: listener,
 		store: store,
 	}
 }

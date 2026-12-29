@@ -96,7 +96,8 @@ func (e *Edge) tcpURL(id uuid.UUID, port int) string {
 	return "tls://" + host
 }
 
-// ServeTCP relays TLS connections on listener to TCP pods until ctx ends.
+// ServeTCP relays TLS connections on listener to TCP pods. Closing listener
+// ends it once the open connections end; ending ctx ends those too.
 func (e *Edge) ServeTCP(ctx context.Context, listener net.Listener, cfg TCPConfig) error {
 	plain := &tls.Config{Certificates: []tls.Certificate{cfg.Certificate}, MinVersion: tls.VersionTLS12}
 	postgres := plain.Clone()
@@ -246,7 +247,7 @@ func (e *Edge) relayTCP(ctx context.Context, raw net.Conn, tlsConfig *tls.Config
 	}
 	flow := e.OpenFlow(t.workspace, t.appID, t.workload)
 	defer flow.Close()
-	pipe(&countedConn{Conn: conn, flow: flow}, raw, in, tunnel)
+	pipe(ctx, &countedConn{Conn: conn, flow: flow}, raw, in, tunnel)
 }
 
 func (e *Edge) resolveTCP(ctx context.Context, id uuid.UUID, port int) (podTarget, error) {

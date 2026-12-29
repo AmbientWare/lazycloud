@@ -35,8 +35,7 @@ func (s *Server) ContainerAPI(stream grpc.BidiStreamingServer[hostproto.APIReque
 	if s.config.ContainerAPI == nil {
 		return status.Error(codes.Unimplemented, "the container API is not served")
 	}
-	ctx, cancel := s.withLifetime(stream.Context())
-	defer cancel()
+	ctx := stream.Context()
 	first, err := stream.Recv()
 	if err != nil {
 		return fmt.Errorf("receive request head: %w", err)

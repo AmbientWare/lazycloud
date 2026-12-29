@@ -751,7 +751,7 @@ func sendRequestBody(p *parkedStream, body *requestBody) error {
 func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState) {
 	head := ex.first.GetHead()
 	if head.GetStatus() == http.StatusSwitchingProtocols {
-		e.tunnel(w, ex)
+		e.tunnel(r.Context(), w, ex)
 		return
 	}
 	header := w.Header()
@@ -805,7 +805,7 @@ func (e *Edge) respond(w http.ResponseWriter, r *http.Request, ex *exchangeState
 	}
 }
 
-func (e *Edge) tunnel(w http.ResponseWriter, ex *exchangeState) {
+func (e *Edge) tunnel(ctx context.Context, w http.ResponseWriter, ex *exchangeState) {
 	defer ex.close()
 	header := http.Header{}
 	hostproto.HeadersIn(header, ex.first.GetHead().GetHeaders())
@@ -816,7 +816,7 @@ func (e *Edge) tunnel(w http.ResponseWriter, ex *exchangeState) {
 	if ex.body.client != nil {
 		ex.body.client.unwatch()
 	}
-	switchProtocols(w, header, &streamTunnel{stream: ex.stream})
+	switchProtocols(ctx, w, header, &streamTunnel{stream: ex.stream})
 }
 
 type streamTunnel struct {

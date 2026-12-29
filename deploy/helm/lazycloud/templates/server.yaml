@@ -113,7 +113,8 @@ spec:
             - name: edge-tcp
               containerPort: 8084
             {{- end }}
-            # Probes and scraping only; no Service exposes them.
+            # Probes, load balancer health checks and scraping only; no Service
+            # exposes them.
             - name: health
               containerPort: 8090
             - name: metrics
@@ -202,10 +203,14 @@ metadata:
     service.beta.kubernetes.io/aws-load-balancer-ssl-negotiation-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
     # gRPC clients refuse a TLS connection that did not negotiate h2.
     service.beta.kubernetes.io/aws-load-balancer-alpn-policy: HTTP2Only
-    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: TCP
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: HTTP
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: "8090"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: /healthz
     service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
-    # Host sessions reconnect to another server when theirs drains.
-    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: deregistration_delay.timeout_seconds=30
+    # The load balancer cuts the connections of a target that fails its
+    # health check, and a stopping server stops listening on the traffic port
+    # before the requests on it are done, so /healthz is checked instead.
+    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: deregistration_delay.timeout_seconds={{ .Values.server.terminationGracePeriodSeconds }}
     {{- end }}
     {{- with .Values.server.hostService.annotations }}
     {{- toYaml . | nindent 4 }}
@@ -234,9 +239,11 @@ metadata:
   annotations:
     service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
     service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
-    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: TCP
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: HTTP
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-port: "8090"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: /healthz
     service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
-    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true,deregistration_delay.timeout_seconds=30
+    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=true,deregistration_delay.timeout_seconds={{ .Values.server.terminationGracePeriodSeconds }}
     {{- with .Values.server.tcpService.annotations }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

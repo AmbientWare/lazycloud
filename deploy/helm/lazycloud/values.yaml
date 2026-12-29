@@ -80,7 +80,8 @@ networkPolicy:
   # Clients that reach TCP pods. The TCP load balancer preserves client
   # addresses.
   tcpCIDRs: [0.0.0.0/0]
-  # Node CIDRs the kubelet probes the health ports from.
+  # Node CIDRs the kubelet probes the health ports from, and the load
+  # balancers check the server's from (the VPC CIDR covers both).
   nodeCIDRs: []
 
 # platform-deployment reads these names for the EKS Pod Identity
