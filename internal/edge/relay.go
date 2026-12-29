@@ -27,6 +27,7 @@ const (
 	edgeTTL        = 30 * time.Second
 	edgeRenew      = 10 * time.Second
 	peerTTL        = 2 * time.Second
+	peerRetry      = 200 * time.Millisecond
 	relayCloseWait = 30 * time.Second
 
 	hostMetadata = "lazycloud-host"
@@ -55,7 +56,7 @@ type peerToken struct {
 type peerLink struct {
 	address    string
 	heldBodies admission
-	at         time.Time
+	until      time.Time
 }
 
 func newRelaying(address string) (*relaying, error) {
@@ -141,10 +142,14 @@ func (e *Edge) stream(ctx context.Context, host uuid.UUID) (*parkedStream, error
 				return nil, err
 			}
 			if peer.address != "" {
-				return e.relayTo(ctx, peer, host)
+				p, err := e.relayTo(ctx, peer, host)
+				if status.Code(err) != codes.Unavailable {
+					return p, err
+				}
+				peer = e.keepPeer(host, peerLink{})
 			}
-			if next := time.Now().Add(peerTTL); next.Before(deadline) {
-				until = next
+			if peer.until.Before(deadline) {
+				until = peer.until
 			}
 		}
 		p, err := e.hosts.take(ctx, host, until)
@@ -156,15 +161,14 @@ func (e *Edge) stream(ctx context.Context, host uuid.UUID) (*parkedStream, error
 
 func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (peerLink, error) {
 	r := e.relay
-	now := time.Now()
 	r.mu.Lock()
 	link, known := r.links[host]
 	r.mu.Unlock()
-	if known && now.Sub(link.at) < peerTTL {
+	if known && time.Now().Before(link.until) {
 		return link, nil
 	}
 	row, err := e.queries.HostEdge(ctx, host)
-	link = peerLink{at: now}
+	link = peerLink{}
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
@@ -172,16 +176,19 @@ func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (peerLink, error) {
 	case row.ID != e.id:
 		link.address, link.heldBodies = row.RelayAddress, admission(row.Admits)
 	}
-	r.mu.Lock()
-	putCapped(r.links, host, link, maxCachedReleases)
-	r.mu.Unlock()
-	return link, nil
+	return e.keepPeer(host, link), nil
 }
 
-func (e *Edge) forgetPeer(host uuid.UUID) {
+func (e *Edge) keepPeer(host uuid.UUID, link peerLink) peerLink {
+	keep := peerTTL
+	if link.address == "" {
+		keep = peerRetry
+	}
+	link.until = time.Now().Add(keep)
 	e.relay.mu.Lock()
-	delete(e.relay.links, host)
+	putCapped(e.relay.links, host, link, maxCachedReleases)
 	e.relay.mu.Unlock()
+	return link
 }
 
 func (r *relaying) inClusterConn(address string) (*grpc.ClientConn, error) {

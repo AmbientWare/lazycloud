@@ -494,9 +494,8 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(gctx), shutdownGrace)
 		defer cancel()
 		hosts.Shutdown()
-		finishRequests(shutdownCtx, relayServer, httpServer, edgeServer)
 		edges.Shutdown()
-		gracefulStop(shutdownCtx, grpcServer)
+		finishRequests(shutdownCtx, []*grpc.Server{grpcServer, relayServer}, httpServer, edgeServer)
 		return nil
 	})
 	err = g.Wait()
@@ -507,7 +506,7 @@ func serveWith(ctx context.Context, pool, session *pgxpool.Pool, cfg serveConfig
 	return nil
 }
 
-func finishRequests(ctx context.Context, relay *grpc.Server, servers ...*http.Server) {
+func finishRequests(ctx context.Context, hosts []*grpc.Server, servers ...*http.Server) {
 	var stopped sync.WaitGroup
 	for _, server := range servers {
 		stopped.Go(func() {
@@ -516,7 +515,9 @@ func finishRequests(ctx context.Context, relay *grpc.Server, servers ...*http.Se
 			}
 		})
 	}
-	stopped.Go(func() { gracefulStop(ctx, relay) })
+	for _, server := range hosts {
+		stopped.Go(func() { gracefulStop(ctx, server) })
+	}
 	stopped.Wait()
 }
 
