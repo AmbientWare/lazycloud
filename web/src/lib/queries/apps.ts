@@ -54,14 +54,6 @@ function taskActivity(workspace: string, app?: string): Promise<Schemas["TaskAct
   );
 }
 
-export function workspaceActivityQueryOptions(workspace: string) {
-  return queryOptions({
-    queryKey: workspaceQueryKeys.apps.activities(workspace),
-    queryFn: () => taskActivity(workspace),
-    meta: criticalLiveQueryMeta,
-  });
-}
-
 export function appActivityQueryOptions(workspace: string, app: string) {
   return queryOptions({
     queryKey: workspaceQueryKeys.apps.activity(workspace, app),

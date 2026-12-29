@@ -3,7 +3,6 @@ import { Link, linkOptions, type LinkProps } from "@tanstack/react-router";
 import { Handle, Position, type NodeProps, type NodeTypes } from "@xyflow/react";
 import {
   ArrowUpRight,
-  Box,
   Boxes,
   Braces,
   Database,
@@ -28,14 +27,12 @@ import type { StorageTab } from "../../storage";
 
 import { MapActionsContext } from "./actions";
 import {
-  liveCount,
+  containerCounts,
   resourceFailed,
   resourceUnused,
   type AppNode,
-  type ContainerNode,
   type Counts,
   type DataNode,
-  type IdleNode,
   type KindNode,
   type MoreNode,
   type Resource,
@@ -53,9 +50,7 @@ const press = "text-left outline-none focus-visible:ring-2 focus-visible:ring-ri
 
 const card = `${shell} ${press}`;
 
-function failedTasksTitle({ failed }: Counts): string {
-  return `${countLabel(failed, "task")} failed in the last 24 hours`;
-}
+const MAX_SQUARES = 5;
 
 function WorkspaceMapNode({ data }: NodeProps<WorkspaceNode>) {
   const { fit } = useContext(MapActionsContext);
@@ -64,8 +59,7 @@ function WorkspaceMapNode({ data }: NodeProps<WorkspaceNode>) {
       <button type="button" onClick={fit} className={cn(card, "border-brand")}>
         <Icon icon={Boxes} label="Workspace" />
         <Title text={data.name} strong />
-        <Detail>{countLabel(data.apps, "app")}</Detail>
-        <Status counts={data.counts} noun="container" failedTitle={failedTasksTitle(data.counts)} />
+        <Live counts={data.counts} />
       </button>
       <Out />
     </>
@@ -87,12 +81,8 @@ function AppMapNode({ id, data }: NodeProps<AppNode>) {
       >
         <Icon icon={LayoutGrid} label="App" />
         <Title text={data.name} />
-        {data.paused ? (
-          <Detail>Paused</Detail>
-        ) : liveCount(data.counts) === 0 ? (
-          <Detail>Idle</Detail>
-        ) : null}
-        <Status counts={data.counts} noun="container" failedTitle={failedTasksTitle(data.counts)} />
+        {data.paused ? <Detail>Paused</Detail> : null}
+        <Live counts={data.counts} />
       </OpenCard>
       <Stack />
       <LinkOut />
@@ -107,9 +97,7 @@ function DataMapNode({ id, data }: NodeProps<DataNode>) {
       <OpenCard nodeId={id} name="Data" open={data.open}>
         <Icon icon={Shapes} label="Data" />
         <Title text="Data" />
-        <Linked count={data.linked} />
-        <Detail>{countLabel(data.resources, "resource")}</Detail>
-        <Status counts={data.counts} noun="resource" />
+        <Failed count={data.failed} noun="resource" />
       </OpenCard>
       <Stack />
       <LinkIn />
@@ -117,91 +105,70 @@ function DataMapNode({ id, data }: NodeProps<DataNode>) {
   );
 }
 
-function WorkloadMapNode({ id, data }: NodeProps<WorkloadNode>) {
-  const { workload, counts } = data;
-  const page = linkOptions({
-    to: "/w/$workspace/apps/$app/workloads/$kind/$name",
-    params: workloadRouteParams(data.workspace, workload),
-  });
-  const content = (
+function WorkloadMapNode({ data }: NodeProps<WorkloadNode>) {
+  const { workload, containers } = data;
+  return (
     <>
-      <span
-        title={workloadKindLabel(workload.kind, workload.role)}
-        className="flex shrink-0 text-muted-foreground"
+      <In position={Position.Left} />
+      <Link
+        to="/w/$workspace/apps/$app/workloads/$kind/$name"
+        params={workloadRouteParams(data.workspace, workload)}
+        draggable={false}
+        className={card}
       >
-        <StubKindIcon kind={workload.kind} className="size-3.5" />
-      </span>
-      <Title text={workload.name} mono />
-      {liveCount(counts) === 0 ? (
-        <Detail>{workload.state === "active" ? "Idle" : humanize(workload.state)}</Detail>
-      ) : null}
-      <Status counts={counts} noun="container" />
-    </>
-  );
-  return (
-    <>
-      <In position={Position.Left} />
-      {data.open === undefined ? (
-        <Link {...page} draggable={false} className={card}>
-          {content}
-        </Link>
-      ) : (
-        <OpenCard nodeId={id} name={workload.name} open={data.open} page={page}>
-          {content}
-        </OpenCard>
-      )}
-      <Stack />
-      <LinkOut />
-    </>
-  );
-}
-
-function ContainerMapNode({ data }: NodeProps<ContainerNode>) {
-  const { container, workload } = data;
-  const params = workloadRouteParams(data.workspace, workload);
-  const link =
-    workload.kind === "sandbox"
-      ? linkOptions({
-          to: "/w/$workspace/sandboxes/$containerId",
-          params: { workspace: data.workspace, containerId: container.id },
-        })
-      : workload.kind === "pod"
-        ? linkOptions({
-            to: "/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId",
-            params: { ...params, containerId: container.id },
-          })
-        : linkOptions({ to: "/w/$workspace/apps/$app/workloads/$kind/$name", params });
-  return (
-    <>
-      <In position={Position.Left} />
-      <Link {...link} draggable={false} data-state={container.state} className={card}>
-        <Box
-          className={cn("size-3.5 shrink-0", statusTextClass(container.state))}
-          aria-hidden="true"
-        />
-        <Title text={shortId(container.id)} mono />
-        <Detail>
-          {container.running_tasks > 0
-            ? `${humanize(container.state)}, ${countLabel(container.running_tasks, "task")}`
-            : humanize(container.state)}
-        </Detail>
+        <span
+          title={workloadKindLabel(workload.kind, workload.role)}
+          className="flex shrink-0 text-muted-foreground"
+        >
+          <StubKindIcon kind={workload.kind} className="size-3.5" />
+        </span>
+        <Title text={workload.name} mono muted={containers.length === 0} />
+        {workload.state === "stopped" ? <Detail>Stopped</Detail> : null}
+        <Containers containers={containers} />
       </Link>
+      <LinkOut />
     </>
   );
 }
 
-function IdleMapNode({ id, data }: NodeProps<IdleNode>) {
-  const label = countLabel(data.count, "idle workload");
+function Containers({ containers }: { containers: Schemas["Container"][] }) {
+  if (containers.length === 0) return null;
+  const hidden = containers.length - MAX_SQUARES;
   return (
-    <>
-      <In position={Position.Left} />
-      <OpenCard nodeId={id} name={label} open={data.open}>
-        <span className="truncate text-xs text-muted-foreground">{label}</span>
-      </OpenCard>
-      <Stack />
-      <LinkOut />
-    </>
+    <span
+      role="img"
+      aria-label={containersLabel(containers)}
+      className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
+    >
+      {containers.slice(0, MAX_SQUARES).map((container) => (
+        <span
+          key={container.id}
+          title={containerTitle(container)}
+          className={cn(
+            "size-2 bg-current transition-colors duration-150",
+            statusTextClass(container.state),
+            container.running_tasks > 0 && "pulse-live",
+          )}
+        />
+      ))}
+      {hidden > 0 ? <span>+{hidden.toLocaleString()}</span> : null}
+    </span>
   );
+}
+
+function containersLabel(containers: Schemas["Container"][]): string {
+  const { running, starting } = containerCounts(containers);
+  return [
+    running > 0 ? countLabel(running, "running container") : "",
+    starting > 0 ? countLabel(starting, "starting container") : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+function containerTitle({ id, state, running_tasks }: Schemas["Container"]): string {
+  const title = `${shortId(id)} ${state}`;
+  return running_tasks > 0 ? `${title}, ${countLabel(running_tasks, "running task")}` : title;
 }
 
 function MoreMapNode({ id, data }: NodeProps<MoreNode>) {
@@ -215,7 +182,6 @@ function MoreMapNode({ id, data }: NodeProps<MoreNode>) {
         className={cn(card, "text-xs text-muted-foreground")}
       >
         <span className="min-w-0 flex-1 truncate">{data.label}</span>
-        <Linked count={data.linked} />
       </button>
       <LinkIn />
       <LinkOut />
@@ -247,19 +213,12 @@ function KindMapNode({ id, data }: NodeProps<KindNode>) {
       >
         <Icon icon={icon} label={plural} />
         <Title text={plural} />
-        <Linked count={data.linked} />
-        <Status counts={data.counts} noun={data.kind} />
-        <Detail>{data.count.toLocaleString()}</Detail>
+        <Failed count={data.failed} noun={data.kind} />
       </OpenCard>
       <Stack />
       <LinkIn />
     </>
   );
-}
-
-function Linked({ count }: { count?: number }) {
-  if (!count) return null;
-  return <span className="shrink-0 text-2xs text-brand">{count.toLocaleString()} linked</span>;
 }
 
 function kindPage(workspace: string, kind: ResourceKind): LinkProps {
@@ -399,15 +358,19 @@ function Title({
   text,
   strong = false,
   mono = false,
+  muted = false,
 }: {
   text: string;
   strong?: boolean;
   mono?: boolean;
+  muted?: boolean;
 }) {
   return (
     <span
+      title={text}
       className={cn(
-        "min-w-0 flex-1 truncate text-sm text-foreground",
+        "min-w-0 flex-1 truncate text-sm",
+        muted ? "text-muted-foreground" : "text-foreground",
         strong ? "font-semibold" : "font-medium",
         mono && "font-mono text-xs",
       )}
@@ -423,42 +386,30 @@ function Detail({ children }: { children: ReactNode }) {
   );
 }
 
-function Status({
-  counts,
-  noun,
-  failedTitle,
-}: {
-  counts: Counts;
-  noun: string;
-  failedTitle?: string;
-}) {
+function Failed({ count, noun }: { count: number; noun: string }) {
+  if (count === 0) return null;
+  return (
+    <span
+      title={countLabel(count, `failed ${noun}`)}
+      className="shrink-0 text-2xs text-destructive"
+    >
+      {count.toLocaleString()} failed
+    </span>
+  );
+}
+
+function Live({ counts }: { counts: Counts }) {
   return (
     <>
-      {counts.failed > 0 ? (
-        <span
-          title={failedTitle ?? countLabel(counts.failed, `failed ${noun}`)}
-          className="shrink-0 text-2xs text-destructive"
-        >
-          {counts.failed.toLocaleString()} failed
-        </span>
-      ) : null}
-      <Dot count={counts.starting} status="starting" noun={noun} />
-      <Dot count={counts.running} status="running" noun={noun} />
+      <Dot count={counts.starting} status="starting" />
+      <Dot count={counts.running} status="running" />
     </>
   );
 }
 
-function Dot({
-  count,
-  status,
-  noun,
-}: {
-  count: number;
-  status: "running" | "starting";
-  noun: string;
-}) {
+function Dot({ count, status }: { count: number; status: "running" | "starting" }) {
   if (count === 0) return null;
-  const label = countLabel(count, `${status} ${noun}`);
+  const label = countLabel(count, `${status} container`);
   return (
     <span
       role="img"
@@ -507,8 +458,6 @@ export const mapNodeTypes = {
   workspace: WorkspaceMapNode,
   app: AppMapNode,
   workload: WorkloadMapNode,
-  container: ContainerMapNode,
-  idle: IdleMapNode,
   data: DataMapNode,
   kind: KindMapNode,
   resource: ResourceMapNode,
