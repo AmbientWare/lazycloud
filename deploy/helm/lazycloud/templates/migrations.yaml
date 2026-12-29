@@ -27,7 +27,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lazycloud.labels" (list . "migrate") | nindent 8 }}
+        {{- include "lazycloud.podLabels" (list . "migrate") | nindent 8 }}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false

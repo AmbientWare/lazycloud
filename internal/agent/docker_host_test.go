@@ -16,6 +16,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 func TestAnImagesHealthCheckRunsInNoContainer(t *testing.T) {
@@ -23,7 +24,7 @@ func TestAnImagesHealthCheckRunsInNoContainer(t *testing.T) {
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
-	control, accepted := echoListener(t, "tcp4", netip.AddrPortFrom(e.bridgeGateway(t), 0).String())
+	control, accepted := traffictest.EchoListener(t, "tcp4", netip.AddrPortFrom(e.bridgeGateway(t), 0).String())
 	host, port, _ := net.SplitHostPort(control)
 	image := builtImage(t, "lazycloud-agent-test-health:"+uuid.NewString()[:8], fmt.Sprintf(
 		"FROM %s\nHEALTHCHECK --interval=1ms --timeout=2s CMD bash -c 'touch /tmp/checked; echo > /dev/tcp/%s/%s'\n",

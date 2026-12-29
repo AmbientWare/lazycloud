@@ -6,8 +6,6 @@ package agent
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -30,16 +28,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/AmbientWare/lazycloud/internal/cpu"
 	"github.com/AmbientWare/lazycloud/internal/diskengine"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/imagefs/layersource"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
+	"github.com/AmbientWare/lazycloud/internal/serverlink"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
 const (
@@ -50,17 +47,12 @@ const (
 	containerVolumeCache    = "/opt/lazycloud/volume-cache"
 	containerVolumeCacheLib = "/opt/lazycloud/lib/volume-cache.so"
 	linkSocketName          = "agent.sock"
-	httpSocketName          = "http.sock"
 	containerAPIDir         = "/run/lazycloud-api"
 	containerAPISocket      = containerAPIDir + "/api.sock"
 )
 
-const maxIdleRequestConns = 64
-
 // maxSocketPath is the longest Unix socket path Linux accepts.
 const maxSocketPath = 107
-
-const maxMessageBytes = 512 << 20
 
 const dockerWait = 30 * time.Second
 
@@ -106,6 +98,9 @@ type Config struct {
 	RuntimeDir string
 	// SupervisorPath is the static supervisor binary mounted into containers.
 	SupervisorPath string
+	// TrafficPath is the program that carries the host's traffic. The agent
+	// starts it and it outlives the agent.
+	TrafficPath string
 	// OCIRuntime is the Docker runtime name, runc locally and runsc in
 	// production.
 	OCIRuntime   string
@@ -155,7 +150,7 @@ type Config struct {
 	// trial counts as working and is committed; DefaultCommitAfter in
 	// production.
 	CommitAfter  time.Duration
-	clock        sleepClock
+	clock        serverlink.Clock
 	blockDevices string
 }
 
@@ -192,15 +187,14 @@ type Agent struct {
 	publishes       chan struct{}
 	payload         hostproto.HostServiceClient
 	control         hostproto.HostServiceClient
-	serverConns     []*grpc.ClientConn
-	conns           *connTracker
+	conns           *serverlink.Conns
 	http            *http.Client
 	gpus            gpuPool
 	metadata        *imds.Client
-	data            *dataLink
+	traffic         *trafficLink
 	updatable       bool
 	committed       chan struct{}
-	clock           sleepClock
+	clock           serverlink.Clock
 	reconnectNow    chan struct{}
 	interruptionNow chan struct{}
 	reclaiming      chan struct{}
@@ -240,7 +234,7 @@ func Run(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("create state directory: %w", err)
 		}
 	}
-	if n := len(filepath.Join(cfg.SocketDir, "01234567-89ab-cdef-0123-456789abcdef", linkSocketName)); n > maxSocketPath {
+	if n := len(filepath.Join(cfg.SocketDir, "01234567-89ab-cdef-0123-456789abcdef", traffic.APISocket)); n > maxSocketPath {
 		return fmt.Errorf("socket directory %q gives %d-byte socket paths; the limit is %d", cfg.SocketDir, n, maxSocketPath)
 	}
 	if err := os.MkdirAll(cfg.SocketDir, 0o700); err != nil {
@@ -254,6 +248,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if _, err := os.Stat(cfg.SupervisorPath); err != nil {
 		return fmt.Errorf("supervisor binary: %w", err)
+	}
+	if _, err := os.Stat(cfg.TrafficPath); err != nil {
+		return fmt.Errorf("traffic binary: %w", err)
 	}
 	if cfg.GeeseFSPath != "" {
 		if cfg.TrustBundle == "" {
@@ -275,11 +272,11 @@ func Run(ctx context.Context, cfg Config) error {
 	defer func() { _ = ctrd.Close() }()
 	clock := cfg.clock
 	if clock == nil {
-		if clock, err = openKernelClock(); err != nil {
+		if clock, err = serverlink.OpenKernelClock(); err != nil {
 			return err
 		}
 	}
-	defer func() { _ = clock.close() }()
+	defer func() { _ = clock.Close() }()
 
 	machine, err := detect(ctx)
 	if err != nil {
@@ -322,22 +319,16 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	conns := newConnTracker()
-	control, err := dialServer(cfg, id.HostToken, grpc.WithContextDialer(conns.dial))
+	conns := serverlink.NewConns(cfg.server(), id.HostToken, cfg.Telemetry)
+	defer conns.Close()
+	control, err := conns.Dial()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = control.Close() }()
-	payload, err := dialServer(cfg, id.HostToken, grpc.WithContextDialer(conns.dial))
+	payload, err := conns.Dial()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = payload.Close() }()
-	traffic, err := dialServer(cfg, id.HostToken, grpc.WithContextDialer(conns.dial))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = traffic.Close() }()
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -370,7 +361,6 @@ func Run(ctx context.Context, cfg Config) error {
 		platform:        newPlatformImages(platformimages.Agent(cfg.DatabaseHost)...),
 		payload:         hostproto.NewHostServiceClient(payload),
 		control:         hostproto.NewHostServiceClient(control),
-		serverConns:     []*grpc.ClientConn{control, payload, traffic},
 		conns:           conns,
 		http:            httpClient,
 		metadata:        metadata,
@@ -392,7 +382,8 @@ func Run(ctx context.Context, cfg Config) error {
 		publishes:       make(chan struct{}, maxPublishes),
 		operations:      make(map[string]struct{}),
 	}
-	if a.pods, err = newPodEndpoint(a, hostproto.NewHostDataClient(traffic)); err != nil {
+	a.traffic = newTrafficLink(a)
+	if a.pods, err = newPodEndpoint(a); err != nil {
 		return err
 	}
 	a.volumes = newVolumes(a)
@@ -436,10 +427,11 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	a.goOwned(a.pods.reconcile)
 	a.goOwned(a.pods.keepUsed)
-	adopted, err := a.adopt(ctx)
-	if err != nil {
+	a.goOwned(a.traffic.keep)
+	if err := a.adopt(ctx); err != nil {
 		return err
 	}
+	a.traffic.adopted()
 	if err := a.replaceSnapshotter(ctx); err != nil {
 		a.log.Warn("replacing the snapshotter failed", "error", err)
 	}
@@ -457,11 +449,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	a.goOwned(a.pruneExited)
 	a.goOwned(func(ctx context.Context) { a.layers.refreshLoop(ctx, a.log) })
-	a.data = &dataLink{a: a, client: a.pods.client, quiet: make(chan struct{}, 1)}
-	a.goOwned(func(ctx context.Context) {
-		awaitRelinked(ctx, adopted)
-		a.data.run(ctx)
-	})
 	a.goOwned(a.sampleUsage)
 	a.goOwned(a.releaseLoop)
 	if cfg.TraceSocket != "" {
@@ -473,6 +460,9 @@ func Run(ctx context.Context, cfg Config) error {
 		defer done()
 		if rmErr := a.removeHostContainers(cleanup); rmErr != nil {
 			a.log.Error("remove containers of a revoked host", "error", rmErr)
+		}
+		if finishErr := a.traffic.retire(cleanup); finishErr != nil {
+			a.log.Error("end the traffic program of a revoked host", "error", finishErr)
 		}
 		a.pods.removed.Store(true)
 	}
@@ -618,66 +608,6 @@ func (a *Agent) pruneExited(ctx context.Context) {
 		}
 		a.mu.Unlock()
 	}
-}
-
-type hostToken string
-
-func (t hostToken) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	return map[string]string{"authorization": "Bearer " + string(t)}, nil
-}
-
-func (hostToken) RequireTransportSecurity() bool { return false }
-
-// ErrPlaintextRemote refuses a plaintext connection to a server that is not
-// on this host: host tokens and workload data would cross the network in
-// the clear.
-var ErrPlaintextRemote = errors.New("plaintext is only allowed to a loopback server; use TLS")
-
-func serverTransport(cfg Config) (credentials.TransportCredentials, error) {
-	if cfg.ServerPlaintext {
-		if !hostproto.LoopbackAddress(cfg.Server) {
-			return nil, fmt.Errorf("server %s: %w", cfg.Server, ErrPlaintextRemote)
-		}
-		return insecure.NewCredentials(), nil
-	}
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		roots = x509.NewCertPool()
-	}
-	if cfg.ServerCA != "" {
-		pem, err := os.ReadFile(cfg.ServerCA)
-		if err != nil {
-			return nil, fmt.Errorf("read server CA bundle: %w", err)
-		}
-		if !roots.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("server CA bundle %s holds no certificate", cfg.ServerCA)
-		}
-	}
-	return credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}), nil
-}
-
-func dialServer(cfg Config, token string, extra ...grpc.DialOption) (*grpc.ClientConn, error) {
-	transport, err := serverTransport(cfg)
-	if err != nil {
-		return nil, err
-	}
-	address := cfg.Server
-	options := []grpc.DialOption{
-		grpc.WithTransportCredentials(transport),
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxMessageBytes), grpc.MaxCallSendMsgSize(maxMessageBytes)),
-	}
-	if t := cfg.Telemetry; t != nil {
-		options = append(options, t.GRPCDialOption())
-	}
-	if token != "" {
-		options = append(options, grpc.WithPerRPCCredentials(hostToken(token)))
-	}
-	options = append(options, extra...)
-	conn, err := grpc.NewClient(address, options...)
-	if err != nil {
-		return nil, fmt.Errorf("dial server %s: %w", address, err)
-	}
-	return conn, nil
 }
 
 func bootID() string {

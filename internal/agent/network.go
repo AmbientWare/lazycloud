@@ -261,7 +261,7 @@ func (a *Agent) runNetfilter(ctx context.Context, c *container, policy *hostprot
 	}
 	filter := supervisor.NetworkRules{Interfaces: []string{endpoint.hardware.String()}}
 	if policy != nil {
-		filter.Policy = &supervisor.NetworkPolicy{Block: policy.GetBlock(), Allow: append([]string{}, policy.GetAllow()...), Platform: c.storage.ranges()}
+		filter.Policy = &supervisor.NetworkPolicy{Block: policy.GetBlock(), Allow: append([]string{}, policy.GetAllow()...), Platform: c.storage.Ranges()}
 	}
 	if c.holdsRawSockets() {
 		sources := make([]string, len(endpoint.addresses))

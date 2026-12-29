@@ -151,7 +151,7 @@ func oldRelease(t *testing.T) release {
 	t.Helper()
 	dir := os.Getenv("LAZYCLOUD_TEST_OLD_AGENT")
 	if dir == "" {
-		t.Skip("LAZYCLOUD_TEST_OLD_AGENT names no directory holding the previous release's lazycloud-agent and supervisor")
+		t.Skip("LAZYCLOUD_TEST_OLD_AGENT names no directory holding the previous release's programs")
 	}
 	out, err := exec.CommandContext(t.Context(), filepath.Join(dir, "lazycloud-agent"), "--version").Output()
 	if err != nil {
@@ -172,16 +172,16 @@ func buildHead() (release, error) {
 	if err := testkit.GoBuild(context.Background(), filepath.Join(r.dir, "lazycloud-agent"), "../cmd/agent"); err != nil {
 		return r, err
 	}
-	supervisor, err := os.ReadFile(suite.Supervisor)
-	if err != nil {
-		return r, err
-	}
-	if err := os.WriteFile(filepath.Join(r.dir, "supervisor"), supervisor, 0o755); err != nil {
-		return r, err
-	}
-	agent, err := os.ReadFile(filepath.Join(r.dir, "lazycloud-agent"))
-	if err != nil {
-		return r, err
+	files := map[string][]byte{hostproto.ReleaseVersionFile: []byte(r.version + "\n")}
+	for name, built := range map[string]string{"lazycloud-agent": filepath.Join(r.dir, "lazycloud-agent"), "supervisor": suite.Supervisor, "lazycloud-traffic": suite.Traffic} {
+		data, err := os.ReadFile(built)
+		if err != nil {
+			return r, err
+		}
+		files[name] = data
+		if err := os.WriteFile(filepath.Join(r.dir, name), data, 0o755); err != nil {
+			return r, err
+		}
 	}
 	var archive bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&archive, gzip.NoCompression)
@@ -189,7 +189,7 @@ func buildHead() (release, error) {
 		return r, err
 	}
 	tw := tar.NewWriter(gz)
-	for name, data := range map[string][]byte{hostproto.ReleaseVersionFile: []byte(r.version + "\n"), "lazycloud-agent": agent, "supervisor": supervisor} {
+	for name, data := range files {
 		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
 			return r, err
 		}
@@ -230,14 +230,8 @@ func (p *platform) installRelease(r release) (root, state string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"lazycloud-agent", "supervisor"} {
-		data, err := os.ReadFile(filepath.Join(r.dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.CopyFS(dir, os.DirFS(r.dir)); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, hostproto.ReleaseVersionFile), []byte(r.version+"\n"), 0o644); err != nil {
 		t.Fatal(err)

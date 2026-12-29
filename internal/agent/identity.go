@@ -52,7 +52,7 @@ func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds
 	if cfg.CloudHostID != "" && metadata == nil {
 		return identity{}, errors.New("cloud enrollment needs the instance metadata endpoint")
 	}
-	conn, err := dialServer(cfg, "")
+	conn, err := cfg.server().Dial("", cfg.Telemetry)
 	if err != nil {
 		return identity{}, err
 	}
@@ -68,7 +68,7 @@ func loadOrEnroll(ctx context.Context, cfg Config, offered offer, metadata *imds
 		Preflight:    offered.checks,
 		Architecture: runtime.GOARCH,
 	}
-	retry := hostproto.NewBackoff(minSessionBackoff, maxSessionBackoff)
+	retry := hostproto.NewBackoff(minEnrollBackoff, maxEnrollBackoff)
 	for {
 		if cfg.CloudHostID != "" {
 			if request.CloudIdentity, err = cloudIdentity(ctx, metadata, cfg.CloudHostID); err != nil {

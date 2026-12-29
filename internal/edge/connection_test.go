@@ -3,6 +3,8 @@ package edge
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,9 +18,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -546,6 +551,108 @@ insert into host_data_links (host_id, edge_id, admits) select $1, id, true from 
 	close(host.release)
 	if status, _ := request.next(t, "whose host was changing servers"); status != http.StatusOK {
 		t.Fatalf("a request whose host was changing servers answered %d; want 200", status)
+	}
+}
+
+// hostProgram is one of a host's traffic programs: its Listen and one stream
+// that names it.
+type hostProgram struct {
+	stop                     context.CancelFunc
+	listenEnded, streamEnded chan struct{}
+}
+
+func (h *boundedHost) program(t *testing.T, pool *pgxpool.Pool, e *Edge, id uuid.UUID, name string) *hostProgram {
+	t.Helper()
+	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(id), true })
+	ctx, stop := context.WithCancel(t.Context())
+	p := &hostProgram{stop: stop, listenEnded: make(chan struct{}), streamEnded: make(chan struct{})}
+	listen := &fakeListen{ctx: ctx}
+	go func() {
+		defer close(p.listenEnded)
+		_ = s.Listen(&hostproto.ListenRequest{Id: name}, listen)
+	}()
+	testkit.Eventually(t, "the edge records the program's Listen", func() bool { return linkedEdge(t, pool, id) == e.id && e.listensFor(id, name) })
+	go func() {
+		defer close(p.streamEnded)
+		_ = s.Forward(h.named(t, name))
+	}()
+	testkit.Eventually(t, "the program parks a stream", func() bool {
+		e.hosts.mu.Lock()
+		defer e.hosts.mu.Unlock()
+		return slices.ContainsFunc(e.hosts.poolLocked(id).idle, func(p *parkedStream) bool { return p.listen == name })
+	})
+	return p
+}
+
+func (h *boundedHost) named(t *testing.T, listen string) *boundedStream {
+	ctx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(hostproto.ListenMetadata, listen))
+	return &boundedStream{ctx: ctx, host: h, headed: make(chan struct{}), sent: make(chan struct{})}
+}
+
+func (e *Edge) listensFor(host uuid.UUID, name string) bool {
+	e.hosts.mu.Lock()
+	defer e.hosts.mu.Unlock()
+	return e.hosts.poolLocked(host).listen(name) != nil
+}
+
+func linkedEdge(t *testing.T, pool *pgxpool.Pool, host uuid.UUID) uuid.UUID {
+	t.Helper()
+	var linked uuid.UUID
+	if err := pool.QueryRow(t.Context(), `select edge_id from host_data_links where host_id = $1`, host).Scan(&linked); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return linked
+}
+
+func TestAHostWhoseProgramIsReplacedIsReachedThroughTheNext(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		shared bool
+	}{{"at the server the one before was at", true}, {"at another server", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.New(t)
+			hostID := dbtest.NewHost(t, pool, 4000, 1<<32)
+			sharedWorkload(t, pool, hostID, 1)
+			first := servingEdge(t, pool)
+			second := first
+			if !row.shared {
+				second = servingEdge(t, pool)
+			}
+			host := newBoundedHost()
+			close(host.release)
+			before := host.program(t, pool, first, hostID, "before")
+			next := host.program(t, pool, second, hostID, "next")
+			first.renew(t.Context())
+			before.stop()
+			within(t, before.listenEnded, "the Listen of the program before ends")
+			within(t, before.streamEnded, "the idle stream of the program before ends with its Listen")
+			if linked := linkedEdge(t, pool, hostID); linked != second.id {
+				t.Fatalf("the host is linked to %s once its program before stopped listening; want %s, which the next listens at", linked, second.id)
+			}
+			late := make(chan struct{})
+			go func() {
+				defer close(late)
+				_ = first.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(hostID), true }).Forward(host.named(t, "before"))
+			}()
+			within(t, late, "a stream that names a Listen that ended ends at once")
+			select {
+			case <-next.streamEnded:
+				t.Fatal("the next program's idle stream ended with the Listen of the one before")
+			default:
+			}
+			answered(t, calling(t, servingEdge(t, pool), "/"), http.StatusOK, "after the host's program was replaced "+row.name)
+		})
+	}
+}
+
+func within(t *testing.T, event <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-event:
+	case <-time.After(testkit.WaitLimit):
+		t.Fatal("timed out waiting: " + what)
 	}
 }
 

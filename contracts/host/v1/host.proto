@@ -1270,7 +1270,7 @@ message APIRequest {
 }
 
 message APIRequestHead {
-  // Set by the agent, which knows the container from the link socket.
+  // Set by the host, which knows the container from the socket it calls on.
   string container_id = 1;
   string method = 2;
   // The request target: path and query.

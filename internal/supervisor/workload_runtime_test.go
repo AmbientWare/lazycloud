@@ -58,9 +58,11 @@ func TestSupervisorRedactsSecretsFromOutputAndFailures(t *testing.T) {
 	})
 }
 
-type apiLink struct{ linkServer }
+type echoingHost struct {
+	hostproto.UnimplementedContainerTrafficServer
+}
 
-func (l *apiLink) API(stream hostproto.ContainerLink_APIServer) error {
+func (echoingHost) API(stream hostproto.ContainerTraffic_APIServer) error {
 	first, err := stream.Recv()
 	if err != nil {
 		return err
@@ -86,9 +88,9 @@ func (l *apiLink) API(stream hostproto.ContainerLink_APIServer) error {
 	return stream.Send(&hostproto.APIResponse{Body: body})
 }
 
-func TestContainerAPISocketRelaysRequestsToTheAgent(t *testing.T) {
+func TestContainerAPISocketRelaysRequestsToTheHost(t *testing.T) {
 	t.Parallel()
-	client := containerAPI(t, &apiLink{})
+	client := containerAPI(t, echoingHost{})
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://container/v1/x?y=1", strings.NewReader("payload"))
 	req.Header.Set("Authorization", "Bearer lc_should_not_pass")
 	req.Header.Set("LazyCloud-Task", "t-1")

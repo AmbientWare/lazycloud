@@ -12,14 +12,22 @@ option go_package = "github.com/AmbientWare/lazycloud/internal/hostproto";
 // the socket identifies the container. Agent and supervisor ship together.
 service ContainerLink {
   rpc Connect(stream SupervisorMessage) returns (stream SupervisorCommand);
-  // API forwards one request to the container API, which the agent relays
-  // to HostService.ContainerAPI. The agent sets head.container_id and
-  // bounds body size and concurrent calls per container.
+  // API is ContainerTraffic.API for a supervisor from before that service,
+  // which a snapshot can restore.
   rpc API(stream APIRequest) returns (stream APIResponse);
   // DatabaseNode forwards a database node's report to
   // HostService.DatabaseNode and returns its directive. The agent sets
   // container_id.
   rpc DatabaseNode(DatabaseNodeReport) returns (DatabaseNodeDirective);
+}
+
+// ContainerTraffic is what the host's traffic program serves a container, on
+// a Unix socket beside the agent's that also belongs to that container alone.
+service ContainerTraffic {
+  // API forwards one request to the container API, which the program relays
+  // to HostService.ContainerAPI. The program sets head.container_id and
+  // bounds body size and concurrent calls per container.
+  rpc API(stream APIRequest) returns (stream APIResponse);
 }
 
 message SupervisorMessage {

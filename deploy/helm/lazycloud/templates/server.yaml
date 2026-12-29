@@ -18,7 +18,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lazycloud.labels" (list . "server") | nindent 8 }}
+        {{- include "lazycloud.podLabels" (list . "server") | nindent 8 }}
     spec:
       serviceAccountName: {{ .Values.serviceAccounts.server }}
       automountServiceAccountToken: false

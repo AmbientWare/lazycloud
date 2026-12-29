@@ -132,7 +132,6 @@ func (a *Agent) awaitQuiet(ctx context.Context) {
 	defer cancel()
 	for slices.ContainsFunc(a.trackedContainers(), (*container).startingOrBuilding) && hostproto.Sleep(ctx, quietPoll) {
 	}
-	a.data.closeWhenIdle(ctx)
 }
 
 func installRelease(ctx context.Context, httpClient *http.Client, root, stateDir string, offer *hostproto.UpdateAgent) error {

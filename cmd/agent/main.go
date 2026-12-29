@@ -185,6 +185,7 @@ func newJoinFlags(name string) *joinFlags {
 	f.StringVar(&cfg.Hostname, "hostname", os.Getenv("LAZYCLOUD_HOSTNAME"), "hostname reported at enrollment")
 	f.StringVar(&cfg.RuntimeDir, "runtime-dir", envOr("LAZYCLOUD_RUNTIME_DIR", filepath.Join(release, "runtime")), "managed Python runtimes, one directory per version")
 	f.StringVar(&cfg.SupervisorPath, "supervisor", envOr("LAZYCLOUD_SUPERVISOR", filepath.Join(release, "supervisor")), "static supervisor binary mounted into containers")
+	f.StringVar(&cfg.TrafficPath, "traffic", envOr("LAZYCLOUD_TRAFFIC", filepath.Join(release, "lazycloud-traffic")), "program that carries the containers' traffic, which the agent starts and leaves running when it restarts")
 	f.StringVar(&cfg.OCIRuntime, "oci-runtime", envOr("LAZYCLOUD_OCI_RUNTIME", "runc"), "Docker runtime for workload containers (runsc in production)")
 	f.BoolVar(&cfg.DatabaseHost, "database-host", false,
 		"this host runs managed databases and nothing else, under runc whatever -oci-runtime says")
@@ -268,7 +269,7 @@ func (j *joinFlags) parse(args []string) error {
 	if _, err := os.Stat(cfg.GeeseFSPath); err != nil {
 		cfg.GeeseFSPath = ""
 	}
-	for _, path := range []*string{&cfg.StateDir, &cfg.RuntimeDir, &cfg.SupervisorPath, &cfg.JoinTokenFile, &cfg.GeeseFSPath, &cfg.TrustBundle, &cfg.VolumeCacheLib} {
+	for _, path := range []*string{&cfg.StateDir, &cfg.RuntimeDir, &cfg.SupervisorPath, &cfg.TrafficPath, &cfg.JoinTokenFile, &cfg.GeeseFSPath, &cfg.TrustBundle, &cfg.VolumeCacheLib} {
 		if *path == "" {
 			continue
 		}

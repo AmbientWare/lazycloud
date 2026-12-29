@@ -111,7 +111,7 @@ func resolveAgent(executable string) (string, error) {
 
 func serviceArgs(j *joinFlags) []string {
 	cfg := j.cfg
-	resolved := map[string]string{"runtime-dir": cfg.RuntimeDir, "supervisor": cfg.SupervisorPath, "join-token-file": cfg.JoinTokenFile}
+	resolved := map[string]string{"runtime-dir": cfg.RuntimeDir, "supervisor": cfg.SupervisorPath, "traffic": cfg.TrafficPath, "join-token-file": cfg.JoinTokenFile}
 	restatedInOrder := []string{"server", "label"}
 	passedInEnvironmentOrFile := []string{"state-dir", "join-token"}
 	installOnly := []string{"service-name"}
@@ -158,6 +158,8 @@ func renderUnit(root, state, wrapper string, args []string) string {
 		`ExecStopPost=/bin/sh -c 'if [ "$$EXIT_STATUS" = ` + removed + ` ]; then systemctl disable %n; fi'`,
 		"RestartSec=15",
 		"KillSignal=SIGINT",
+		// The traffic program goes on while the agent restarts.
+		"KillMode=process",
 		"TimeoutStopSec=" + strconv.Itoa(int(agent.StopTimeout/time.Second)),
 		"LimitNOFILE=1048576",
 		"CPUWeight=" + strconv.Itoa(agentCPUWeightAboveContainers),

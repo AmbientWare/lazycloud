@@ -1502,7 +1502,9 @@ const file_host_v1_container_proto_rawDesc = "" +
 	"\rContainerLink\x12Y\n" +
 	"\aConnect\x12$.lazycloud.host.v1.SupervisorMessage\x1a$.lazycloud.host.v1.SupervisorCommand(\x010\x01\x12H\n" +
 	"\x03API\x12\x1d.lazycloud.host.v1.APIRequest\x1a\x1e.lazycloud.host.v1.APIResponse(\x010\x01\x12_\n" +
-	"\fDatabaseNode\x12%.lazycloud.host.v1.DatabaseNodeReport\x1a(.lazycloud.host.v1.DatabaseNodeDirectiveB5Z3github.com/AmbientWare/lazycloud/internal/hostprotob\x06proto3"
+	"\fDatabaseNode\x12%.lazycloud.host.v1.DatabaseNodeReport\x1a(.lazycloud.host.v1.DatabaseNodeDirective2\\\n" +
+	"\x10ContainerTraffic\x12H\n" +
+	"\x03API\x12\x1d.lazycloud.host.v1.APIRequest\x1a\x1e.lazycloud.host.v1.APIResponse(\x010\x01B5Z3github.com/AmbientWare/lazycloud/internal/hostprotob\x06proto3"
 
 var (
 	file_host_v1_container_proto_rawDescOnce sync.Once
@@ -1584,11 +1586,13 @@ var file_host_v1_container_proto_depIdxs = []int32{
 	0,  // 28: lazycloud.host.v1.ContainerLink.Connect:input_type -> lazycloud.host.v1.SupervisorMessage
 	29, // 29: lazycloud.host.v1.ContainerLink.API:input_type -> lazycloud.host.v1.APIRequest
 	30, // 30: lazycloud.host.v1.ContainerLink.DatabaseNode:input_type -> lazycloud.host.v1.DatabaseNodeReport
-	8,  // 31: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
-	31, // 32: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
-	32, // 33: lazycloud.host.v1.ContainerLink.DatabaseNode:output_type -> lazycloud.host.v1.DatabaseNodeDirective
-	31, // [31:34] is the sub-list for method output_type
-	28, // [28:31] is the sub-list for method input_type
+	29, // 31: lazycloud.host.v1.ContainerTraffic.API:input_type -> lazycloud.host.v1.APIRequest
+	8,  // 32: lazycloud.host.v1.ContainerLink.Connect:output_type -> lazycloud.host.v1.SupervisorCommand
+	31, // 33: lazycloud.host.v1.ContainerLink.API:output_type -> lazycloud.host.v1.APIResponse
+	32, // 34: lazycloud.host.v1.ContainerLink.DatabaseNode:output_type -> lazycloud.host.v1.DatabaseNodeDirective
+	31, // 35: lazycloud.host.v1.ContainerTraffic.API:output_type -> lazycloud.host.v1.APIResponse
+	32, // [32:36] is the sub-list for method output_type
+	28, // [28:32] is the sub-list for method input_type
 	28, // [28:28] is the sub-list for extension type_name
 	28, // [28:28] is the sub-list for extension extendee
 	0,  // [0:28] is the sub-list for field type_name
@@ -1632,7 +1636,7 @@ func file_host_v1_container_proto_init() {
 			NumEnums:      0,
 			NumMessages:   17,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   2,
 		},
 		GoTypes:           file_host_v1_container_proto_goTypes,
 		DependencyIndexes: file_host_v1_container_proto_depIdxs,

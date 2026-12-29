@@ -1,25 +1,21 @@
-package agent
+package traffic_test
 
 import (
 	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
-	"fmt"
 	"io"
-	"log/slog"
-	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 func TestAStartRefusesAStorageEndpointItCannotForward(t *testing.T) {
@@ -33,45 +29,11 @@ func TestAStartRefusesAStorageEndpointItCannotForward(t *testing.T) {
 		"an IPv6 address":             {"[fd00::1]:443"},
 		"a pod address":               {"198.18.0.7:443"},
 		"the forward address":         {forward.String() + ":443"},
-		"more than a start may carry": slices.Repeat([]string{"store.test:443"}, maxStorageEndpoints+1),
+		"more than a start may carry": slices.Repeat([]string{"store.test:443"}, 1000),
 	} {
-		if forwards, err := parseStorageForwards(endpoints); err == nil {
+		if forwards, err := traffic.ParseStorageForwards(endpoints); err == nil {
 			t.Fatalf("%s was read as %v; want it refused", name, forwards)
 		}
-	}
-}
-
-type storeRequest struct {
-	name  string
-	bytes int64
-}
-
-func tlsStore(t *testing.T, listener net.Listener, names ...string) (certificate []byte, requests func() []storeRequest) {
-	t.Helper()
-	der, private := mintCertificate(t, &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IsCA: true, BasicConstraintsValid: true, DNSNames: names,
-	}, nil, nil)
-	var mu sync.Mutex
-	var got []storeRequest
-	server := &http.Server{
-		ReadHeaderTimeout: time.Minute,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}},
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			n, _ := io.Copy(io.Discard, r.Body)
-			mu.Lock()
-			got = append(got, storeRequest{name: r.TLS.ServerName, bytes: n})
-			mu.Unlock()
-			_, _ = fmt.Fprint(w, n)
-		}),
-	}
-	go func() { _ = server.ServeTLS(listener, "", "") }()
-	t.Cleanup(func() { _ = server.Close() })
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), func() []storeRequest {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Clone(got)
 	}
 }
 
@@ -87,7 +49,7 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 		return listener.(*net.TCPListener)
 	}
 	store := listen()
-	certificate, requests := tlsStore(t, store, platform, customer)
+	certificate, requests := traffictest.TLSStore(t, store, platform, customer)
 	port := store.Addr().(*net.TCPAddr).AddrPort().Port()
 	forward := listen()
 	go func() {
@@ -98,7 +60,7 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 			}
 			go func() {
 				defer func() { _ = conn.Close() }()
-				_ = newStoreReach(slog.Default()).forward(t.Context(), conn, netip.AddrPortFrom(hostproto.StorageForwardAddress(), port), []string{platform})
+				_ = traffic.ForwardStorage(t.Context(), conn, netip.AddrPortFrom(hostproto.StorageForwardAddress(), port), []string{platform})
 			}()
 		}
 	}()
@@ -141,7 +103,7 @@ func TestAStorageConnectionReachesTheStoreItsHelloNamesAndNoOther(t *testing.T) 
 	if answer, err := io.ReadAll(plain); err == nil && len(answer) > 0 {
 		t.Fatalf("a connection that names no host was answered %q", answer)
 	}
-	if got, want := requests(), []storeRequest{{name: platform, bytes: 6}}; !slices.Equal(got, want) {
+	if got, want := requests(), []traffictest.StoreRequest{{Name: platform, Bytes: 6}}; !slices.Equal(got, want) {
 		t.Fatalf("the store answered %v; want only %v", got, want)
 	}
 }

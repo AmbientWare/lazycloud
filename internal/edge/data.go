@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/arith"
@@ -31,15 +33,42 @@ type hostStreams struct {
 }
 
 type hostPool struct {
-	idle       []*parkedStream
-	waiting    int
-	opened     chan struct{}
+	idle    []*parkedStream
+	waiting int
+	opened  chan struct{}
+	// listens are the host's open ones, the newest last.
+	listens []*hostListen
+}
+
+type hostListen struct {
+	id         string
 	demand     chan int32
 	heldBodies admission
 }
 
+func (p *hostPool) newest() *hostListen {
+	if len(p.listens) == 0 {
+		return nil
+	}
+	return p.listens[len(p.listens)-1]
+}
+
+// listen is the open one named id, or the newest for a host that names none.
+func (p *hostPool) listen(id string) *hostListen {
+	if id == "" {
+		return p.newest()
+	}
+	for _, l := range p.listens {
+		if l.id == id {
+			return l
+		}
+	}
+	return nil
+}
+
 type parkedStream struct {
 	stream     forwardStream
+	listen     string
 	done       chan struct{}
 	err        error
 	once       sync.Once
@@ -78,18 +107,25 @@ func (h *hostStreams) listening() (hosts []uuid.UUID, admits []bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for id, pool := range h.hosts {
-		if pool.demand != nil {
-			hosts, admits = append(hosts, id), append(admits, bool(pool.heldBodies))
+		if l := pool.newest(); l != nil {
+			hosts, admits = append(hosts, id), append(admits, bool(l.heldBodies))
 		}
 	}
 	return hosts, admits
+}
+
+func (h *hostStreams) listens(host uuid.UUID) (admits, listens bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	l := h.poolLocked(host).newest()
+	return l != nil && bool(l.heldBodies), l != nil
 }
 
 func (h *hostStreams) connected(host uuid.UUID) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	pool := h.hosts[host]
-	return !h.closed && pool != nil && (pool.demand != nil || len(pool.idle) > 0)
+	return !h.closed && pool != nil && (len(pool.listens) > 0 || len(pool.idle) > 0)
 }
 
 func (h *hostStreams) poolLocked(host uuid.UUID) *hostPool {
@@ -102,14 +138,14 @@ func (h *hostStreams) poolLocked(host uuid.UUID) *hostPool {
 }
 
 // Server implements hostproto.HostDataServer on the host connection's gRPC
-// server, whose interceptors authenticate the agent.
+// server, whose interceptors authenticate the host.
 type Server struct {
 	hostproto.UnimplementedHostDataServer
 	edge   *Edge
 	hostOf func(context.Context) (compute.HostID, bool)
 }
 
-// DataServer returns the HostData service for agents. hostOf names the host
+// DataServer returns the HostData service for hosts. hostOf names the host
 // the connection's interceptors authenticated.
 func (e *Edge) DataServer(hostOf func(context.Context) (compute.HostID, bool)) *Server {
 	return &Server{edge: e, hostOf: hostOf}
@@ -123,37 +159,34 @@ func (s *Server) host(ctx context.Context) (uuid.UUID, error) {
 	return uuid.UUID(h), nil
 }
 
-// Listen tells the agent when the edge needs more idle streams.
+// Listen tells the host when the edge needs more idle streams.
 func (s *Server) Listen(req *hostproto.ListenRequest, stream grpc.ServerStreamingServer[hostproto.ListenEvent]) error {
 	id, err := s.host(stream.Context())
 	if err != nil {
 		return err
 	}
 	h := &s.edge.hosts
-	demand := make(chan int32, 1)
+	l := &hostListen{id: req.GetId(), demand: make(chan int32, 1), heldBodies: admission(req.GetAdmits())}
 	h.mu.Lock()
 	pool := h.poolLocked(id)
-	pool.demand, pool.heldBodies = demand, admission(req.GetAdmits())
+	pool.listens = append(pool.listens, l)
 	h.mu.Unlock()
 	s.edge.linkHost(stream.Context(), id, req.GetAdmits())
 	defer func() {
-		h.mu.Lock()
-		current := pool.demand == demand
-		if current {
-			pool.demand, pool.heldBodies = nil, takesBodyWithHead
-		}
-		h.mu.Unlock()
-		if current {
+		if h.endListen(id, l) {
 			s.edge.unlinkHost(stream.Context(), id)
 		}
 	}()
+	if err := stream.SendHeader(nil); err != nil {
+		return fmt.Errorf("confirm the registration: %w", err)
+	}
 	for {
 		select {
 		case <-stream.Context().Done():
 			return nil
 		case <-h.shut:
 			return status.Error(codes.Unavailable, "the server is shutting down")
-		case n := <-demand:
+		case n := <-l.demand:
 			if err := stream.Send(&hostproto.ListenEvent{Streams: n}); err != nil {
 				return fmt.Errorf("send demand: %w", err)
 			}
@@ -161,7 +194,29 @@ func (s *Server) Listen(req *hostproto.ListenRequest, stream grpc.ServerStreamin
 	}
 }
 
-// Forward parks the agent's stream until a request takes it, then ends the
+// endListen ends the idle streams of l, and reports whether the host has no
+// other open.
+func (h *hostStreams) endListen(host uuid.UUID, l *hostListen) (last bool) {
+	h.mu.Lock()
+	pool := h.poolLocked(host)
+	pool.listens = slices.DeleteFunc(pool.listens, func(open *hostListen) bool { return open == l })
+	var ended []*parkedStream
+	pool.idle = slices.DeleteFunc(pool.idle, func(p *parkedStream) bool {
+		its := l.id != "" && p.listen == l.id
+		if its {
+			ended = append(ended, p)
+		}
+		return its
+	})
+	last = len(pool.listens) == 0
+	h.mu.Unlock()
+	for _, p := range ended {
+		p.finish(nil)
+	}
+	return last
+}
+
+// Forward parks the host's stream until a request takes it, then ends the
 // RPC when the request is over.
 func (s *Server) Forward(stream grpc.BidiStreamingServer[hostproto.ForwardUp, hostproto.ForwardDown]) error {
 	id, err := s.host(stream.Context())
@@ -169,14 +224,14 @@ func (s *Server) Forward(stream grpc.BidiStreamingServer[hostproto.ForwardUp, ho
 		return err
 	}
 	h := &s.edge.hosts
-	p := &parkedStream{stream: stream, done: make(chan struct{})}
+	p := &parkedStream{stream: stream, listen: listenOf(stream.Context()), done: make(chan struct{})}
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return status.Error(codes.Unavailable, "the server is shutting down")
 	}
 	pool := h.poolLocked(id)
-	if len(pool.idle) >= maxIdleStreams {
+	if p.listen != "" && pool.listen(p.listen) == nil || len(pool.idle) >= maxIdleStreams {
 		h.mu.Unlock()
 		return nil
 	}
@@ -200,6 +255,13 @@ func (s *Server) Forward(stream grpc.BidiStreamingServer[hostproto.ForwardUp, ho
 	h.mu.Unlock()
 	<-p.done
 	return p.err
+}
+
+func listenOf(ctx context.Context) string {
+	if named := metadata.ValueFromIncomingContext(ctx, hostproto.ListenMetadata); len(named) > 0 {
+		return named[0]
+	}
+	return ""
 }
 
 // Shutdown ends every idle stream and refuses new ones, so a graceful stop
@@ -244,7 +306,9 @@ func (h *hostStreams) take(ctx context.Context, host uuid.UUID, until time.Time)
 		if n := len(pool.idle); n > 0 {
 			p := pool.idle[n-1]
 			pool.idle = pool.idle[:n-1]
-			p.heldBodies = pool.heldBodies
+			if l := pool.listen(p.listen); l != nil {
+				p.heldBodies = l.heldBodies
+			}
 			if asked {
 				pool.waiting--
 				asked = false
@@ -261,9 +325,9 @@ func (h *hostStreams) take(ctx context.Context, host uuid.UUID, until time.Time)
 			asked = true
 		}
 		opened := pool.opened
-		if pool.demand != nil {
+		if l := pool.newest(); l != nil {
 			select {
-			case pool.demand <- arith.ClampInt32(min(pool.waiting, maxIdleStreams)):
+			case l.demand <- arith.ClampInt32(min(pool.waiting, maxIdleStreams)):
 			default:
 			}
 		}

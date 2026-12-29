@@ -23,11 +23,19 @@ from host_data_links l
 join edges e on e.id = l.edge_id
 where l.host_id = @host_id and e.expires_at > now();
 
--- name: LinkHosts :exec
--- Records that this edge holds the hosts' Listen calls; restating them
--- brings back links lost with an expired registration.
+-- name: LinkHost :exec
+-- Records that the host's newest Listen call is at this edge.
+insert into host_data_links (host_id, edge_id, admits)
+select id, @edge_id, @admits from hosts where id = @host_id
+on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now();
+
+-- name: RestateHostLinks :exec
+-- Brings back links lost with an expired registration. A host whose link is
+-- at another live edge has its newest Listen there.
 insert into host_data_links (host_id, edge_id, admits)
 select h.id, @edge_id, l.admits
 from (select unnest(@host_ids::uuid[]) as host_id, unnest(@admits::boolean[]) as admits) l
 join hosts h on h.id = l.host_id
-on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now();
+on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now()
+where host_data_links.edge_id = excluded.edge_id
+   or not exists (select from edges e where e.id = host_data_links.edge_id and e.expires_at > now());

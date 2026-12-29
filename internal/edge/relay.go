@@ -81,23 +81,24 @@ func (e *Edge) registerOnce(ctx context.Context) error {
 	return nil
 }
 
-func (e *Edge) register(ctx context.Context) {
-	renew := func() {
-		if err := e.registerOnce(ctx); err != nil {
-			if ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "renew the edge registration", "error", err)
-			}
-			return
+func (e *Edge) renew(ctx context.Context) {
+	if err := e.registerOnce(ctx); err != nil {
+		if ctx.Err() == nil {
+			e.logger.WarnContext(ctx, "renew the edge registration", "error", err)
 		}
-		if hosts, admits := e.hosts.listening(); len(hosts) > 0 {
-			if err := e.queries.LinkHosts(ctx, LinkHostsParams{EdgeID: e.id, HostIds: hosts, Admits: admits}); err != nil && ctx.Err() == nil {
-				e.logger.WarnContext(ctx, "restate the hosts' data connections", "error", err)
-			}
-		}
-		if err := e.queries.ForgetExpiredEdges(ctx); err != nil && ctx.Err() == nil {
-			e.logger.WarnContext(ctx, "forget expired edges", "error", err)
+		return
+	}
+	if hosts, admits := e.hosts.listening(); len(hosts) > 0 {
+		if err := e.queries.RestateHostLinks(ctx, RestateHostLinksParams{EdgeID: e.id, HostIds: hosts, Admits: admits}); err != nil && ctx.Err() == nil {
+			e.logger.WarnContext(ctx, "restate the hosts' data connections", "error", err)
 		}
 	}
+	if err := e.queries.ForgetExpiredEdges(ctx); err != nil && ctx.Err() == nil {
+		e.logger.WarnContext(ctx, "forget expired edges", "error", err)
+	}
+}
+
+func (e *Edge) register(ctx context.Context) {
 	ticker := time.NewTicker(edgeRenew)
 	defer ticker.Stop()
 	for {
@@ -107,7 +108,7 @@ func (e *Edge) register(ctx context.Context) {
 			e.relay.closePeers()
 			return
 		case <-ticker.C:
-			renew()
+			e.renew(ctx)
 		}
 	}
 }
@@ -122,14 +123,20 @@ func (r *relaying) closePeers() {
 }
 
 func (e *Edge) linkHost(ctx context.Context, host uuid.UUID, admits bool) {
-	if err := e.queries.LinkHosts(ctx, LinkHostsParams{EdgeID: e.id, HostIds: []uuid.UUID{host}, Admits: []bool{admits}}); err != nil && ctx.Err() == nil {
+	if err := e.queries.LinkHost(ctx, LinkHostParams{EdgeID: e.id, HostID: host, Admits: admits}); err != nil && ctx.Err() == nil {
 		e.logger.WarnContext(ctx, "record the host's data connection", "host_id", host, "error", err)
 	}
 }
 
 func (e *Edge) unlinkHost(ctx context.Context, host uuid.UUID) {
-	if err := e.queries.UnlinkHost(context.WithoutCancel(ctx), UnlinkHostParams{HostID: host, EdgeID: e.id}); err != nil {
+	ctx = context.WithoutCancel(ctx)
+	if err := e.queries.UnlinkHost(ctx, UnlinkHostParams{HostID: host, EdgeID: e.id}); err != nil {
 		e.logger.WarnContext(ctx, "forget the host's data connection", "host_id", host, "error", err)
+	}
+	// A Listen that opened meanwhile may have recorded its link before this
+	// removed it.
+	if admits, listens := e.hosts.listens(host); listens {
+		e.linkHost(ctx, host, admits)
 	}
 }
 

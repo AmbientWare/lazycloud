@@ -524,12 +524,10 @@ func (f *bridgeFilter) holdWhileAway() error {
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	conn.FlushSet(f.pods)
-	conn.FlushSet(f.storage)
 	conn.FlushChain(f.unreached)
 	addRule(conn, f.unreached, []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}})
 	if err := conn.Flush(); err != nil {
-		return fmt.Errorf("empty the pod addresses: %w", err)
+		return fmt.Errorf("hold what the bridge table does not redirect: %w", err)
 	}
 	return nil
 }

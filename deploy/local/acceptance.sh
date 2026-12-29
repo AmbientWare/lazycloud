@@ -27,8 +27,10 @@ case "${1:-}" in
       trap 'rm -rf "$tree"' EXIT
       git archive "$base" | tar -x -C "$tree"
       rm -rf "$previous"
-      CGO_ENABLED=0 go build -C "$tree" -trimpath -o "$previous/lazycloud-agent" ./cmd/agent
-      CGO_ENABLED=0 go build -C "$tree" -trimpath -o "$previous/supervisor" ./cmd/supervisor
+      for program in agent:lazycloud-agent supervisor:supervisor traffic:lazycloud-traffic; do
+        if [ ! -d "$tree/cmd/${program%:*}" ]; then continue; fi
+        CGO_ENABLED=0 go build -C "$tree" -trimpath -o "$previous/${program#*:}" "./cmd/${program%:*}"
+      done
       echo "previous-${base:0:12}" >"$previous/VERSION"
       echo "$base" >"$previous/base"
     fi

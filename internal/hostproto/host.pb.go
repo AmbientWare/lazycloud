@@ -8240,7 +8240,7 @@ func (x *APIRequest) GetBody() []byte {
 
 type APIRequestHead struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Set by the agent, which knows the container from the link socket.
+	// Set by the host, which knows the container from the socket it calls on.
 	ContainerId string `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	Method      string `protobuf:"bytes,2,opt,name=method,proto3" json:"method,omitempty"`
 	// The request target: path and query.

@@ -465,7 +465,7 @@ func TestMountsVerifyTheirStoreAgainstTheTrustBundle(t *testing.T) {
 	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(target))
 	t.Cleanup(proxy.Close)
 	store.endpoint = proxy.URL
-	bundle, _, _ := writeCertificate(t)
+	bundle, _, _ := testkit.CertificateFiles(t)
 	e := newEnv(t)
 	e.geesefs = suite.GeeseFS
 	e.startAgent(func(c *Config) { c.TrustBundle = bundle })

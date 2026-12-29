@@ -536,13 +536,7 @@ func runnerError(e runnerproto.RunnerError) *hostproto.RunnerError {
 }
 
 func runnerEnvironment(http bool) []string {
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, SocketEnv+"=") {
-			env = append(env, kv)
-		}
-	}
-	env = append(env, fmt.Sprintf("LAZYCLOUD_RUNNER_FD=%d", runnerFD))
+	env := append(containerEnvironment(), fmt.Sprintf("LAZYCLOUD_RUNNER_FD=%d", runnerFD))
 	if http {
 		env = append(env, fmt.Sprintf("LAZYCLOUD_HTTP_FD=%d", httpFD))
 	}

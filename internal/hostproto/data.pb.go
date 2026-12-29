@@ -473,7 +473,9 @@ type ListenRequest struct {
 	// The agent answers a held request with admitted or a refusal before the
 	// request body is sent. An agent from before this field leaves it false
 	// and is sent every body with its head.
-	Admits        bool `protobuf:"varint,1,opt,name=admits,proto3" json:"admits,omitempty"`
+	Admits bool `protobuf:"varint,1,opt,name=admits,proto3" json:"admits,omitempty"`
+	// Names this Listen among the host's. Forward streams carry it.
+	Id            string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -513,6 +515,13 @@ func (x *ListenRequest) GetAdmits() bool {
 		return x.Admits
 	}
 	return false
+}
+
+func (x *ListenRequest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
 }
 
 type ListenEvent struct {
@@ -1299,9 +1308,10 @@ const file_host_v1_data_proto_rawDesc = "" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12 \n" +
 	"\vcertificate\x18\x03 \x01(\fR\vcertificate\x12\x16\n" +
-	"\x06ticket\x18\x04 \x01(\fR\x06ticket\"'\n" +
+	"\x06ticket\x18\x04 \x01(\fR\x06ticket\"7\n" +
 	"\rListenRequest\x12\x16\n" +
-	"\x06admits\x18\x01 \x01(\bR\x06admits\"'\n" +
+	"\x06admits\x18\x01 \x01(\bR\x06admits\x12\x0e\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\"'\n" +
 	"\vListenEvent\x12\x18\n" +
 	"\astreams\x18\x01 \x01(\x05R\astreams\"\x8d\x01\n" +
 	"\vForwardDown\x124\n" +

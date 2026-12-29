@@ -169,8 +169,8 @@ reach_of() {
     grep -vE '\.mdx?$|^(docs|web)/' || true)
   touched() { echo "$files" | grep -qE "$1"; }
   if touched '^(go\.mod|go\.sum|deploy/(local|agent|images|host-pins)|compose\.test)'; then echo agent host acceptance; return; fi
-  if touched '^(cmd/supervisor|internal/(agent|diskengine|hostproto|imagefs|runnerproto|runtimes|supervisor)|contracts/(host|runner))'; then echo agent; fi
-  if touched '^(cmd/(agent|snapshotter|supervisor)|internal/(agent|databases|diskengine|hostproto|imagefs|supervisor)|contracts/(host|imagefs))'; then echo host; fi
+  if touched '^(cmd/(supervisor|traffic)|internal/(agent|diskengine|hostproto|imagefs|runnerproto|runtimes|serverlink|supervisor|traffic)|contracts/(host|runner))'; then echo agent; fi
+  if touched '^(cmd/(agent|snapshotter|supervisor|traffic)|internal/(agent|databases|diskengine|hostproto|imagefs|serverlink|supervisor|traffic)|contracts/(host|imagefs))'; then echo host; fi
   if touched '^(cmd|internal|acceptance|migrations|contracts)/'; then echo acceptance
   elif touched '^(python|go|conformance)/|^(pyproject\.toml|uv\.lock)$'; then echo sdks; fi
 }

@@ -33,9 +33,8 @@ const (
 // the socket identifies the container. Agent and supervisor ship together.
 type ContainerLinkClient interface {
 	Connect(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[SupervisorMessage, SupervisorCommand], error)
-	// API forwards one request to the container API, which the agent relays
-	// to HostService.ContainerAPI. The agent sets head.container_id and
-	// bounds body size and concurrent calls per container.
+	// API is ContainerTraffic.API for a supervisor from before that service,
+	// which a snapshot can restore.
 	API(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[APIRequest, APIResponse], error)
 	// DatabaseNode forwards a database node's report to
 	// HostService.DatabaseNode and returns its directive. The agent sets
@@ -96,9 +95,8 @@ func (c *containerLinkClient) DatabaseNode(ctx context.Context, in *DatabaseNode
 // the socket identifies the container. Agent and supervisor ship together.
 type ContainerLinkServer interface {
 	Connect(grpc.BidiStreamingServer[SupervisorMessage, SupervisorCommand]) error
-	// API forwards one request to the container API, which the agent relays
-	// to HostService.ContainerAPI. The agent sets head.container_id and
-	// bounds body size and concurrent calls per container.
+	// API is ContainerTraffic.API for a supervisor from before that service,
+	// which a snapshot can restore.
 	API(grpc.BidiStreamingServer[APIRequest, APIResponse]) error
 	// DatabaseNode forwards a database node's report to
 	// HostService.DatabaseNode and returns its directive. The agent sets
@@ -198,6 +196,114 @@ var ContainerLink_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "API",
 			Handler:       _ContainerLink_API_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
+	Metadata: "host/v1/container.proto",
+}
+
+const (
+	ContainerTraffic_API_FullMethodName = "/lazycloud.host.v1.ContainerTraffic/API"
+)
+
+// ContainerTrafficClient is the client API for ContainerTraffic service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// ContainerTraffic is what the host's traffic program serves a container, on
+// a Unix socket beside the agent's that also belongs to that container alone.
+type ContainerTrafficClient interface {
+	// API forwards one request to the container API, which the program relays
+	// to HostService.ContainerAPI. The program sets head.container_id and
+	// bounds body size and concurrent calls per container.
+	API(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[APIRequest, APIResponse], error)
+}
+
+type containerTrafficClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewContainerTrafficClient(cc grpc.ClientConnInterface) ContainerTrafficClient {
+	return &containerTrafficClient{cc}
+}
+
+func (c *containerTrafficClient) API(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[APIRequest, APIResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &ContainerTraffic_ServiceDesc.Streams[0], ContainerTraffic_API_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[APIRequest, APIResponse]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ContainerTraffic_APIClient = grpc.BidiStreamingClient[APIRequest, APIResponse]
+
+// ContainerTrafficServer is the server API for ContainerTraffic service.
+// All implementations must embed UnimplementedContainerTrafficServer
+// for forward compatibility.
+//
+// ContainerTraffic is what the host's traffic program serves a container, on
+// a Unix socket beside the agent's that also belongs to that container alone.
+type ContainerTrafficServer interface {
+	// API forwards one request to the container API, which the program relays
+	// to HostService.ContainerAPI. The program sets head.container_id and
+	// bounds body size and concurrent calls per container.
+	API(grpc.BidiStreamingServer[APIRequest, APIResponse]) error
+	mustEmbedUnimplementedContainerTrafficServer()
+}
+
+// UnimplementedContainerTrafficServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedContainerTrafficServer struct{}
+
+func (UnimplementedContainerTrafficServer) API(grpc.BidiStreamingServer[APIRequest, APIResponse]) error {
+	return status.Error(codes.Unimplemented, "method API not implemented")
+}
+func (UnimplementedContainerTrafficServer) mustEmbedUnimplementedContainerTrafficServer() {}
+func (UnimplementedContainerTrafficServer) testEmbeddedByValue()                          {}
+
+// UnsafeContainerTrafficServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to ContainerTrafficServer will
+// result in compilation errors.
+type UnsafeContainerTrafficServer interface {
+	mustEmbedUnimplementedContainerTrafficServer()
+}
+
+func RegisterContainerTrafficServer(s grpc.ServiceRegistrar, srv ContainerTrafficServer) {
+	// If the following call panics, it indicates UnimplementedContainerTrafficServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&ContainerTraffic_ServiceDesc, srv)
+}
+
+func _ContainerTraffic_API_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(ContainerTrafficServer).API(&grpc.GenericServerStream[APIRequest, APIResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ContainerTraffic_APIServer = grpc.BidiStreamingServer[APIRequest, APIResponse]
+
+// ContainerTraffic_ServiceDesc is the grpc.ServiceDesc for ContainerTraffic service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var ContainerTraffic_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "lazycloud.host.v1.ContainerTraffic",
+	HandlerType: (*ContainerTrafficServer)(nil),
+	Methods:     []grpc.MethodDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "API",
+			Handler:       _ContainerTraffic_API_Handler,
 			ServerStreams: true,
 			ClientStreams: true,
 		},

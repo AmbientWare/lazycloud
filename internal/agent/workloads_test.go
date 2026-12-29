@@ -32,6 +32,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 func TestNonRootContainerUsersCreateTheirSupervisorSockets(t *testing.T) {
@@ -78,17 +79,17 @@ func TestPodServesItsPortAndControlAPI(t *testing.T) {
 		body string
 		kind hostproto.ForwardErrorKind
 	}{
-		{name: "its port", head: portHead(id, 8000, "/"), body: "app.py"},
-		{name: "control files", head: controlHead(id, http.MethodGet, "/files?path=/workspace"), body: "app.py"},
-		{name: "control processes", head: controlHead(id, http.MethodGet, "/processes")},
-		{name: "a port nothing listens on", head: portHead(id, 8001, "/"), kind: hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING},
+		{name: "its port", head: traffictest.Port(id, 8000, "/"), body: "app.py"},
+		{name: "control files", head: traffictest.Control(id, http.MethodGet, "/files?path=/workspace"), body: "app.py"},
+		{name: "control processes", head: traffictest.Control(id, http.MethodGet, "/processes")},
+		{name: "a port nothing listens on", head: traffictest.Port(id, 8001, "/"), kind: hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_NOT_RUNNING},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := e.server.data.forward(t, c.head, "")
-			if got.err.GetKind() != c.kind {
+			got := e.server.data.Send(t, c.head, "")
+			if got.Err.GetKind() != c.kind {
 				t.Fatalf("forward %+v, want error kind %v", got, c.kind)
 			}
-			if c.kind == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_UNSPECIFIED && (got.status != http.StatusOK || !strings.Contains(got.body, c.body)) {
+			if c.kind == hostproto.ForwardErrorKind_FORWARD_ERROR_KIND_UNSPECIFIED && (got.Status != http.StatusOK || !strings.Contains(got.Body, c.body)) {
 				t.Fatalf("forward %+v, want 200 with %q", got, c.body)
 			}
 		})
@@ -450,8 +451,8 @@ func TestAHostThatReportsNoCheckpointingFailsASnapshotAndKeepsThePodServing(t *t
 	if r.GetFailure() == "" {
 		t.Fatalf("snapshot outcome %v on a host that reported no checkpointing", r)
 	}
-	if listing := e.server.data.forward(t, portHead(id, 8000, "/"), ""); listing.status != http.StatusOK {
-		t.Fatalf("a request as the failed checkpoint ended was answered %d, refused %v; want it served once the supervisor reattached", listing.status, listing.err)
+	if listing := e.server.data.Send(t, traffictest.Port(id, 8000, "/"), ""); listing.Status != http.StatusOK {
+		t.Fatalf("a request as the failed checkpoint ended was answered %d, refused %v; want it served once the supervisor reattached", listing.Status, listing.Err)
 	}
 	r = snapshot(&hostproto.ReadinessProbe{Path: "/", Port: 8001, TimeoutSeconds: 1, IntervalSeconds: 0.2})
 	if !strings.Contains(r.GetFailure(), "not ready") {
@@ -568,9 +569,9 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 	}
 
 	testkit.Eventually(t, "the control API and port serve after the snapshot", func() bool {
-		files := e.server.data.forward(t, controlHead(id, http.MethodGet, "/files?path=/workspace"), "")
-		port := e.server.data.forward(t, portHead(id, 8000, "/"), "")
-		return files.status == http.StatusOK && port.status == http.StatusOK
+		files := e.server.data.Send(t, traffictest.Control(id, http.MethodGet, "/files?path=/workspace"), "")
+		port := e.server.data.Send(t, traffictest.Port(id, 8000, "/"), "")
+		return files.Status == http.StatusOK && port.Status == http.StatusOK
 	})
 
 	for range 2 {
@@ -602,10 +603,10 @@ func TestSnapshotUnderRunscRestoresARunningPod(t *testing.T) {
 		if low <= 1 {
 			t.Fatalf("the restored pod started counting over: %q", log)
 		}
-		if port := e.server.data.forward(t, portHead(restoredID, 8000, "/"), ""); port.status != http.StatusOK {
+		if port := e.server.data.Send(t, traffictest.Port(restoredID, 8000, "/"), ""); port.Status != http.StatusOK {
 			t.Fatalf("the restored pod does not serve: %+v", port)
 		}
-		if written := e.server.data.forward(t, controlHead(restoredID, http.MethodGet, "/files/content?path=/workspace/written"), ""); written.body != "before the snapshot" {
+		if written := e.server.data.Send(t, traffictest.Control(restoredID, http.MethodGet, "/files/content?path=/workspace/written"), ""); written.Body != "before the snapshot" {
 			t.Fatalf("the restored pod's workspace holds %+v; want the file it wrote before the snapshot", written)
 		}
 	}

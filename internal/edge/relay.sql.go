@@ -67,24 +67,21 @@ func (q *Queries) HostEdge(ctx context.Context, hostID uuid.UUID) (HostEdgeRow, 
 	return i, err
 }
 
-const linkHosts = `-- name: LinkHosts :exec
+const linkHost = `-- name: LinkHost :exec
 insert into host_data_links (host_id, edge_id, admits)
-select h.id, $1, l.admits
-from (select unnest($2::uuid[]) as host_id, unnest($3::boolean[]) as admits) l
-join hosts h on h.id = l.host_id
+select id, $1, $2 from hosts where id = $3
 on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now()
 `
 
-type LinkHostsParams struct {
-	EdgeID  uuid.UUID
-	HostIds []uuid.UUID
-	Admits  []bool
+type LinkHostParams struct {
+	EdgeID uuid.UUID
+	Admits bool
+	HostID uuid.UUID
 }
 
-// Records that this edge holds the hosts' Listen calls; restating them
-// brings back links lost with an expired registration.
-func (q *Queries) LinkHosts(ctx context.Context, arg LinkHostsParams) error {
-	_, err := q.db.Exec(ctx, linkHosts, arg.EdgeID, arg.HostIds, arg.Admits)
+// Records that the host's newest Listen call is at this edge.
+func (q *Queries) LinkHost(ctx context.Context, arg LinkHostParams) error {
+	_, err := q.db.Exec(ctx, linkHost, arg.EdgeID, arg.Admits, arg.HostID)
 	return err
 }
 
@@ -108,6 +105,29 @@ func (q *Queries) RegisterEdge(ctx context.Context, arg RegisterEdgeParams) erro
 		arg.TokenSha256,
 		arg.ExpiresAt,
 	)
+	return err
+}
+
+const restateHostLinks = `-- name: RestateHostLinks :exec
+insert into host_data_links (host_id, edge_id, admits)
+select h.id, $1, l.admits
+from (select unnest($2::uuid[]) as host_id, unnest($3::boolean[]) as admits) l
+join hosts h on h.id = l.host_id
+on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now()
+where host_data_links.edge_id = excluded.edge_id
+   or not exists (select from edges e where e.id = host_data_links.edge_id and e.expires_at > now())
+`
+
+type RestateHostLinksParams struct {
+	EdgeID  uuid.UUID
+	HostIds []uuid.UUID
+	Admits  []bool
+}
+
+// Brings back links lost with an expired registration. A host whose link is
+// at another live edge has its newest Listen there.
+func (q *Queries) RestateHostLinks(ctx context.Context, arg RestateHostLinksParams) error {
+	_, err := q.db.Exec(ctx, restateHostLinks, arg.EdgeID, arg.HostIds, arg.Admits)
 	return err
 }
 

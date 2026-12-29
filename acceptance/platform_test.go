@@ -563,7 +563,7 @@ func (p *platform) runAgent() {
 	p.wg.Go(func() {
 		err := agent.Run(p.ctx, agent.Config{
 			Server: p.hosts, StateDir: stateDir, SocketDir: p.socketDir, JoinToken: p.join,
-			RuntimeDir: runtime, SupervisorPath: suite.Supervisor, OCIRuntime: imagefstest.OCIRuntime(),
+			RuntimeDir: runtime, SupervisorPath: suite.Supervisor, TrafficPath: suite.Traffic, OCIRuntime: imagefstest.OCIRuntime(),
 			GeeseFSPath: suite.GeeseFS, TrustBundle: tlsStore.CA, ServerPlaintext: true, BuildNetwork: "host",
 			Labels: map[string]string{imagefstest.Label: p.t.Name()}, Version: "test", Logger: p.logger, Telemetry: tel, CommitAfter: agent.DefaultCommitAfter,
 		})

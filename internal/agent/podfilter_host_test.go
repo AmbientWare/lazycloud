@@ -22,6 +22,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 func tablesKeeping(t *testing.T, family nftables.TableFamily, set string, key []byte) []string {
@@ -164,7 +165,7 @@ func TestAnAdoptedContainerKeepsNoConnectionItOpenedToItsHostAndOpensNone(t *tes
 	e := newEnv(t)
 	first := e.startAgent()
 	session := e.session()
-	control, _ := echoListener(t, "tcp4", netip.AddrPortFrom(e.bridgeGateway(t), 0).String())
+	control, _ := traffictest.EchoListener(t, "tcp4", netip.AddrPortFrom(e.bridgeGateway(t), 0).String())
 	host, port, _ := net.SplitHostPort(control)
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-c", hostHold, host, port}})
 	id := start.GetStart().GetContainerId()
@@ -198,7 +199,7 @@ func TestABridgeTableRemovedUnderItsAgentIsInstalledAgainWithItsContainers(t *te
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
-	control, _ := echoListener(t, "tcp4", netip.AddrPortFrom(e.bridgeGateway(t), 0).String())
+	control, _ := traffictest.EchoListener(t, "tcp4", netip.AddrPortFrom(e.bridgeGateway(t), 0).String())
 	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"sleep", "600"}})
 	id := start.GetStart().GetContainerId()
 	session.send(t, podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id))
@@ -308,7 +309,7 @@ func TestAContainerReachesNoPortOfItsHostOverIPv6(t *testing.T) {
 	e := newEnv(t)
 	e.startAgent()
 	session := e.session()
-	control, _ := echoListener(t, "tcp6", "[::]:0")
+	control, _ := traffictest.EchoListener(t, "tcp6", "[::]:0")
 	_, port, _ := net.SplitHostPort(control)
 	var reach []string
 

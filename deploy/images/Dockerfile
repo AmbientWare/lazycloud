@@ -30,6 +30,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     export GOOS=linux GOARCH=amd64 && \
     go build -buildvcs=false -ldflags "-s -w" -o /out/lazycloud-agent ./cmd/agent && \
     go build -buildvcs=false -ldflags "-s -w" -o /out/supervisor ./cmd/supervisor && \
+    go build -buildvcs=false -ldflags "-s -w" -o /out/lazycloud-traffic ./cmd/traffic && \
     go build -buildvcs=false -ldflags "-s -w" -o /out/lazycloud-snapshotter ./cmd/snapshotter
 
 FROM source AS host-arm64
@@ -37,6 +38,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     export GOOS=linux GOARCH=arm64 && \
     go build -buildvcs=false -ldflags "-s -w" -o /out/lazycloud-agent ./cmd/agent && \
     go build -buildvcs=false -ldflags "-s -w" -o /out/supervisor ./cmd/supervisor && \
+    go build -buildvcs=false -ldflags "-s -w" -o /out/lazycloud-traffic ./cmd/traffic && \
     go build -buildvcs=false -ldflags "-s -w" -o /out/lazycloud-snapshotter ./cmd/snapshotter
 
 # The preload library workloads open cached volume objects through, built
@@ -93,7 +95,7 @@ RUN mkdir -p /out/${VERSION} && \
     for arch in amd64 arm64; do \
       tar -C /stage/$arch --sort=name --mtime=@${SOURCE_DATE_EPOCH} --owner=0 --group=0 --numeric-owner \
         --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
-        -cf - VERSION lazycloud-agent lazycloud-snapshotter supervisor runtime geesefs volume-cache.so | \
+        -cf - VERSION lazycloud-agent lazycloud-snapshotter lazycloud-traffic supervisor runtime geesefs volume-cache.so | \
         gzip -n -9 >/out/${VERSION}/lazycloud-agent-linux-$arch.tar.gz || exit 1; \
     done
 
@@ -133,15 +135,15 @@ COPY --from=web-build /src/web/dist/client /usr/share/nginx/html
 EXPOSE 8080
 
 # The agent's release bundle. Hosts install /opt/lazycloud from it; the agent
-# finds the supervisor, the snapshotter and GeeseFS beside its executable and
-# the runtimes in /opt/lazycloud/runtimes. It needs root and the host's
+# finds the supervisor, the traffic program, the snapshotter and GeeseFS
+# beside its executable and the runtimes in /opt/lazycloud/runtimes. It needs root and the host's
 # Docker socket, and it passes these paths to Docker, so a containerized
 # agent must see them at the same paths as the host.
 FROM gcr.io/distroless/static-debian13@sha256:58133991db06659feaabe0f4e97a35cebf15ef4ea08f8a4c6d2ee5f75e4aa6a0 AS agent
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="lazycloud-agent" org.opencontainers.image.version="${VERSION}"
 COPY --from=host-amd64 /out/lazycloud-agent /opt/lazycloud/bin/agent
-COPY --from=host-amd64 /out/supervisor /out/lazycloud-snapshotter /opt/lazycloud/bin/
+COPY --from=host-amd64 /out/supervisor /out/lazycloud-traffic /out/lazycloud-snapshotter /opt/lazycloud/bin/
 COPY --from=go /out/VERSION /opt/lazycloud/bin/VERSION
 COPY --from=geesefs /src/bin/geesefs /opt/lazycloud/bin/geesefs
 COPY --from=runtimes /out/runtimes/amd64 /opt/lazycloud/runtimes

@@ -75,7 +75,7 @@ func sessionDir(l login) string {
 func containerEnvironment() []string {
 	env := make([]string, 0, len(os.Environ()))
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, SocketEnv+"=") {
+		if name, _, _ := strings.Cut(kv, "="); name != SocketEnv && name != TrafficSocketEnv {
 			env = append(env, kv)
 		}
 	}

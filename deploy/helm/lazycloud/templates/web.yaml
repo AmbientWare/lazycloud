@@ -17,7 +17,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lazycloud.labels" (list . "web") | nindent 8 }}
+        {{- include "lazycloud.podLabels" (list . "web") | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       securityContext:

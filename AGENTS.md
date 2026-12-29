@@ -12,10 +12,14 @@ makes Claude Code skip every AGENTS.md.
   also calls `pg_notify`; listeners wake waiters and scheduler loops when it
   commits, and leader timers catch what no notification announces. Object
   stores and host caches hold bytes. There is no Redis.
-- Host code (agent, snapshotter, supervisor) reaches the control plane only
-  through the host protocol. A container holds no platform credential: its SDK
-  calls go through the supervisor's socket and the agent, and the server
-  authorizes each against the container's current assignment and workspace.
+- Host code (agent, traffic program, snapshotter, supervisor) reaches the
+  control plane only through the host protocol. A container holds no platform
+  credential: its SDK calls go through the supervisor's socket and the traffic
+  program, and the server authorizes each against the container's current
+  assignment and workspace.
+- The agent may restart at any time and nothing open through it may be cut:
+  requests, API calls and pod or storage connections belong to the traffic
+  program, which finishes what it holds beside the build that replaces it.
 
 ## Every language is equal
 

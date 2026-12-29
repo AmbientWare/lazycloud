@@ -29,6 +29,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/imagefs/imagefstest"
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 const (
@@ -186,6 +187,9 @@ func newEnv(t *testing.T) *env {
 	e.source = serveSource(t, "../supervisor/testdata/workspace")
 	t.Cleanup(func() {
 		e.grpc.Stop()
+		if err := traffictest.Kill(context.Background(), filepath.Join(e.stateDir, "s")); err != nil {
+			t.Error(err)
+		}
 		e.removeContainers()
 		_ = docker.Close()
 	})
@@ -246,6 +250,7 @@ func (e *env) startAgent(configure ...func(*Config)) *runningAgent {
 		JoinToken:       e.server.joinToken,
 		RuntimeDir:      runtimeDir,
 		SupervisorPath:  suite.Supervisor,
+		TrafficPath:     suite.Traffic,
 		OCIRuntime:      imagefstest.OCIRuntime(),
 		GeeseFSPath:     e.geesefs,
 		TrustBundle:     HostTrustBundle(),

@@ -122,9 +122,15 @@ in a single-zone cluster, which makes the autoscaler add capacity elsewhere.
 {{- end -}}
 
 {{- define "lazycloud.labels" -}}
+{{ include "lazycloud.podLabels" . }}
+app.kubernetes.io/version: {{ (index . 0).Values.release.version | quote }}
+{{- end -}}
+
+{{/* A pod's labels name no version: that would replace every pod on each
+release, the tunnel's with the requests they carry among them. */}}
+{{- define "lazycloud.podLabels" -}}
 app.kubernetes.io/name: {{ index . 1 }}
 app.kubernetes.io/part-of: lazycloud
-app.kubernetes.io/version: {{ (index . 0).Values.release.version | quote }}
 app.kubernetes.io/managed-by: {{ (index . 0).Release.Service }}
 {{- end -}}
 

@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,13 +28,16 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/serverlink"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 type hostServer struct {
 	hostproto.UnimplementedHostServiceServer
 	joinToken, hostID string
-	data              *dataServer
+	data              *traffictest.Edge
+	api               *traffictest.API
 	view              *hostView
 
 	mu             sync.Mutex
@@ -55,7 +57,8 @@ type hostServer struct {
 func newHostServer() *hostServer {
 	return &hostServer{
 		joinToken: "lc_join", hostID: uuid.NewString(), hostToken: "lc_host_" + uuid.NewString(),
-		data:         &dataServer{calls: make(chan *forwardCall, 64), endListen: make(chan struct{})},
+		data:         traffictest.NewEdge(),
+		api:          traffictest.NewAPI(),
 		view:         newHostView(),
 		queued:       map[string][]*hostproto.ClaimedTask{},
 		queueChanged: make(chan struct{}),
@@ -353,7 +356,7 @@ func (s *hostServer) serve(t *testing.T, address string) (*grpc.Server, string) 
 	t.Helper()
 	listener := s.listen(t, address)
 	server := grpc.NewServer(
-		grpc.MaxRecvMsgSize(maxMessageBytes),
+		grpc.MaxRecvMsgSize(serverlink.MaxMessageBytes),
 		grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 			if err := s.authorize(ctx, info.FullMethod); err != nil {
 				return nil, err
@@ -368,7 +371,7 @@ func (s *hostServer) serve(t *testing.T, address string) (*grpc.Server, string) 
 		}),
 	)
 	hostproto.RegisterHostServiceServer(server, s)
-	hostproto.RegisterHostDataServer(server, s.data)
+	s.data.Register(server)
 	go func() { _ = server.Serve(listener) }()
 	return server, listener.Addr().String()
 }
@@ -408,6 +411,10 @@ func (s *hostServer) Enroll(_ context.Context, r *hostproto.EnrollRequest) (*hos
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return &hostproto.EnrollResponse{HostId: s.hostID, HostToken: s.hostToken}, nil
+}
+
+func (s *hostServer) ContainerAPI(stream grpc.BidiStreamingServer[hostproto.APIRequest, hostproto.APIResponse]) error {
+	return s.api.ContainerAPI(stream)
 }
 
 func (s *hostServer) revoke() {
@@ -600,128 +607,6 @@ func (s *serverSession) messages() []*hostproto.HostMessage {
 	s.view.mu.Lock()
 	defer s.view.mu.Unlock()
 	return slices.Clone(s.received)
-}
-
-type dataServer struct {
-	hostproto.UnimplementedHostDataServer
-	calls     chan *forwardCall
-	endListen chan struct{}
-	pods      atomic.Pointer[podServer]
-}
-
-type forwardCall struct {
-	stream hostproto.HostData_ForwardServer
-	done   chan struct{}
-}
-
-func (d *dataServer) Listen(_ *hostproto.ListenRequest, stream hostproto.HostData_ListenServer) error {
-	select {
-	case <-stream.Context().Done():
-		return nil
-	case <-d.endListen:
-		return status.Error(codes.Unavailable, "the server is shutting down")
-	}
-}
-
-func (d *dataServer) Forward(stream hostproto.HostData_ForwardServer) error {
-	call := &forwardCall{stream: stream, done: make(chan struct{})}
-	select {
-	case d.calls <- call:
-	case <-stream.Context().Done():
-		return nil
-	}
-	select {
-	case <-call.done:
-	case <-stream.Context().Done():
-	}
-	return nil
-}
-
-type forwarded struct {
-	status int32
-	body   string
-	err    *hostproto.ForwardError
-}
-
-func (d *dataServer) forward(t *testing.T, head *hostproto.RequestHead, body string) forwarded {
-	t.Helper()
-	call := d.assign(t, head)
-	defer close(call.done)
-	send := func(m *hostproto.ForwardDown) {
-		if err := call.stream.Send(m); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if body != "" {
-		send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Data{Data: []byte(body)}})
-	}
-	send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_End{End: &hostproto.End{}}})
-	return call.answer(t)
-}
-
-func (call *forwardCall) answer(t *testing.T) forwarded {
-	t.Helper()
-	var out forwarded
-	var b strings.Builder
-	for {
-		m, err := call.stream.Recv()
-		if err != nil {
-			t.Fatalf("receive response: %v", err)
-		}
-		switch body := m.GetBody().(type) {
-		case *hostproto.ForwardUp_Head:
-			out.status = body.Head.GetStatus()
-		case *hostproto.ForwardUp_Data:
-			b.Write(body.Data)
-		case *hostproto.ForwardUp_Error:
-			out.err = body.Error
-			return out
-		case *hostproto.ForwardUp_End:
-			out.body = b.String()
-			return out
-		}
-	}
-}
-
-func (d *dataServer) assign(t *testing.T, head *hostproto.RequestHead) *forwardCall {
-	t.Helper()
-	deadline := time.After(testkit.WaitLimit)
-	for {
-		select {
-		case call := <-d.calls:
-			if call.stream.Context().Err() == nil && call.stream.Send(&hostproto.ForwardDown{Body: &hostproto.ForwardDown_Head{Head: head}}) == nil {
-				return call
-			}
-			close(call.done)
-		case <-deadline:
-			t.Fatal("the agent opened no data stream")
-			return nil
-		}
-	}
-}
-
-func (d *dataServer) tunnel(t *testing.T, head *hostproto.RequestHead) *forwardCall {
-	t.Helper()
-	call := d.assign(t, head)
-	t.Cleanup(func() { close(call.done) })
-	m, err := call.stream.Recv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.GetHead().GetStatus() != http.StatusSwitchingProtocols {
-		t.Fatalf("upgrade answered %v", m)
-	}
-	return call
-}
-
-func controlHead(container, method, uri string) *hostproto.RequestHead {
-	return &hostproto.RequestHead{ContainerId: container, Kind: &hostproto.RequestHead_Control{Control: &hostproto.HttpRequest{Method: method, Uri: uri, Host: "container"}}}
-}
-
-func portHead(container string, port int32, uri string, headers ...*hostproto.Header) *hostproto.RequestHead {
-	return &hostproto.RequestHead{ContainerId: container, Kind: &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{
-		Port: port, Http: &hostproto.HttpRequest{Method: http.MethodGet, Uri: uri, Host: "pod.example", Headers: headers},
-	}}}
 }
 
 func (s *hostServer) CompleteSnapshot(_ context.Context, r *hostproto.CompleteSnapshotRequest) (*hostproto.CompleteSnapshotResponse, error) {

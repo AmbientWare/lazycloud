@@ -13,11 +13,11 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
 const (
-	controlSocketName      = "control.sock"
-	containerControlSocket = containerLinkDir + "/" + controlSocketName
+	containerControlSocket = containerLinkDir + "/" + traffic.ControlSocket
 	devboxRoot             = "/lazycloud/root"
 	devboxWorkingDir       = "/root"
 	labelPod               = "lazycloud.pod"
