@@ -126,9 +126,10 @@ server:
   # On SIGTERM the server reports not ready and keeps serving this long so
   # Service endpoints and load balancers drop it, then gives open requests
   # 130 seconds, enough for one that waits the full request timeout. The
-  # grace period must cover both.
-  drainDelaySeconds: 5
-  terminationGracePeriodSeconds: 150
+  # grace period must cover both. The hosts' load balancer was measured
+  # opening connections to a removed server for 21 seconds.
+  drainDelaySeconds: 30
+  terminationGracePeriodSeconds: 170
   # ephemeral-storage also sizes /tmp, where the server converts platform
   # images: at most about 235 MB with the BuildKit builder (123 MB of layers,
   # 122 MB converted, held until uploaded) and busybox converting at once,

@@ -41,6 +41,11 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+    # A server pod becomes ready once its load balancers accept it, so a
+    # rollout keeps the server it replaces until then.
+    managedNamespaceMetadata:
+      labels:
+        eks.amazonaws.com/pod-readiness-gate-inject: enabled
     retry:
       # The migration hook depends on a Secret the operator may not have
       # materialised yet, and the TCP certificate on a DNS-01 challenge.
