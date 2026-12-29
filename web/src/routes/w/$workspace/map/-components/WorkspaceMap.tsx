@@ -34,8 +34,9 @@ import {
   buildMapGraph,
   closed,
   extended,
+  mapTree,
   opened,
-  type LinkData,
+  workspaceNodeId,
   type MapGraph,
   type MapNode,
   type OpenCards,
@@ -45,13 +46,16 @@ import { LINK_EDGE } from "./layout";
 import { mapEdgeTypes } from "./MapEdges";
 import { mapNodeTypes } from "./MapNodes";
 import {
+  centered,
   clearlyLarger,
   fitMap,
   legible,
   MAX_ZOOM,
   MIN_ZOOM,
   onScreen,
+  openAtFirst,
   openWhileReadable,
+  openWithActive,
   panTo,
   readable,
   refit,
@@ -98,9 +102,8 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
   const [flow, setFlow] = useState<ReactFlowInstance<MapNode, Edge> | null>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const [opening] = useState(() => {
-    const ids = worthOpening(contents);
-    const cards = openWhileReadable(contents, new Map(), ids, size);
-    return { ids, open: cards, ...fitMap(contents, cards, size) };
+    const cards = openAtFirst(contents, size);
+    return { open: cards, ...fitMap(contents, cards, size) };
   });
   const [open, setOpen] = useState(opening.open);
   const [columns, setColumns] = useState(opening.columns);
@@ -109,8 +112,8 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
   const placed = useRef<Placed>({ contents, graph, size });
   const justOpened = useRef<Opened | null>(null);
   const lastOpened = useRef<string | null>(null);
-  const wasWorthOpening = useRef<ReadonlySet<string>>(new Set(opening.ids));
   const toOpen = useRef<string[]>([]);
+  const arrangedByPerson = useRef(false);
   const closedByPerson = useRef<ReadonlySet<string>>(new Set());
   const hovered = useRef<string | null>(null);
   const [pointed, setPointed] = useState<string | null>(null);
@@ -153,13 +156,20 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
   );
 
   const follow = useCallback(() => {
-    const fresh = toOpen.current;
-    toOpen.current = [];
     const own = ownView.current;
     if (own === null) return;
-    const cards = openWhileReadable(contents, open, fresh, size);
+    const fresh = toOpen.current;
+    toOpen.current = [];
+    const cards = arrangedByPerson.current
+      ? openWhileReadable(contents, open, fresh, size)
+      : openWithActive(contents, open, size);
     const next = refit(contents, cards, size, columns);
-    if (cards === open && onScreen(graph.bounds, own, size) && !clearlyLarger(next.viewport, own)) {
+    if (
+      cards === open &&
+      onScreen(graph.bounds, own, size) &&
+      centered(graph.bounds, own, size) &&
+      !clearlyLarger(next.viewport, own)
+    ) {
       return;
     }
     if (lastOpened.current !== null && !readable(next)) return;
@@ -197,12 +207,23 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
       setOpen(next);
     };
     return {
-      fit: () => fit(open),
+      fit: () => {
+        const fresh = toOpen.current;
+        toOpen.current = [];
+        fit(
+          arrangedByPerson.current
+            ? openWhileReadable(contents, open, fresh, size)
+            : openAtFirst(contents, size),
+        );
+      },
       closeAll: () => {
+        arrangedByPerson.current = true;
         closedByPerson.current = new Set(graph.blocks.keys());
+        toOpen.current = [];
         fit(NOTHING_OPEN);
       },
       toggle: (id) => {
+        arrangedByPerson.current = true;
         const byPerson = new Set(closedByPerson.current);
         if (!open.has(id)) {
           byPerson.delete(id);
@@ -211,13 +232,27 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
           return;
         }
         closedByPerson.current = byPerson.add(id);
+        toOpen.current = toOpen.current.filter((waiting) => waiting !== id);
         canvas.current?.toggleAttribute("data-glide", true);
         if (lastOpened.current === id) lastOpened.current = null;
         setOpen(closed(open, id));
       },
-      showMore: (ownerId, moreId) => show(ownerId, moreId, extended(open, ownerId)),
+      showMore: (ownerId, moreId) => {
+        arrangedByPerson.current = true;
+        const next = extended(open, ownerId);
+        if (ownerId !== workspaceNodeId(contents.workspace)) {
+          show(ownerId, moreId, next);
+          return;
+        }
+        fit(next);
+        const { children } = mapTree(contents, next);
+        const added = children.find((child) => !graph.nodes.some((node) => node.id === child.id));
+        if (added && !children.some((child) => child.id === moreId)) {
+          focusCard(canvas.current, added.id);
+        }
+      },
     };
-  }, [fit, graph, open]);
+  }, [contents, size, fit, graph, open]);
 
   useLayoutEffect(() => {
     if (!flow) return;
@@ -226,12 +261,14 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
 
     if (before.size !== size) {
       if (ownView.current === null) return;
-      const whole = fitMap(contents, open, size);
+      const cards = arrangedByPerson.current ? open : openAtFirst(contents, size);
+      const whole = fitMap(contents, cards, size);
       const block = lastOpened.current ? graph.blocks.get(lastOpened.current) : undefined;
       if (block && !readable(whole)) {
         reveal(block, { glide: false });
         return;
       }
+      setOpen(cards);
       setColumns(whole.columns);
       move(whole.viewport, { glide: false });
       return;
@@ -250,13 +287,14 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
     }
 
     if (before.contents === contents) return;
-    const ids = worthOpening(contents);
-    toOpen.current = ids.filter(
-      (id) =>
-        toOpen.current.includes(id) ||
-        (!wasWorthOpening.current.has(id) && !closedByPerson.current.has(id)),
-    );
-    wasWorthOpening.current = new Set(ids);
+    const wasActive = new Map(worthOpening(before.contents).map(({ id, active }) => [id, active]));
+    toOpen.current = worthOpening(contents)
+      .filter(({ id, active }) => {
+        if (closedByPerson.current.has(id)) return false;
+        const newlyWorthOpening = !wasActive.has(id) || (active > 0 && !wasActive.get(id));
+        return newlyWorthOpening || toOpen.current.includes(id);
+      })
+      .map(({ id }) => id);
     canvas.current?.toggleAttribute("data-glide", true);
     const pointing = performance.now() - pointerMovedAt.current < POINTER_STILL_MS;
     const under = pointing ? hovered.current : null;
@@ -363,7 +401,7 @@ function MeasuredMap({ contents, size }: { contents: WorkspaceContents; size: Di
           elementsSelectable={false}
           zoomOnDoubleClick={false}
           proOptions={{ hideAttribution: true }}
-          aria-label="Workspace map of apps, workloads, containers and data"
+          aria-label="Workspace map of apps, workloads and data"
         >
           <Background variant={BackgroundVariant.Dots} gap={24} />
           <Controls
@@ -402,10 +440,13 @@ function sameView(left: Viewport, right: Viewport): boolean {
 
 function focusRowAt(canvas: HTMLElement | null, graph: MapGraph, at: XYPosition): void {
   const row = graph.nodes.find(({ position }) => position.x === at.x && position.y === at.y);
-  if (!row) return;
+  if (row) focusCard(canvas, row.id);
+}
+
+function focusCard(canvas: HTMLElement | null, id: string): void {
   requestAnimationFrame(() => {
     canvas
-      ?.querySelector<HTMLElement>(`[data-id="${CSS.escape(row.id)}"] :is(button, a)`)
+      ?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"] :is(button, a)`)
       ?.focus({ preventScroll: true });
   });
 }
@@ -415,7 +456,6 @@ function withLinksLit(
   pointed: string | null,
 ): { nodes: MapNode[]; edges: Edge[] } {
   const lit = new Set<string>();
-  const linked = new Map<string, Set<string>>();
   const edges = graph.edges.map((edge) => {
     if (
       edge.type !== LINK_EDGE ||
@@ -426,20 +466,11 @@ function withLinksLit(
     }
     lit.add(edge.source);
     lit.add(edge.target);
-    const names = linked.get(edge.target) ?? new Set<string>();
-    for (const name of (edge.data as LinkData).resources) names.add(name);
-    linked.set(edge.target, names);
     return { ...edge, className: cn(edge.className, "map-lit") };
   });
   if (lit.size === 0) return graph;
-  const nodes = graph.nodes.map((node): MapNode => {
-    if (!lit.has(node.id)) return node;
-    const count = linked.get(node.id)?.size;
-    const data =
-      count && (node.type === "data" || node.type === "kind" || node.type === "more")
-        ? { ...node.data, linked: count }
-        : node.data;
-    return { ...node, className: "map-lit", data } as MapNode;
-  });
+  const nodes = graph.nodes.map((node): MapNode =>
+    lit.has(node.id) ? { ...node, className: "map-lit" } : node,
+  );
   return { nodes, edges };
 }
