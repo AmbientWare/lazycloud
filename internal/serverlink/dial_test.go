@@ -56,7 +56,7 @@ func TestAHostDialsTheServerWithVerifiedTLS(t *testing.T) {
 	if err := enroll(Server{Address: address, Plaintext: true}); err == nil {
 		t.Fatal("plaintext to a TLS listener succeeded")
 	}
-	if err := enroll(Server{Address: "10.0.0.1:443", Plaintext: true}); !errors.Is(err, ErrPlaintextRemote) {
-		t.Fatalf("plaintext to a remote server: got %v, want ErrPlaintextRemote", err)
+	if err := enroll(Server{Address: "10.0.0.1:443", Plaintext: true}); !errors.Is(err, errPlaintextRemote) {
+		t.Fatalf("plaintext to a remote server: got %v, want errPlaintextRemote", err)
 	}
 }

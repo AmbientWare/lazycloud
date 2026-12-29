@@ -23,7 +23,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// Edge serves HostData as the control plane's edge does.
 type Edge struct {
 	// EndListen ends a Listen for each value it is sent, as a server that
 	// shuts down does.
@@ -35,24 +34,20 @@ type Edge struct {
 	listens map[string]chan struct{}
 }
 
-// NewEdge makes an edge that holds no requests.
 func NewEdge() *Edge {
 	return &Edge{EndListen: make(chan struct{}), calls: make(chan *Call, 64), listens: map[string]chan struct{}{}}
 }
 
-// Register serves the edge on server.
 func (e *Edge) Register(server grpc.ServiceRegistrar) {
 	hostproto.RegisterHostDataServer(server, &hostData{edge: e})
 }
 
-// Listens names the Listens that are open.
 func (e *Edge) Listens() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return slices.Sorted(maps.Keys(e.listens))
 }
 
-// ServePods answers the pod connections containers open.
 func (e *Edge) ServePods(pods *Pods) { e.pods.Store(pods) }
 
 type hostData struct {
@@ -114,7 +109,6 @@ func (d *hostData) Forward(stream hostproto.HostData_ForwardServer) error {
 	return nil
 }
 
-// Call is one stream a host opened for a request.
 type Call struct {
 	Stream   hostproto.HostData_ForwardServer
 	listen   chan struct{}
@@ -125,7 +119,6 @@ type Call struct {
 
 func (c *Call) take() bool { return c.taken.CompareAndSwap(false, true) }
 
-// give assigns the call its request and is false for one that ended.
 func (c *Call) give(head *hostproto.RequestHead) bool {
 	if !c.take() {
 		return false
@@ -138,17 +131,14 @@ func (c *Call) give(head *hostproto.RequestHead) bool {
 	return true
 }
 
-// End ends the stream, as the edge does once it has the whole answer.
 func (c *Call) End() { close(c.done) }
 
-// Answer is what a request was answered.
 type Answer struct {
 	Status int32
 	Body   string
 	Err    *hostproto.ForwardError
 }
 
-// Send has the host serve one request.
 func (e *Edge) Send(t testing.TB, head *hostproto.RequestHead, body string) Answer {
 	t.Helper()
 	call := e.Assign(t, head)
@@ -157,7 +147,6 @@ func (e *Edge) Send(t testing.TB, head *hostproto.RequestHead, body string) Answ
 	return call.Answer(t)
 }
 
-// Assign gives a request's head to a stream the host holds open.
 func (e *Edge) Assign(t testing.TB, head *hostproto.RequestHead) *Call {
 	t.Helper()
 	deadline := time.After(testkit.WaitLimit)
@@ -186,7 +175,6 @@ func (e *Edge) Tunnel(t testing.TB, head *hostproto.RequestHead) *Call {
 	return call
 }
 
-// SendBody sends a request's whole body and its end.
 func (c *Call) SendBody(t testing.TB, body []byte) {
 	t.Helper()
 	for len(body) > 0 {
@@ -201,7 +189,6 @@ func (c *Call) SendBody(t testing.TB, body []byte) {
 	}
 }
 
-// Next is the host's next message.
 func (c *Call) Next(t testing.TB) *hostproto.ForwardUp {
 	t.Helper()
 	type received struct {
@@ -225,7 +212,6 @@ func (c *Call) Next(t testing.TB) *hostproto.ForwardUp {
 	}
 }
 
-// Answer reads the host's messages to the end of its answer.
 func (c *Call) Answer(t testing.TB) Answer {
 	t.Helper()
 	var answer Answer
@@ -244,21 +230,25 @@ func (c *Call) Answer(t testing.TB) Answer {
 	}
 }
 
-// Control is the head of a request to a container's supervisor.
 func Control(container, method, uri string, headers ...*hostproto.Header) *hostproto.RequestHead {
 	return &hostproto.RequestHead{ContainerId: container, Kind: &hostproto.RequestHead_Control{Control: &hostproto.HttpRequest{
 		Method: method, Uri: uri, Host: "container", Headers: headers,
 	}}}
 }
 
-// Port is the head of a request to a port of a container.
+// HTTP is the head of a request to a container's own HTTP server.
+func HTTP(container, method, uri string, headers ...*hostproto.Header) *hostproto.RequestHead {
+	return &hostproto.RequestHead{ContainerId: container, Kind: &hostproto.RequestHead_Http{Http: &hostproto.HttpRequest{
+		Method: method, Uri: uri, Host: "app.example", Headers: headers,
+	}}}
+}
+
 func Port(container string, port int32, uri string, headers ...*hostproto.Header) *hostproto.RequestHead {
 	return &hostproto.RequestHead{ContainerId: container, Kind: &hostproto.RequestHead_Port{Port: &hostproto.PortRequest{
 		Port: port, Http: &hostproto.HttpRequest{Method: http.MethodGet, Uri: uri, Host: "pod.example", Headers: headers},
 	}}}
 }
 
-// Upgrade is the headers of a request that upgrades to protocol.
 func Upgrade(protocol string) []*hostproto.Header {
 	return []*hostproto.Header{{Name: "Connection", Value: "Upgrade"}, {Name: "Upgrade", Value: protocol}}
 }

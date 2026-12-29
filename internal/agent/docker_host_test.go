@@ -65,6 +65,7 @@ func TestAnAdoptedContainerThatDoesNotAttachIsStoppedBeforeTheStaleTableGoes(t *
 
 	e.startAgent()
 	next := e.session()
+	next.send(t, podNames(nil))
 	testkit.Eventually(t, "the table whose agent is gone goes", func() bool {
 		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, hostproto.BridgeTablePrefix), stale)
 	})

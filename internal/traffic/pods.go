@@ -22,10 +22,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 )
 
-// PodPeerName is the name the certificate of every host's pod endpoint is
-// for.
-const PodPeerName = "pod-endpoint.lazycloud.internal"
-
 const (
 	maxPodConnections          = 4096
 	maxWorkspacePodConnections = 256
@@ -37,19 +33,16 @@ const (
 
 	podDialTimeout  = time.Second
 	podAdmitTimeout = 5 * time.Second
-	networksWait    = 2 * time.Second
 	podPeerDownFor  = time.Minute
 )
 
-// What a pod endpoint answers a ticket with, in one byte.
+// The one byte a pod's host answers a ticket with.
 const (
-	PodAdmitted = 0
-	PodRefused  = 1
-	PodBusy     = 2
+	PodAdmitted byte = iota
+	PodRefused
+	PodBusy
 )
 
-// podLink connects containers to pods: the host's own containers' redirected
-// connections to wherever the pod runs, and other hosts' to the pods here.
 type podLink struct {
 	program     *Program
 	client      hostproto.HostDataClient
@@ -63,7 +56,25 @@ type podLink struct {
 	down map[string]time.Time
 }
 
-type podReach map[netip.Addr]struct{}
+// PodReach is the pod addresses a container may connect to.
+type PodReach map[netip.Addr]struct{}
+
+// PodsReached is what each container of networks reaches, by its id.
+func PodsReached(networks *hostproto.InternalNetworks) map[string]PodReach {
+	reached := map[string]PodReach{}
+	for _, network := range networks.GetNetworks() {
+		reach := PodReach{}
+		for _, pod := range network.GetPods() {
+			if address, err := netip.ParseAddr(pod.GetAddress()); err == nil && address.Is4() {
+				reach[address] = struct{}{}
+			}
+		}
+		for _, id := range network.GetContainerIds() {
+			reached[id] = reach
+		}
+	}
+	return reached
+}
 
 func newPodLink(p *Program, client hostproto.HostDataClient, certificate tls.Certificate) *podLink {
 	return &podLink{
@@ -75,7 +86,6 @@ func newPodLink(p *Program, client hostproto.HostDataClient, certificate tls.Cer
 	}
 }
 
-// taker accepts connections and hands each to a handler of its own.
 type taker struct {
 	listener net.Listener
 	conns    sync.WaitGroup
@@ -96,9 +106,9 @@ func (p *Program) take(ctx context.Context, listener net.Listener, handle func(n
 				}
 				return
 			}
-			p.taken(1)
+			p.countOpen(1)
 			t.conns.Go(func() {
-				defer p.taken(-1)
+				defer p.countOpen(-1)
 				closeOnStop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 				defer closeOnStop()
 				defer func() { _ = conn.Close() }()
@@ -109,7 +119,6 @@ func (p *Program) take(ctx context.Context, listener net.Listener, handle func(n
 	return t
 }
 
-// finish accepts nothing more and waits for the connections taken.
 func (t *taker) finish() {
 	_ = t.listener.Close()
 	<-t.done
@@ -140,14 +149,14 @@ func (p *podLink) dial(ctx context.Context, conn *net.TCPConn) error {
 		return errors.New("the connection has no TCP source")
 	}
 	source := remote.AddrPort().Addr().Unmap()
-	if names, done, storage, err := p.program.forwarder(source, pod); storage {
+	if names, done, storage, err := p.program.admitForward(source, pod); storage {
 		if err != nil {
 			return err
 		}
 		defer done()
 		return p.stores.forward(ctx, conn, pod, names)
 	}
-	container, done, err := p.program.dialer(source, pod.Addr())
+	container, done, err := p.program.admitDial(source, pod.Addr())
 	if err != nil {
 		return err
 	}
@@ -246,7 +255,7 @@ func (p *podLink) dialPeer(ctx context.Context, route *hostproto.PodRoute) (*tls
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errPeerUnreachable, err)
 	}
-	conn := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: onlyThePeer, ServerName: PodPeerName})
+	conn := tls.Client(raw, &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: onlyThePeer, ServerName: podCertificateName})
 	_ = conn.SetDeadline(time.Now().Add(podAdmitTimeout))
 	answer := make([]byte, 1)
 	if err = conn.HandshakeContext(ctx); err == nil {
@@ -308,7 +317,7 @@ func (p *podLink) admit(ctx context.Context, conn *tls.Conn) {
 }
 
 func (p *podLink) admitted(ctx context.Context, raw []byte) (*hostproto.BufferedConn, func(), error) {
-	key := p.program.ticketKey(ctx)
+	key := p.program.ticketKey()
 	now := time.Now()
 	ticket, err := hostproto.OpenPodTicket(key, raw, now)
 	if err != nil {

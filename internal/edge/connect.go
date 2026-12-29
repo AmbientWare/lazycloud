@@ -17,7 +17,7 @@ import (
 )
 
 // ErrContainerUnreachable means nothing reached the container: its host has
-// no data connection here, or the agent does not run it.
+// no data connection here, or its host does not run it.
 var ErrContainerUnreachable = errors.New("the container cannot be reached")
 
 func (e *Edge) reach(ctx context.Context, host uuid.UUID, head *hostproto.RequestHead, rc *http.ResponseController, body *requestBody) (*exchangeState, error) {

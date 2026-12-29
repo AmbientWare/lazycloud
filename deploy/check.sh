@@ -39,8 +39,6 @@ run_helm template lazycloud /charts/lazycloud $prod --kube-version "$kubernetes"
   --set server.tcpService.enabled=false --set server.hostService.type=ClusterIP \
   --set externalSecrets.enabled=false --namespace lazycloud-prod >"$out/variant.yaml"
 
-# A release that changes neither leaves the tunnel's and the collector's pods
-# alone. What is dropped is the version their objects, not their pods, name.
 for version in 0.0.1 0.0.2; do
   # shellcheck disable=SC2086
   run_helm template lazycloud /charts/lazycloud $prod --kube-version "$kubernetes" \

@@ -201,17 +201,16 @@ type SessionOpen struct {
 	// PeerAddress is where other hosts of the region read the host's cached
 	// volume frames, host:port, empty when it serves none.
 	PeerAddress string
-	// Pods is where the agent accepts pod connections from other hosts,
+	// Pods is where the host accepts pod connections from other hosts,
 	// nil when it accepts none.
 	Pods         *PodListener
 	DatabaseHost bool
 }
 
-// PodListener is where a host's agent accepts pod connections from other
-// hosts' agents.
+// PodListener is where a host accepts pod connections from other hosts.
 type PodListener struct {
 	Address netip.AddrPort
-	// Certificate is the certificate the agent presents, in DER.
+	// Certificate is the certificate the host presents, in DER.
 	Certificate []byte
 }
 

@@ -20,14 +20,15 @@ service TrafficControl {
 
 // TrafficState is everything the program knows from the agent. What an agent
 // that has just started does not know yet is absent, and what the program was
-// last told holds.
+// last told holds, but for a task's trace.
 message TrafficState {
   // Rises with each state of an Attach and is never 0.
   int64 revision = 1;
   // Every container that runs on the host. One that is missing is gone.
   repeated TrafficContainer containers = 2;
   InternalNetworks networks = 3;
-  // Take nothing new, end once everything open has ended.
+  // Take no request, API call or connection from another host, and end once
+  // everything open has ended.
   bool finish = 4;
   // Another program serves the containers' API sockets.
   bool superseded = 5;
@@ -70,4 +71,6 @@ message TrafficReport {
   // The containers that have served a request or a pod connection.
   repeated string served = 7;
   bool finishing = 8;
+  // Another program serves the containers' API sockets, for good.
+  bool superseded = 9;
 }

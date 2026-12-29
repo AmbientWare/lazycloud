@@ -11,7 +11,6 @@ import (
 	"hash"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -28,7 +27,6 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
-	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
 const (
@@ -405,10 +403,7 @@ func (c *container) saveWorkspace(ctx context.Context, path string) error {
 
 const detachTimeout = 10 * time.Second
 
-// detachForCheckpoint has the traffic program and the supervisor close their
-// sockets to each other and closes the link, since no runtime checkpoints a
-// container that holds a host socket. The returned function opens the link
-// again; the supervisor reopens its sockets once it reconnects.
+// No runtime checkpoints a container that holds a host socket.
 func (c *container) detachForCheckpoint(ctx context.Context) (func() error, error) {
 	c.mu.Lock()
 	if c.away != nil {
@@ -463,16 +458,6 @@ type supervisorAway struct {
 	back        chan struct{}
 	linkStopped bool
 	err         error
-}
-
-func (c *container) dialer(socket string) traffic.SupervisorDial {
-	path := filepath.Join(c.linkDir(), socket)
-	return func(ctx context.Context) (net.Conn, error) {
-		if err := c.awaitSupervisor(ctx); err != nil {
-			return nil, &net.OpError{Op: "dial", Net: "unix", Addr: &net.UnixAddr{Name: path, Net: "unix"}, Err: err}
-		}
-		return traffic.DialSupervisor(ctx, path)
-	}
 }
 
 func (c *container) awaitSupervisor(ctx context.Context) error {

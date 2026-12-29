@@ -214,9 +214,13 @@ func (r *runners) RequestOutput(t *testing.T, workload, request string) conforma
 	return r.started(t, workload).written(request)
 }
 
+type containerAPI struct {
+	hostproto.UnimplementedContainerTrafficServer
+	api conformance.Client
+}
+
 type runner struct {
 	hostproto.UnimplementedContainerLinkServer
-	api      conformance.Client
 	spec     apitypes.WorkloadSpec
 	http     string
 	slots    chan struct{}
@@ -236,7 +240,7 @@ func startRunner(t *testing.T, api conformance.Client, spec apitypes.WorkloadSpe
 		slots = pick.Or(spec.Http.Workers, slots)
 	}
 	r := &runner{
-		api: api, spec: spec, http: filepath.Join(sockets, "http.sock"), slots: make(chan struct{}, slots),
+		spec: spec, http: filepath.Join(sockets, "http.sock"), slots: make(chan struct{}, slots),
 		commands: make(chan *hostproto.SupervisorCommand, slots+1), ready: make(chan struct{}), failed: make(chan *hostproto.RunnerError, 1),
 		finished: map[string]chan *hostproto.AttemptFinished{}, output: map[string]*conformance.Output{},
 	}
@@ -253,21 +257,18 @@ func startRunner(t *testing.T, api conformance.Client, spec apitypes.WorkloadSpe
 	}
 	r.commands <- &hostproto.SupervisorCommand{Body: &hostproto.SupervisorCommand_Configure{Configure: configure}}
 
-	socket := filepath.Join(sockets, "link.sock")
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
-	if err != nil {
-		return nil, fmt.Errorf("listen as the agent: %w", err)
+	link, traffic := filepath.Join(sockets, "link.sock"), filepath.Join(sockets, "traffic.sock")
+	if err := serveSocket(t, link, func(s *grpc.Server) { hostproto.RegisterContainerLinkServer(s, r) }); err != nil {
+		return nil, err
 	}
-	link := grpc.NewServer()
-	hostproto.RegisterContainerLinkServer(link, r)
-	var serving sync.WaitGroup
-	serving.Go(func() { _ = link.Serve(listener) })
-	t.Cleanup(func() { link.Stop(); serving.Wait() })
+	if err := serveSocket(t, traffic, func(s *grpc.Server) { hostproto.RegisterContainerTrafficServer(s, &containerAPI{api: api}) }); err != nil {
+		return nil, err
+	}
 
 	container := exec.CommandContext(context.Background(), supervisorPath)
 	container.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + sockets, "HOSTNAME=conformance", "CONTAINER_ID=" + uuid.NewString(), "LAZYCLOUD_WORKSPACE=ws",
-		supervisor.SocketEnv + "=" + socket, supervisor.APISocketEnv + "=" + filepath.Join(sockets, "api.sock"),
+		supervisor.SocketEnv + "=" + link, supervisor.TrafficSocketEnv + "=" + traffic, supervisor.APISocketEnv + "=" + filepath.Join(sockets, "api.sock"),
 	}
 	var log bytes.Buffer
 	container.Stderr = &log
@@ -289,6 +290,19 @@ func startRunner(t *testing.T, api conformance.Client, spec apitypes.WorkloadSpe
 	case <-exited:
 		return nil, fmt.Errorf("the supervisor ended: %s", &log)
 	}
+}
+
+func serveSocket(t *testing.T, socket string, register func(*grpc.Server)) error {
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", socket)
+	if err != nil {
+		return fmt.Errorf("listen as the host: %w", err)
+	}
+	server := grpc.NewServer()
+	register(server)
+	var serving sync.WaitGroup
+	serving.Go(func() { _ = server.Serve(listener) })
+	t.Cleanup(func() { server.Stop(); serving.Wait() })
+	return nil
 }
 
 type loadError struct{ *hostproto.RunnerError }
@@ -332,7 +346,7 @@ func (r *runner) Connect(stream hostproto.ContainerLink_ConnectServer) error {
 	}
 }
 
-func (r *runner) API(stream hostproto.ContainerLink_APIServer) error {
+func (c *containerAPI) API(stream hostproto.ContainerTraffic_APIServer) error {
 	first, err := stream.Recv()
 	if err != nil {
 		return err
@@ -348,12 +362,12 @@ func (r *runner) API(stream hostproto.ContainerLink_APIServer) error {
 		}
 		body.Write(more.GetBody())
 	}
-	req, err := http.NewRequestWithContext(stream.Context(), head.GetMethod(), r.api.Endpoint+head.GetTarget(), body)
+	req, err := http.NewRequestWithContext(stream.Context(), head.GetMethod(), c.api.Endpoint+head.GetTarget(), body)
 	if err != nil {
 		return err
 	}
 	hostproto.HeadersIn(req.Header, head.GetHeaders())
-	req.Header.Set("Authorization", r.api.Header().Get("Authorization"))
+	req.Header.Set("Authorization", c.api.Header().Get("Authorization"))
 	resp, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil {
 		return err

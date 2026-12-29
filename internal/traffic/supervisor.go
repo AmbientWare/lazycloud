@@ -33,11 +33,8 @@ const (
 	maxPortErrorBytes   = 1 << 10
 )
 
-// SupervisorDial opens a connection to one of a container's supervisor's
-// sockets.
 type SupervisorDial func(ctx context.Context) (net.Conn, error)
 
-// SocketTransport sends each request over a connection dial opens.
 func SocketTransport(dial SupervisorDial) *http.Transport {
 	return &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -105,11 +102,19 @@ func dialPort(ctx context.Context, control SupervisorDial, port int) (*hostproto
 	return &hostproto.BufferedConn{Conn: conn, Reader: reader}, nil
 }
 
-// DialSupervisor connects to socket, which a container could have replaced, so
-// it follows no link. An error is a *net.OpError with Op "dial".
-func DialSupervisor(ctx context.Context, socket string) (net.Conn, error) {
+// DialSupervisor connects to socket once ready returns. A container could
+// have replaced the socket, so no link is followed. An error is a
+// *net.OpError with Op "dial".
+func DialSupervisor(socket string, ready func(context.Context) error) SupervisorDial {
+	return func(ctx context.Context) (net.Conn, error) { return dialSupervisor(ctx, socket, ready) }
+}
+
+func dialSupervisor(ctx context.Context, socket string, ready func(context.Context) error) (net.Conn, error) {
 	fail := func(err error) (net.Conn, error) {
 		return nil, &net.OpError{Op: "dial", Net: "unix", Addr: &net.UnixAddr{Name: socket, Net: "unix"}, Err: err}
+	}
+	if err := ready(ctx); err != nil {
+		return fail(err)
 	}
 	fd, err := pinSocketWithoutFollowing(socket)
 	if err != nil {

@@ -32,7 +32,6 @@ const (
 	admitsWait         = 5 * time.Second
 )
 
-// requests takes what the edge forwards to the host's containers.
 type requests struct {
 	p      *Program
 	client hostproto.HostDataClient
@@ -43,12 +42,9 @@ type requests struct {
 }
 
 type listening struct {
-	idle  int
-	ended bool
-	// drained is closed once the Listen ended and no stream of it is idle.
-	drained chan struct{}
-	// abandoned ends closeWait after the Listen did, for an edge that is gone
-	// without ending the streams it held idle.
+	idle      int
+	ended     bool
+	drained   chan struct{}
 	abandoned context.Context
 }
 
@@ -58,8 +54,6 @@ func (l *listening) drainLocked() {
 	}
 }
 
-// run takes requests until the program finishes, and returns once each has
-// ended.
 func (r *requests) run(ctx context.Context) {
 	defer r.streams.Wait()
 	listenCtx, cancel := context.WithCancel(ctx)
@@ -133,7 +127,7 @@ func (r *requests) fill(ctx context.Context, l *listening, n int) {
 func (r *requests) open(ctx context.Context, l *listening, n int) {
 	for range n {
 		r.mu.Lock()
-		if r.total >= maxDataStreams {
+		if l.ended || r.total >= maxDataStreams {
 			r.mu.Unlock()
 			return
 		}

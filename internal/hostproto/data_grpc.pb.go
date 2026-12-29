@@ -51,9 +51,9 @@ type HostDataClient interface {
 	// ConnectPod opens one connection from a container on the host to a pod
 	// port of the container's workspace. The edge wakes the pod, holds one of
 	// its containers until the call ends and answers with the route. The
-	// agent then reaches the route's host itself and ends the call, after
-	// which that host's agent reports the pod in use, or it sends relay and
-	// the bytes travel on the call.
+	// calling host then reaches the route's host itself and ends the call,
+	// after which that host reports the pod in use, or it sends relay and the
+	// bytes travel on the call.
 	ConnectPod(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[PodConnectUp, PodConnectDown], error)
 }
 
@@ -137,9 +137,9 @@ type HostDataServer interface {
 	// ConnectPod opens one connection from a container on the host to a pod
 	// port of the container's workspace. The edge wakes the pod, holds one of
 	// its containers until the call ends and answers with the route. The
-	// agent then reaches the route's host itself and ends the call, after
-	// which that host's agent reports the pod in use, or it sends relay and
-	// the bytes travel on the call.
+	// calling host then reaches the route's host itself and ends the call,
+	// after which that host reports the pod in use, or it sends relay and the
+	// bytes travel on the call.
 	ConnectPod(grpc.BidiStreamingServer[PodConnectUp, PodConnectDown]) error
 	mustEmbedUnimplementedHostDataServer()
 }

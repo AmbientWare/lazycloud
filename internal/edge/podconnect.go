@@ -168,7 +168,7 @@ func podCallEnd(err error) error {
 	if errors.Is(err, io.EOF) || status.Code(err) == codes.Canceled {
 		return nil
 	}
-	return fmt.Errorf("receive from the agent: %w", err)
+	return fmt.Errorf("receive from the host: %w", err)
 }
 
 func podConnectError(err error) error {

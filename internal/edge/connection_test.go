@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc/metadata"
 
@@ -282,8 +280,8 @@ func TestADeclaredBodyThatIsNotSentTakesNoSlot(t *testing.T) {
 		name   string
 		admits bool
 	}{
-		{"to an agent that admits", true},
-		{"to an agent from before admission", false},
+		{"to a host that admits", true},
+		{"to a host from before admission", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -554,24 +552,22 @@ insert into host_data_links (host_id, edge_id, admits) select $1, id, true from 
 	}
 }
 
-// hostProgram is one of a host's traffic programs: its Listen and one stream
-// that names it.
 type hostProgram struct {
 	stop                     context.CancelFunc
 	listenEnded, streamEnded chan struct{}
 }
 
-func (h *boundedHost) program(t *testing.T, pool *pgxpool.Pool, e *Edge, id uuid.UUID, name string) *hostProgram {
+func (h *boundedHost) program(t *testing.T, e *Edge, id uuid.UUID, name string) *hostProgram {
 	t.Helper()
 	s := e.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(id), true })
 	ctx, stop := context.WithCancel(t.Context())
 	p := &hostProgram{stop: stop, listenEnded: make(chan struct{}), streamEnded: make(chan struct{})}
-	listen := &fakeListen{ctx: ctx}
+	listen := &fakeListen{ctx: ctx, registered: make(chan struct{})}
 	go func() {
 		defer close(p.listenEnded)
 		_ = s.Listen(&hostproto.ListenRequest{Id: name}, listen)
 	}()
-	testkit.Eventually(t, "the edge records the program's Listen", func() bool { return linkedEdge(t, pool, id) == e.id && e.listensFor(id, name) })
+	testkit.Receive(t, "the edge registers the program's Listen", listen.registered)
 	go func() {
 		defer close(p.streamEnded)
 		_ = s.Forward(h.named(t, name))
@@ -589,27 +585,16 @@ func (h *boundedHost) named(t *testing.T, listen string) *boundedStream {
 	return &boundedStream{ctx: ctx, host: h, headed: make(chan struct{}), sent: make(chan struct{})}
 }
 
-func (e *Edge) listensFor(host uuid.UUID, name string) bool {
-	e.hosts.mu.Lock()
-	defer e.hosts.mu.Unlock()
-	return e.hosts.poolLocked(host).listen(name) != nil
-}
-
-func linkedEdge(t *testing.T, pool *pgxpool.Pool, host uuid.UUID) uuid.UUID {
-	t.Helper()
-	var linked uuid.UUID
-	if err := pool.QueryRow(t.Context(), `select edge_id from host_data_links where host_id = $1`, host).Scan(&linked); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatal(err)
-	}
-	return linked
-}
-
 func TestAHostWhoseProgramIsReplacedIsReachedThroughTheNext(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		shared bool
-	}{{"at the server the one before was at", true}, {"at another server", false}} {
+		name              string
+		shared, reconnect bool
+	}{
+		{name: "at the server the one before was at", shared: true},
+		{name: "at another server"},
+		{name: "at another server while the one before had to connect again", reconnect: true},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			pool := dbtest.New(t)
@@ -622,37 +607,33 @@ func TestAHostWhoseProgramIsReplacedIsReachedThroughTheNext(t *testing.T) {
 			}
 			host := newBoundedHost()
 			close(host.release)
-			before := host.program(t, pool, first, hostID, "before")
-			next := host.program(t, pool, second, hostID, "next")
-			first.renew(t.Context())
-			before.stop()
-			within(t, before.listenEnded, "the Listen of the program before ends")
-			within(t, before.streamEnded, "the idle stream of the program before ends with its Listen")
-			if linked := linkedEdge(t, pool, hostID); linked != second.id {
-				t.Fatalf("the host is linked to %s once its program before stopped listening; want %s, which the next listens at", linked, second.id)
+			before := host.program(t, first, hostID, "before")
+			next := host.program(t, second, hostID, "next")
+			if row.reconnect {
+				before.stop()
+				testkit.Receive(t, "the program before loses its connection", before.listenEnded)
+				first = servingEdge(t, pool)
+				before = host.program(t, first, hostID, "before")
 			}
-			late := make(chan struct{})
-			go func() {
-				defer close(late)
-				_ = first.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(hostID), true }).Forward(host.named(t, "before"))
-			}()
-			within(t, late, "a stream that names a Listen that ended ends at once")
+			before.stop()
+			testkit.Receive(t, "the Listen of the program before ends", before.listenEnded)
+			testkit.Receive(t, "the idle stream of the program before ends with its Listen", before.streamEnded)
 			select {
 			case <-next.streamEnded:
 				t.Fatal("the next program's idle stream ended with the Listen of the one before")
 			default:
 			}
-			answered(t, calling(t, servingEdge(t, pool), "/"), http.StatusOK, "after the host's program was replaced "+row.name)
+			if !linked(t, pool, hostID, second) {
+				t.Fatal("no other server finds the host at the one its next program listens at")
+			}
+			answered(t, calling(t, servingEdge(t, pool), "/"), http.StatusOK, "as the host's program was replaced "+row.name)
+			late := make(chan struct{})
+			go func() {
+				defer close(late)
+				_ = first.DataServer(func(context.Context) (compute.HostID, bool) { return compute.HostID(hostID), true }).Forward(host.named(t, "before"))
+			}()
+			testkit.Receive(t, "a stream that names a Listen that ended ends at once", late)
 		})
-	}
-}
-
-func within(t *testing.T, event <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-event:
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("timed out waiting: " + what)
 	}
 }
 

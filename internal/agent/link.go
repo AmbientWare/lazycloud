@@ -89,7 +89,6 @@ func (l *link) removeSocket() {
 	}
 }
 
-// API implements ContainerLink.
 func (l *link) API(stream hostproto.ContainerLink_APIServer) error { return l.api.API(stream) }
 
 func mountDatabaseLinkDir(dir string) error {

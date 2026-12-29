@@ -17,7 +17,6 @@ import (
 	containertypes "github.com/moby/moby/api/types/container"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
@@ -303,12 +302,7 @@ func newDatabaseNodeLink(t *testing.T) (*hostView, *container, hostproto.Contain
 
 func linkClient(t *testing.T, l *link) hostproto.ContainerLinkClient {
 	t.Helper()
-	conn, err := grpc.NewClient("unix:"+filepath.Join(l.dir, linkSocketName), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return hostproto.NewContainerLinkClient(conn)
+	return hostproto.NewContainerLinkClient(testkit.DialUnix(t, filepath.Join(l.dir, linkSocketName)))
 }
 
 func TestDatabaseNodeReportReachesTheServerUnderItsOwnContainer(t *testing.T) {

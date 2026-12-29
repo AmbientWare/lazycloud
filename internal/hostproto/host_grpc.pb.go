@@ -46,7 +46,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// HostService is the connection a host agent opens to the control plane. The
+// HostService is the connection a host's agent opens to the control plane. The
 // agent dials out; every call except Enroll carries `authorization: Bearer
 // <host token>` metadata. Session carries control messages only. Task inputs,
 // results and logs travel on their own calls so large payloads never delay
@@ -349,7 +349,7 @@ func (c *hostServiceClient) CompleteFilesystemImage(ctx context.Context, in *Com
 // All implementations must embed UnimplementedHostServiceServer
 // for forward compatibility.
 //
-// HostService is the connection a host agent opens to the control plane. The
+// HostService is the connection a host's agent opens to the control plane. The
 // agent dials out; every call except Enroll carries `authorization: Bearer
 // <host token>` metadata. Session carries control messages only. Task inputs,
 // results and logs travel on their own calls so large payloads never delay

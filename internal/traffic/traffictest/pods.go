@@ -3,10 +3,8 @@ package traffictest
 import (
 	"crypto/ed25519"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
@@ -28,20 +26,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
-func podCertificate(t testing.TB) (certificate, key []byte) {
-	t.Helper()
-	certificate, private := testkit.Certificate(t, &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames: []string{traffic.PodPeerName},
-	}, nil, nil)
-	key, err := x509.MarshalPKCS8PrivateKey(private)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return certificate, key
-}
-
 // PodHost is a host with one pod, a container whose Port echoes.
 type PodHost struct {
 	Edge      *Edge
@@ -49,25 +33,16 @@ type PodHost struct {
 	Port      uint16
 	Workspace uuid.UUID
 	Signer    ed25519.PrivateKey
-	// Config is its program's.
-	Config  traffic.Config
-	Program *Program
-	key     ed25519.PublicKey
+	Config    traffic.Config
+	Program   *Program
+	key       ed25519.PublicKey
 }
 
-// NewPodHost runs a host. register adds to what its server serves.
 func NewPodHost(t testing.TB, register ...func(grpc.ServiceRegistrar)) *PodHost {
 	t.Helper()
 	app, _ := EchoListener(t, "tcp", "127.0.0.1:0")
 	h := &PodHost{Edge: NewEdge(), Container: uuid.NewString(), Port: netip.MustParseAddrPort(app).Port(), Workspace: uuid.New()}
-	listener := testkit.Listen(t)
-	server := grpc.NewServer()
-	for _, add := range append(register, h.Edge.Register) {
-		add(server)
-	}
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	h.Config = Config(t, listener.Addr().String())
+	h.Config = Config(t, append(register, h.Edge.Register)...)
 	ServeSocket(t, filepath.Join(h.Config.SocketDir, h.Container), traffic.ControlSocket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/ports/"+strconv.Itoa(int(h.Port)) || r.Header.Get("Upgrade") != supervisor.TunnelProtocol {
 			http.Error(w, "connection refused", http.StatusBadGateway)
@@ -86,7 +61,6 @@ func NewPodHost(t testing.TB, register ...func(grpc.ServiceRegistrar)) *PodHost 
 	return h
 }
 
-// State is what the host's agent tells the program.
 func (h *PodHost) State() *hostproto.TrafficState {
 	return &hostproto.TrafficState{
 		Containers: []*hostproto.TrafficContainer{{ContainerId: h.Container}},
@@ -94,15 +68,13 @@ func (h *PodHost) State() *hostproto.TrafficState {
 	}
 }
 
-// Route is what the server answers a container that connects to the pod.
 func (h *PodHost) Route() *hostproto.PodRoute {
 	return &hostproto.PodRoute{
-		ContainerId: h.Container, Address: h.Config.PodAddress, Certificate: h.Config.Certificate,
+		ContainerId: h.Container, Address: h.Config.PodAddress, Certificate: h.Config.PodIdentity.Certificate,
 		Ticket: h.Ticket(h.Signer, h.Workspace, time.Now().Add(time.Minute)),
 	}
 }
 
-// Ticket admits one connection to the pod, signed with key.
 func (h *PodHost) Ticket(key ed25519.PrivateKey, workspace uuid.UUID, expires time.Time) []byte {
 	return hostproto.SignPodTicket(key, uuid.MustParse(h.Container), workspace, h.Port, expires)
 }
@@ -157,16 +129,13 @@ func (h *PodHost) Fill(t testing.TB) []net.Conn {
 	}
 }
 
-// Pods is how an edge answers the pod connections containers open.
 type Pods struct {
-	// Asked is every connection a container asked for.
 	Asked chan *hostproto.PodConnect
 	// Finished receives once for each call that ended.
 	Finished chan struct{}
-	// Relays counts the connections the edge carried itself.
-	Relays atomic.Int32
-	host   *PodHost
-	route  *hostproto.PodRoute
+	Relays   atomic.Int32
+	host     *PodHost
+	route    *hostproto.PodRoute
 }
 
 // NewPods answers every connection with route and relays to host, or finds
@@ -268,7 +237,6 @@ func EchoListener(t testing.TB, network, address string) (string, *atomic.Int32)
 	return listener.Addr().String(), accepted
 }
 
-// Echoed sends message on conn and has it come back.
 func Echoed(t testing.TB, conn net.Conn, message string) {
 	t.Helper()
 	if _, err := conn.Write([]byte(message)); err != nil {
@@ -280,7 +248,6 @@ func Echoed(t testing.TB, conn net.Conn, message string) {
 	}
 }
 
-// TunnelTo answers r as a supervisor opens a tunnel, to address.
 func TunnelTo(t testing.TB, w http.ResponseWriter, r *http.Request, address string) {
 	t.Helper()
 	upstream, err := (&net.Dialer{}).DialContext(r.Context(), "tcp", address)

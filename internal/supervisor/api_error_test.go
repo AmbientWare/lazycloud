@@ -10,7 +10,6 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
@@ -30,11 +29,7 @@ func containerAPI(t *testing.T, traffic hostproto.ContainerTrafficServer) *http.
 	hostproto.RegisterContainerTrafficServer(server, traffic)
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
-	conn, err := grpc.NewClient("unix:"+host, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
+	conn := testkit.DialUnix(t, host)
 	ctx, cancel := context.WithCancel(t.Context())
 	served := make(chan error, 1)
 	go func() { served <- (&Supervisor{}).serveAPI(ctx, socket, hostproto.NewContainerTrafficClient(conn)) }()

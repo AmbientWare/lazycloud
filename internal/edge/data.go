@@ -36,7 +36,6 @@ type hostPool struct {
 	idle    []*parkedStream
 	waiting int
 	opened  chan struct{}
-	// listens are the host's open ones, the newest last.
 	listens []*hostListen
 }
 
@@ -53,7 +52,6 @@ func (p *hostPool) newest() *hostListen {
 	return p.listens[len(p.listens)-1]
 }
 
-// listen is the open one named id, or the newest for a host that names none.
 func (p *hostPool) listen(id string) *hostListen {
 	if id == "" {
 		return p.newest()
@@ -79,8 +77,7 @@ type parkedStream struct {
 type admission bool
 
 const (
-	admitsHeldBodies  admission = true
-	takesBodyWithHead admission = false
+	admitsHeldBodies admission = true
 )
 
 func (p *parkedStream) sendData(data []byte) (int, error) {
@@ -114,11 +111,10 @@ func (h *hostStreams) listening() (hosts []uuid.UUID, admits []bool) {
 	return hosts, admits
 }
 
-func (h *hostStreams) listens(host uuid.UUID) (admits, listens bool) {
+func (h *hostStreams) newestListen(host uuid.UUID) *hostListen {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	l := h.poolLocked(host).newest()
-	return l != nil && bool(l.heldBodies), l != nil
+	return h.poolLocked(host).newest()
 }
 
 func (h *hostStreams) connected(host uuid.UUID) bool {
@@ -159,7 +155,6 @@ func (s *Server) host(ctx context.Context) (uuid.UUID, error) {
 	return uuid.UUID(h), nil
 }
 
-// Listen tells the host when the edge needs more idle streams.
 func (s *Server) Listen(req *hostproto.ListenRequest, stream grpc.ServerStreamingServer[hostproto.ListenEvent]) error {
 	id, err := s.host(stream.Context())
 	if err != nil {
@@ -171,11 +166,10 @@ func (s *Server) Listen(req *hostproto.ListenRequest, stream grpc.ServerStreamin
 	pool := h.poolLocked(id)
 	pool.listens = append(pool.listens, l)
 	h.mu.Unlock()
-	s.edge.linkHost(stream.Context(), id, req.GetAdmits())
+	s.edge.recordLink(stream.Context(), id)
 	defer func() {
-		if h.endListen(id, l) {
-			s.edge.unlinkHost(stream.Context(), id)
-		}
+		h.endListen(id, l)
+		s.edge.recordLink(stream.Context(), id)
 	}()
 	if err := stream.SendHeader(nil); err != nil {
 		return fmt.Errorf("confirm the registration: %w", err)
@@ -194,9 +188,7 @@ func (s *Server) Listen(req *hostproto.ListenRequest, stream grpc.ServerStreamin
 	}
 }
 
-// endListen ends the idle streams of l, and reports whether the host has no
-// other open.
-func (h *hostStreams) endListen(host uuid.UUID, l *hostListen) (last bool) {
+func (h *hostStreams) endListen(host uuid.UUID, l *hostListen) {
 	h.mu.Lock()
 	pool := h.poolLocked(host)
 	pool.listens = slices.DeleteFunc(pool.listens, func(open *hostListen) bool { return open == l })
@@ -208,16 +200,12 @@ func (h *hostStreams) endListen(host uuid.UUID, l *hostListen) (last bool) {
 		}
 		return its
 	})
-	last = len(pool.listens) == 0
 	h.mu.Unlock()
 	for _, p := range ended {
 		p.finish(nil)
 	}
-	return last
 }
 
-// Forward parks the host's stream until a request takes it, then ends the
-// RPC when the request is over.
 func (s *Server) Forward(stream grpc.BidiStreamingServer[hostproto.ForwardUp, hostproto.ForwardDown]) error {
 	id, err := s.host(stream.Context())
 	if err != nil {

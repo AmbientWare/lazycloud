@@ -158,7 +158,6 @@ func renderUnit(root, state, wrapper string, args []string) string {
 		`ExecStopPost=/bin/sh -c 'if [ "$$EXIT_STATUS" = ` + removed + ` ]; then systemctl disable %n; fi'`,
 		"RestartSec=15",
 		"KillSignal=SIGINT",
-		// The traffic program goes on while the agent restarts.
 		"KillMode=process",
 		"TimeoutStopSec=" + strconv.Itoa(int(agent.StopTimeout/time.Second)),
 		"LimitNOFILE=1048576",

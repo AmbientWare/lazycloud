@@ -78,7 +78,8 @@ type Config struct {
 	// StateDir holds the host identity, the source and build caches and
 	// per-container workspaces and sockets.
 	StateDir string
-	// SocketDir holds one directory per container with its link socket. Unix
+	// SocketDir holds one directory per container with its link socket, and
+	// one for the traffic programs' control sockets. Unix
 	// socket paths are limited to 107 bytes, so it must be short.
 	SocketDir string
 	// JoinToken enrolls the host on first start. JoinTokenFile holds it
@@ -431,7 +432,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := a.adopt(ctx); err != nil {
 		return err
 	}
-	a.traffic.adopted()
+	a.traffic.startDirecting()
 	if err := a.replaceSnapshotter(ctx); err != nil {
 		a.log.Warn("replacing the snapshotter failed", "error", err)
 	}
@@ -461,7 +462,7 @@ func Run(ctx context.Context, cfg Config) error {
 		if rmErr := a.removeHostContainers(cleanup); rmErr != nil {
 			a.log.Error("remove containers of a revoked host", "error", rmErr)
 		}
-		if finishErr := a.traffic.retire(cleanup); finishErr != nil {
+		if finishErr := a.traffic.finishAll(cleanup); finishErr != nil {
 			a.log.Error("end the traffic program of a revoked host", "error", finishErr)
 		}
 		a.pods.removed.Store(true)

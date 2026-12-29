@@ -10,13 +10,13 @@ import (
 	"strconv"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
-// openThroughout serves port 8000 and has an API call and a pod connection
-// open until the test lets each go on.
 const openThroughout = `
 import http.client, http.server, os, socket, threading, time
 class Served(http.server.BaseHTTPRequestHandler):
@@ -119,6 +119,79 @@ func TestWhatIsOpenThroughAHostOutlivesItsAgent(t *testing.T) {
 	}
 }
 
+const callsAPI = `
+import http.client, os, socket
+conn = http.client.HTTPConnection("platform")
+conn.sock = socket.socket(socket.AF_UNIX)
+conn.sock.settimeout(30)
+conn.sock.connect(os.environ["LAZYCLOUD_CONTAINER_API"])
+conn.request("GET", "/v1/x")
+print(conn.getresponse().read().decode())
+`
+
+const reachesPod = `
+import socket, sys
+conn = socket.create_connection(("db.shop.internal", int(sys.argv[1])), timeout=5)
+conn.settimeout(5)
+conn.sendall(b"ping")
+print(conn.recv(4).decode())
+`
+
+func TestAContainerIsServedAgainAfterItsHostsTrafficProgramIsGone(t *testing.T) {
+	t.Parallel()
+	pod := traffictest.NewPodHost(t)
+	e := newEnv(t)
+	close(e.server.api.Answer)
+	e.server.data.ServePods(traffictest.NewPods(pod, pod.Route()))
+	first := e.startAgent()
+	session := e.session()
+	start := e.podCommand(&hostproto.PodWorkload{Command: []string{"python3", "-m", "http.server", "8000"}, Ports: []int32{8000}})
+	id := start.GetStart().GetContainerId()
+	names := podNames(map[string]string{"db.shop.internal": "198.18.0.7"}, id)
+	session.send(t, names)
+	session.send(t, start)
+	session.phase(t, id, hostproto.ContainerPhase_CONTAINER_PHASE_READY)
+	run := func(script string, args ...string) string {
+		out, _ := testkit.Docker(t, append([]string{"exec", "lazycloud-" + id, "python3", "-c", script}, args...)...)
+		return out
+	}
+	served := func(t *testing.T) {
+		t.Helper()
+		testkit.Eventually(t, "the container reaches the pod", func() bool { return run(reachesPod, strconv.Itoa(int(pod.Port))) == "ping" })
+		testkit.Eventually(t, "the container's API call is answered", func() bool { return run(callsAPI) == traffictest.Answered })
+		if got := e.server.data.Send(t, traffictest.Port(id, 8000, "/"), ""); got.Status != http.StatusOK {
+			t.Fatalf("a request to the container was answered %+v", got)
+		}
+	}
+	served(t)
+
+	t.Run("because it crashed", func(t *testing.T) {
+		for _, pid := range e.trafficPrograms(t) {
+			if err := unix.Kill(pid, unix.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+		}
+		served(t)
+	})
+	t.Run("because an agent of another build came and went without a session's word", func(t *testing.T) {
+		programs := e.trafficPrograms(t)
+		first.stop()
+		other := e.startAgent(func(c *Config) { c.TrafficPath = anotherBuild(t, c.TrafficPath, "another") })
+		e.session()
+		testkit.Eventually(t, "the other build's program takes the container's API calls", func() bool {
+			return len(e.trafficPrograms(t)) == 2 && run(callsAPI) == traffictest.Answered
+		})
+		other.stop()
+		e.startAgent()
+		e.session().send(t, names)
+		testkit.Eventually(t, "one program that is neither runs", func() bool {
+			now := e.trafficPrograms(t)
+			return len(now) == 1 && !slices.Equal(now, programs)
+		})
+		served(t)
+	})
+}
+
 func (e *env) trafficPrograms(t *testing.T) []int {
 	t.Helper()
 	running, err := traffictest.Running(t.Context(), filepath.Join(e.stateDir, "s"))
@@ -128,8 +201,7 @@ func (e *env) trafficPrograms(t *testing.T) []int {
 	return running
 }
 
-// anotherBuild is the program at path with a different digest. A shell writes
-// it: a process this one starts meanwhile would hold a file it writes itself,
+// A shell writes the copy: a process this one starts meanwhile would hold a file it writes itself,
 // which then could not be run.
 func anotherBuild(t *testing.T, path, build string) string {
 	t.Helper()

@@ -2,14 +2,9 @@ package agent
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"net/netip"
 	"os"
@@ -33,11 +28,9 @@ const (
 	podIdentityFile  = "pod-endpoint.json"
 )
 
-// podEndpoint holds the host's containers to the container bridge and has
-// their pod and storage connections redirected to the traffic program.
 type podEndpoint struct {
 	a           *Agent
-	identity    podIdentity
+	identity    traffic.PodIdentity
 	filter      *bridgeFilter
 	adoptedHeld chan struct{}
 	adopting    sync.WaitGroup
@@ -50,16 +43,9 @@ type podEndpoint struct {
 	sessions    chan struct{}
 	networked   chan struct{}
 
-	mu              sync.Mutex
-	networks        *hostproto.InternalNetworks
-	reached         map[string]*podReach
-	reaches         int
-	redirectedReach map[string]*podReach
-}
-
-type podReach struct {
-	pods      []*hostproto.InternalPod
-	addresses map[netip.Addr]struct{}
+	mu         sync.Mutex
+	networks   *hostproto.InternalNetworks
+	redirected *hostproto.InternalNetworks
 }
 
 type podNetwork struct {
@@ -89,58 +75,26 @@ func newPodEndpoint(a *Agent) (*podEndpoint, error) {
 	}, nil
 }
 
-// podIdentity is what other hosts know this host's pod endpoint by, in DER
-// and PKCS #8. It is kept, so a traffic program outlives the agent that
-// started it.
-type podIdentity struct {
-	Certificate []byte `json:"certificate"`
-	Key         []byte `json:"key"`
-}
-
-func loadPodIdentity(stateDir string) (podIdentity, error) {
+func loadPodIdentity(stateDir string) (traffic.PodIdentity, error) {
 	path := filepath.Join(stateDir, podIdentityFile)
 	data, err := os.ReadFile(path) //nolint:gosec // A constant name in the operator's state directory.
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return podIdentity{}, fmt.Errorf("read the pod endpoint's identity: %w", err)
+		return traffic.PodIdentity{}, fmt.Errorf("read the pod endpoint's identity: %w", err)
 	}
-	var identity podIdentity
+	var identity traffic.PodIdentity
 	if err == nil && json.Unmarshal(data, &identity) == nil && len(identity.Certificate) > 0 && len(identity.Key) > 0 {
 		return identity, nil
 	}
-	if identity, err = newPodIdentity(); err != nil {
-		return podIdentity{}, err
+	if identity, err = traffic.NewPodIdentity(); err != nil {
+		return traffic.PodIdentity{}, err
 	}
 	if data, err = json.Marshal(identity); err != nil {
-		return podIdentity{}, fmt.Errorf("encode the pod endpoint's identity: %w", err)
+		return traffic.PodIdentity{}, fmt.Errorf("encode the pod endpoint's identity: %w", err)
 	}
 	if err := hostproto.WriteFile(path, data, 0o600); err != nil {
-		return podIdentity{}, fmt.Errorf("save the pod endpoint's identity: %w", err)
+		return traffic.PodIdentity{}, fmt.Errorf("save the pod endpoint's identity: %w", err)
 	}
 	return identity, nil
-}
-
-func newPodIdentity() (podIdentity, error) {
-	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return podIdentity{}, fmt.Errorf("make the pod endpoint's key: %w", err)
-	}
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().AddDate(10, 0, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:     []string{traffic.PodPeerName},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
-	if err != nil {
-		return podIdentity{}, fmt.Errorf("make the pod endpoint's certificate: %w", err)
-	}
-	key, err := x509.MarshalPKCS8PrivateKey(private)
-	if err != nil {
-		return podIdentity{}, fmt.Errorf("encode the pod endpoint's key: %w", err)
-	}
-	return podIdentity{Certificate: der, Key: key}, nil
 }
 
 func (p *podEndpoint) open(ctx context.Context, builds []containerBridge, route string, fleet bool) error {
@@ -258,9 +212,6 @@ func (p *podEndpoint) attachAdopted(c *container) {
 	})
 }
 
-// takeOverOnceAdoptedAttach removes the tables of earlier agents, which
-// redirect to the traffic programs those started, once this agent's own holds
-// everything they do.
 func (p *podEndpoint) takeOverOnceAdoptedAttach(ctx context.Context) {
 	close(p.adoptedHeld)
 	p.adopting.Wait()
@@ -276,7 +227,7 @@ func (p *podEndpoint) takeOverOnceAdoptedAttach(ctx context.Context) {
 		p.a.log.Error("the bridge tables of agents that are gone remain", "error", err)
 		return
 	}
-	p.a.traffic.release()
+	p.a.traffic.finishOthers()
 }
 
 func (p *podEndpoint) detach(c *container) {
@@ -286,21 +237,7 @@ func (p *podEndpoint) detach(c *container) {
 }
 
 func (p *podEndpoint) update(networks *hostproto.InternalNetworks) {
-	next := map[string]*podReach{}
-	for _, network := range networks.GetNetworks() {
-		reach := &podReach{pods: network.GetPods(), addresses: map[netip.Addr]struct{}{}}
-		for _, pod := range network.GetPods() {
-			if address, err := netip.ParseAddr(pod.GetAddress()); err == nil && address.Is4() {
-				reach.addresses[address] = struct{}{}
-			}
-		}
-		for _, id := range network.GetContainerIds() {
-			next[id] = reach
-		}
-	}
 	p.mu.Lock()
-	p.reached = next
-	p.reaches++
 	p.networks = networks
 	p.mu.Unlock()
 	signal(p.wake)
@@ -318,15 +255,11 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 	failure := ""
 	for first := true; ; first = false {
 		p.mu.Lock()
-		reached, known := p.redirectedReach[c.id], p.redirectedReach != nil
+		redirected := p.redirected
 		p.mu.Unlock()
-		if known {
-			var pods []*hostproto.InternalPod
-			if reached != nil {
-				pods = reached.pods
-			}
+		if redirected != nil {
 			now := ""
-			if err := writePodNames(network.hosts, pods); err != nil {
+			if err := writePodNames(network.hosts, podsNamed(redirected, c.id)); err != nil {
 				now = err.Error()
 			}
 			if now != failure && now != "" {
@@ -346,8 +279,17 @@ func (p *podEndpoint) name(ctx context.Context, c *container, network *podNetwor
 	}
 }
 
+func podsNamed(networks *hostproto.InternalNetworks, container string) []*hostproto.InternalPod {
+	for _, network := range networks.GetNetworks() {
+		if slices.Contains(network.GetContainerIds(), container) {
+			return network.GetPods()
+		}
+	}
+	return nil
+}
+
 func (p *podEndpoint) reconcile(ctx context.Context) {
-	named := 0
+	var named *hostproto.InternalNetworks
 	watch := time.NewTicker(bridgeTableWatch)
 	defer watch.Stop()
 	behind := false
@@ -389,54 +331,52 @@ func (p *podEndpoint) reconcile(ctx context.Context) {
 		if watched && !behind {
 			continue
 		}
-		p.mu.Lock()
-		reached, reaches := p.reached, p.reaches
-		p.mu.Unlock()
+		networks := p.networksNow()
+		reached := traffic.PodsReached(networks)
 		sources := map[netip.Addr]*container{}
 		latest := map[netip.Addr]*podNetwork{}
-		for _, c := range p.a.trackedContainers() {
-			network := c.podNetwork.Load()
-			if network == nil {
-				continue
+		for _, c := range p.a.containersAsAttached() {
+			if network := c.podNetwork.Load(); network != nil {
+				sources[network.address], latest[network.address] = c, network
 			}
-			if other := latest[network.address]; other != nil && other.attached > network.attached {
-				continue
-			}
-			sources[network.address], latest[network.address] = c, network
 		}
-		pods, containers, hardware := map[podPair]struct{}{}, map[netip.Addr]struct{}{}, map[hardwareAddress]struct{}{}
-		storage := map[storageForward]struct{}{}
+		now := bridgeElements{
+			pods: map[podPair]struct{}{}, storage: map[storageForward]struct{}{},
+			containers: map[netip.Addr]struct{}{}, hardware: map[hardwareAddress]struct{}{},
+		}
 		for address, c := range sources {
-			containers[address], hardware[latest[address].hardware] = struct{}{}, struct{}{}
+			now.containers[address], now.hardware[latest[address].hardware] = struct{}{}, struct{}{}
 			for destination := range latest[address].storage {
-				storage[storageForward{container: address, destination: destination}] = struct{}{}
+				now.storage[storageForward{container: address, destination: destination}] = struct{}{}
 			}
-			if reach := reached[c.id]; reach != nil {
-				for pod := range reach.addresses {
-					pods[podPair{container: address, pod: pod}] = struct{}{}
-				}
+			for pod := range reached[c.id] {
+				now.pods[podPair{container: address, pod: pod}] = struct{}{}
 			}
 		}
 		err := p.a.traffic.apply(ctx)
 		if err == nil && p.filter != nil {
-			err = p.redirectTo(p.a.traffic.port())
+			err = p.redirectToCurrentProgram()
 		}
 		if err == nil && p.filter != nil {
-			err = p.filter.redirect(pods, storage, containers, hardware)
+			err = p.filter.redirect(now)
+		}
+		if ctx.Err() == nil {
 			behind = failed("updating the bridge table failed", err)
-			behind = failed("updating the egress counters failed", p.filter.count(sources)) || behind
+		}
+		if err == nil && p.filter != nil {
+			behind = failed("updating the egress counters failed", p.filter.count(sources))
 		}
 		p.mu.Lock()
-		first := err == nil && reached != nil && p.redirectedReach == nil
+		first := err == nil && networks != nil && p.redirected == nil
 		if err == nil {
-			p.redirectedReach = reached
+			p.redirected = networks
 		}
 		p.mu.Unlock()
 		if first {
 			close(p.networked)
 		}
-		if err == nil && reaches != named {
-			named = reaches
+		if err == nil && networks != named {
+			named = networks
 			for _, network := range latest {
 				signal(network.renamed)
 			}
@@ -451,17 +391,15 @@ func (p *podEndpoint) keepsContainersWhileAway() bool {
 	return !p.removed.Load() && slices.ContainsFunc(p.a.trackedContainers(), func(c *container) bool { return c.podNetwork.Load() != nil })
 }
 
-// redirectTo follows a traffic program that started in place of one that
-// ended, on a port of its own.
-func (p *podEndpoint) redirectTo(port uint16, runs bool) error {
+func (p *podEndpoint) redirectToCurrentProgram() error {
+	port, runs := p.a.traffic.port()
 	if !runs {
 		return errors.New("no traffic program takes the containers' connections")
 	}
 	if p.filter.port == port {
 		return nil
 	}
-	p.filter.port = port
-	return p.filter.install()
+	return p.filter.install(port)
 }
 
 func (p *podEndpoint) sessionOpened() { signal(p.sessions) }

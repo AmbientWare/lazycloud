@@ -17,7 +17,6 @@ import (
 
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/serverlink"
@@ -25,23 +24,29 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/traffic"
 )
 
-// Config is a program's configuration on a machine of its own, against the
-// server that listens at address.
-func Config(t testing.TB, address string) traffic.Config {
+// Config is a program's on a machine of its own, whose server serves what
+// register adds to it.
+func Config(t testing.TB, register ...func(grpc.ServiceRegistrar)) traffic.Config {
 	t.Helper()
-	certificate, key := podCertificate(t)
+	identity, err := traffic.NewPodIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := testkit.Listen(t)
+	server := grpc.NewServer()
+	for _, add := range register {
+		add(server)
+	}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
 	return traffic.Config{
-		Build: "test", Server: serverlink.Server{Address: address, Plaintext: true}, HostToken: "host",
-		SocketDir: testkit.ShortDir(t), Gateway: netip.MustParseAddr("127.0.0.1"), PodAddress: "127.0.0.1:0",
-		Certificate: certificate, Key: key,
+		Build: "test", Server: serverlink.Server{Address: listener.Addr().String(), Plaintext: true}, HostToken: "host",
+		SocketDir: testkit.ShortDir(t), Gateway: netip.MustParseAddr("127.0.0.1"), PodAddress: "127.0.0.1:0", PodIdentity: identity,
 	}
 }
 
-// Program is a running traffic program and the agent that directs it.
 type Program struct {
-	// Ended is closed once the program returned.
-	Ended <-chan struct{}
-	// Control is the socket it serves its agent on.
+	Ended   <-chan struct{}
 	Control string
 	stream  hostproto.TrafficControl_AttachClient
 
@@ -92,12 +97,7 @@ func Run(t testing.TB, cfg *traffic.Config, logs io.Writer) (ended <-chan struct
 // after it does.
 func Attach(t testing.TB, control string) *Program {
 	t.Helper()
-	conn, err := grpc.NewClient("unix:"+control, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	stream, err := hostproto.NewTrafficControlClient(conn).Attach(t.Context())
+	stream, err := hostproto.NewTrafficControlClient(testkit.DialUnix(t, control)).Attach(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,6 @@ func Attach(t testing.TB, control string) *Program {
 	return p
 }
 
-// Tell returns once state holds.
 func (p *Program) Tell(t testing.TB, state *hostproto.TrafficState) {
 	t.Helper()
 	p.revision++
@@ -129,7 +128,6 @@ func (p *Program) Tell(t testing.TB, state *hostproto.TrafficState) {
 	p.Await(t, "the state it was told holds", func(r *hostproto.TrafficReport) bool { return r.GetApplied() == state.GetRevision() })
 }
 
-// Await returns the program's report once ok holds for it.
 func (p *Program) Await(t testing.TB, what string, ok func(*hostproto.TrafficReport) bool) *hostproto.TrafficReport {
 	t.Helper()
 	limit := time.After(testkit.WaitLimit)
@@ -148,8 +146,6 @@ func (p *Program) Await(t testing.TB, what string, ok func(*hostproto.TrafficRep
 	}
 }
 
-// Running is the processes of the traffic programs an agent started under
-// socketDir.
 func Running(ctx context.Context, socketDir string) ([]int, error) {
 	controls, err := filepath.Glob(filepath.Join(socketDir, traffic.ControlDir, "*.sock"))
 	if err != nil {
@@ -157,7 +153,6 @@ func Running(ctx context.Context, socketDir string) ([]int, error) {
 	}
 	var running []int
 	for _, control := range controls {
-		// One that nothing serves is left by a program that ended.
 		if pid, err := traffic.Process(ctx, control); err == nil {
 			running = append(running, pid)
 		}
@@ -178,8 +173,6 @@ func Kill(ctx context.Context, socketDir string) error {
 	return errors.Join(errs...)
 }
 
-// ServeSocket serves handler on one of the sockets in dir, a container's link
-// directory, as its supervisor does.
 func ServeSocket(t testing.TB, dir, socket string, handler http.Handler) *http.Server {
 	t.Helper()
 	listener := ListenSocket(t, dir, socket)
@@ -189,8 +182,6 @@ func ServeSocket(t testing.TB, dir, socket string, handler http.Handler) *http.S
 	return server
 }
 
-// ListenSocket listens on one of the sockets in dir, a container's link
-// directory.
 func ListenSocket(t testing.TB, dir, socket string) net.Listener {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -218,6 +218,9 @@ func (e *env) removeContainers() {
 	if err := v.stopSlices(ctx, sliced...); err != nil {
 		e.t.Errorf("stop slices: %v", err)
 	}
+	if err := (&bridgeFilter{host: e.server.hostID}).removeStaleTables(); err != nil {
+		e.t.Errorf("remove the bridge tables of agents that stopped: %v", err)
+	}
 }
 
 func (e *env) containers() int {

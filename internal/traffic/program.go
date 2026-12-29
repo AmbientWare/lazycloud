@@ -23,8 +23,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -36,8 +36,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// orphanWait is how long the program goes on without an agent. A host whose
-// agent stays away longer is offline to the server, which gives it nothing.
 const orphanWait = 10 * time.Minute
 
 // ControlDir holds the Control of each program of a host, under its SocketDir.
@@ -59,11 +57,10 @@ type Config struct {
 	// PodAddress is where other hosts connect to pods here, as host:port.
 	// Empty when they reach them only through the server.
 	PodAddress string
-	// Certificate and Key, in DER and PKCS #8, are the pod endpoint's.
-	Certificate, Key []byte
+	// PodIdentity is the pod endpoint's.
+	PodIdentity PodIdentity
 }
 
-// ReadConfig reads a Config as an agent writes it.
 func ReadConfig(r io.Reader) (Config, error) {
 	var cfg Config
 	if err := json.NewDecoder(r).Decode(&cfg); err != nil {
@@ -72,7 +69,6 @@ func ReadConfig(r io.Reader) (Config, error) {
 	return cfg, nil
 }
 
-// Process is the process of the program that serves control.
 func Process(ctx context.Context, control string) (int, error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", control)
 	if err != nil {
@@ -98,7 +94,6 @@ func Process(ctx context.Context, control string) (int, error) {
 	return int(peer.Pid), nil
 }
 
-// Program is one running traffic program.
 type Program struct {
 	hostproto.UnimplementedTrafficControlServer
 	cfg      Config
@@ -108,14 +103,10 @@ type Program struct {
 	pods     *podLink
 	work     sync.WaitGroup
 
-	finishing context.Context
-	finish    context.CancelFunc
-	// told is closed once the program knows what runs here, and networked once
-	// it knows the pods' networks too.
-	told, networked chan struct{}
+	finishing                      context.Context
+	finish                         context.CancelFunc
+	containersKnown, networksKnown chan struct{}
 
-	// applying is held while a state is made to hold, so states hold in the
-	// order they came. It guards each container's calls.
 	applying sync.Mutex
 
 	mu         sync.Mutex
@@ -124,9 +115,10 @@ type Program struct {
 	orphaned   *time.Timer
 	containers map[string]*container
 	sources    map[netip.Addr]*container
-	reached    map[string]podReach
+	reached    map[string]PodReach
 	key        ed25519.PublicKey
 	listening  bool
+	superseded bool
 	open       int
 	port       int32
 	podAddress string
@@ -144,7 +136,6 @@ type container struct {
 	gone     chan struct{}
 	calls    *containerServer
 
-	// The program's mu guards what follows.
 	address      netip.Addr
 	storage      StorageForwards
 	admits       *bool
@@ -162,11 +153,11 @@ type container struct {
 func newProgram(ctx context.Context, cfg Config, log *slog.Logger, data hostproto.HostDataClient, server hostproto.HostServiceClient, certificate tls.Certificate) *Program {
 	p := &Program{
 		cfg: cfg, log: log, server: server,
-		changed:    make(chan struct{}),
-		told:       make(chan struct{}),
-		networked:  make(chan struct{}),
-		containers: map[string]*container{},
-		sources:    map[netip.Addr]*container{},
+		changed:         make(chan struct{}),
+		containersKnown: make(chan struct{}),
+		networksKnown:   make(chan struct{}),
+		containers:      map[string]*container{},
+		sources:         map[netip.Addr]*container{},
 	}
 	p.finishing, p.finish = context.WithCancel(ctx)
 	p.requests = &requests{p: p, client: data}
@@ -177,7 +168,7 @@ func newProgram(ctx context.Context, cfg Config, log *slog.Logger, data hostprot
 // Run carries the host's traffic until an agent has it finish and what is
 // open has ended, or ctx ends. It calls ready once it serves cfg.Control.
 func Run(ctx context.Context, cfg Config, log *slog.Logger, tracing *telemetry.Telemetry, ready func()) error {
-	key, err := x509.ParsePKCS8PrivateKey(cfg.Key)
+	key, err := x509.ParsePKCS8PrivateKey(cfg.PodIdentity.Key)
 	if err != nil {
 		return fmt.Errorf("read the pod endpoint's key: %w", err)
 	}
@@ -199,7 +190,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger, tracing *telemetry.T
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	p := newProgram(ctx, cfg, log, hostproto.NewHostDataClient(data), hostproto.NewHostServiceClient(calls),
-		tls.Certificate{Certificate: [][]byte{cfg.Certificate}, PrivateKey: key})
+		tls.Certificate{Certificate: [][]byte{cfg.PodIdentity.Certificate}, PrivateKey: key})
 	defer func() {
 		cancel()
 		p.stopCalls()
@@ -228,24 +219,33 @@ func (p *Program) carry(ctx context.Context, ready func()) error {
 	}
 	p.port = arith.ClampInt32(address.Port)
 	fromContainers := p.take(ctx, redirected, func(conn net.Conn) { p.pods.takeRedirected(ctx, conn) })
-	var fromHosts *taker
+	peers := make(chan *taker, 1)
 	if p.cfg.PodAddress != "" {
-		if fromHosts, err = p.takePeers(ctx, p.cfg.PodAddress); err != nil {
+		bound, err := p.bindForPeers()
+		if err != nil {
 			p.log.Warn("other hosts reach this host's pods only through the server", "error", err)
+		} else {
+			p.work.Go(func() {
+				defer close(peers)
+				p.takePeersOnceNetworksKnown(ctx, bound, peers)
+			})
 		}
+	}
+	if p.podAddress == "" {
+		close(peers)
 	}
 	control, err := p.serveControl(ctx)
 	if err != nil {
 		return err
 	}
 	defer control()
-	p.orphan()
+	p.finishUnlessAttached()
 	ready()
 	served := make(chan struct{})
 	p.work.Go(func() {
 		defer close(served)
 		select {
-		case <-p.told:
+		case <-p.containersKnown:
 			p.requests.run(ctx)
 		case <-p.finishing.Done():
 		}
@@ -254,7 +254,7 @@ func (p *Program) carry(ctx context.Context, ready func()) error {
 	p.log.Info("finishing what is open")
 	p.notify()
 	var ending sync.WaitGroup
-	if fromHosts != nil {
+	if fromHosts := <-peers; fromHosts != nil {
 		ending.Go(fromHosts.finish)
 	}
 	for _, calls := range p.heldCalls() {
@@ -262,8 +262,6 @@ func (p *Program) carry(ctx context.Context, ready func()) error {
 	}
 	ending.Wait()
 	<-served
-	// The host may redirect connections here until the agent told it otherwise,
-	// so they are taken for as long as anything else keeps the program open.
 	for changed, open := p.held(); open > 0; changed, open = p.held() {
 		<-changed
 	}
@@ -271,22 +269,80 @@ func (p *Program) carry(ctx context.Context, ready func()) error {
 	return nil
 }
 
-// takePeers shares the address with another program on the host, so one that
-// takes over listens before the other stops.
-func (p *Program) takePeers(ctx context.Context, address string) (*taker, error) {
-	shared := net.ListenConfig{Control: func(_, _ string, conn syscall.RawConn) error {
-		var failure error
-		err := conn.Control(func(fd uintptr) { failure = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1) })
-		return errors.Join(err, failure)
-	}}
-	listener, err := shared.Listen(ctx, "tcp", address)
+// bindForPeers binds the address other hosts connect to beside a program that
+// is replaced. The kernel gives connections only to a socket that listens.
+func (p *Program) bindForPeers() (*os.File, error) {
+	address, err := netip.ParseAddrPort(p.cfg.PodAddress)
+	if err != nil {
+		return nil, fmt.Errorf("read the pod endpoint's address: %w", err)
+	}
+	family := unix.AF_INET6
+	var wanted unix.Sockaddr = &unix.SockaddrInet6{Port: int(address.Port()), Addr: address.Addr().As16()}
+	if address.Addr().Is4() {
+		family, wanted = unix.AF_INET, &unix.SockaddrInet4{Port: int(address.Port()), Addr: address.Addr().As4()}
+	}
+	fd, err := unix.Socket(family, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the pod endpoint's socket: %w", err)
+	}
+	bound := os.NewFile(uintptr(fd), "pod endpoint")
+	err = errors.Join(
+		unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEADDR, 1),
+		unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_REUSEPORT, 1),
+	)
+	if err == nil {
+		err = unix.Bind(fd, wanted)
+	}
+	port := int(address.Port())
+	if err == nil && port == 0 {
+		port, err = boundPort(fd)
+	}
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("bind the pod endpoint's address: %w", err), bound.Close())
+	}
+	p.podAddress = net.JoinHostPort(address.Addr().String(), strconv.Itoa(port))
+	return bound, nil
+}
+
+func boundPort(fd int) (int, error) {
+	name, err := unix.Getsockname(fd)
+	if err != nil {
+		return 0, fmt.Errorf("read the bound port: %w", err)
+	}
+	switch name := name.(type) {
+	case *unix.SockaddrInet4:
+		return name.Port, nil
+	case *unix.SockaddrInet6:
+		return name.Port, nil
+	default:
+		return 0, errors.New("the bound address is not an IP address")
+	}
+}
+
+func (p *Program) takePeersOnceNetworksKnown(ctx context.Context, bound *os.File, peers chan<- *taker) {
+	defer func() { _ = bound.Close() }()
+	select {
+	case <-p.networksKnown:
+	case <-p.finishing.Done():
+		return
+	}
+	listener, err := listenOn(bound)
+	if err != nil {
+		p.log.Error("other hosts reach this host's pods only through the server", "error", err)
+		return
+	}
+	peers <- p.take(ctx, listener, func(conn net.Conn) { p.pods.takePeer(ctx, conn) })
+}
+
+func listenOn(bound *os.File) (net.Listener, error) {
+	if err := unix.Listen(int(bound.Fd()), unix.SOMAXCONN); err != nil {
+		return nil, fmt.Errorf("listen for pod connections: %w", err)
+	}
+	listener, err := net.FileListener(bound)
 	if err != nil {
 		return nil, fmt.Errorf("listen for pod connections: %w", err)
 	}
-	p.mu.Lock()
-	p.podAddress = listener.Addr().String()
-	p.mu.Unlock()
-	return p.take(ctx, listener, func(conn net.Conn) { p.pods.takePeer(ctx, conn) }), nil
+	return listener, nil
 }
 
 func (p *Program) serveControl(ctx context.Context) (stop func(), err error) {
@@ -303,7 +359,6 @@ func (p *Program) serveControl(ctx context.Context) (stop func(), err error) {
 	return server.Stop, nil
 }
 
-// Attach implements TrafficControl.
 func (p *Program) Attach(stream grpc.BidiStreamingServer[hostproto.TrafficState, hostproto.TrafficReport]) error {
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
@@ -317,7 +372,7 @@ func (p *Program) Attach(stream grpc.BidiStreamingServer[hostproto.TrafficState,
 		p.orphaned.Stop()
 	}
 	p.mu.Unlock()
-	defer p.orphan()
+	defer p.finishUnlessAttached()
 	defer func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -349,8 +404,7 @@ func (p *Program) Attach(stream grpc.BidiStreamingServer[hostproto.TrafficState,
 	}
 }
 
-// orphan finishes the program unless an agent attaches in time.
-func (p *Program) orphan() {
+func (p *Program) finishUnlessAttached() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.attached != nil {
@@ -380,7 +434,7 @@ func (p *Program) report() (changed <-chan struct{}, report *hostproto.TrafficRe
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	report = &hostproto.TrafficReport{
-		Build: p.cfg.Build, Port: p.port, PodAddress: p.podAddress, Listening: p.listening, Finishing: p.finishing.Err() != nil,
+		Build: p.cfg.Build, Port: p.port, PodAddress: p.podAddress, Listening: p.listening, Finishing: p.finishing.Err() != nil, Superseded: p.superseded,
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.containers)) {
 		c := p.containers[id]
@@ -394,7 +448,6 @@ func (p *Program) report() (changed <-chan struct{}, report *hostproto.TrafficRe
 	return p.changed, report
 }
 
-// apply makes state hold, or reports false when a later agent has attached.
 func (p *Program) apply(ctx context.Context, from *attachment, state *hostproto.TrafficState) bool {
 	p.applying.Lock()
 	defer p.applying.Unlock()
@@ -433,9 +486,9 @@ func (p *Program) apply(ctx context.Context, from *attachment, state *hostproto.
 	maps.Copy(p.sources, given)
 	if networks := state.GetNetworks(); networks != nil {
 		if p.reached == nil {
-			close(p.networked)
+			close(p.networksKnown)
 		}
-		p.reached, p.key = reachOf(networks), networks.GetTicketKey()
+		p.reached, p.key = PodsReached(networks), networks.GetTicketKey()
 	}
 	p.mu.Unlock()
 	for _, c := range gone {
@@ -462,13 +515,18 @@ func (p *Program) apply(ctx context.Context, from *attachment, state *hostproto.
 		}
 		c.calls = calls
 	}
+	if state.GetSuperseded() {
+		p.mu.Lock()
+		p.superseded = true
+		p.mu.Unlock()
+	}
 	if state.GetFinish() {
 		p.finish()
 	}
 	select {
-	case <-p.told:
+	case <-p.containersKnown:
 	default:
-		close(p.told)
+		close(p.containersKnown)
 	}
 	return true
 }
@@ -544,37 +602,13 @@ func (p *Program) stopCalls() {
 	}
 }
 
-func reachOf(networks *hostproto.InternalNetworks) map[string]podReach {
-	reached := map[string]podReach{}
-	for _, network := range networks.GetNetworks() {
-		reach := podReach{}
-		for _, pod := range network.GetPods() {
-			if address, err := netip.ParseAddr(pod.GetAddress()); err == nil && address.Is4() {
-				reach[address] = struct{}{}
-			}
-		}
-		for _, id := range network.GetContainerIds() {
-			reached[id] = reach
-		}
-	}
-	return reached
-}
-
 func (p *Program) lookup(id string) *container {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.containers[id]
 }
 
-// ticketKey is nil when no agent says in time what tickets are signed with.
-func (p *Program) ticketKey(ctx context.Context) ed25519.PublicKey {
-	timer := time.NewTimer(networksWait)
-	defer timer.Stop()
-	select {
-	case <-p.networked:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
+func (p *Program) ticketKey() ed25519.PublicKey {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.key
@@ -587,8 +621,7 @@ func (p *Program) setListening(listening bool) {
 	p.notifyLocked()
 }
 
-// taken counts the connections of takers.
-func (p *Program) taken(n int) {
+func (p *Program) countOpen(n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.open += n
@@ -612,7 +645,6 @@ func (p *Program) served(c *container) {
 	}
 }
 
-// use counts a pod connection to c until the function it returns is called.
 func (p *Program) use(c *container) func() {
 	p.served(c)
 	p.countUse(c, 1)
@@ -629,9 +661,6 @@ func (p *Program) countUse(c *container, n int) {
 	}
 }
 
-// admits is what c's supervisor said of admission. It waits for a supervisor
-// that has not linked to the agent yet, and known is false when that takes too
-// long.
 func (p *Program) admits(ctx context.Context, c *container) (admits, known bool) {
 	timer := time.NewTimer(admitsWait)
 	defer timer.Stop()
@@ -650,13 +679,7 @@ func (p *Program) admits(ctx context.Context, c *container) (admits, known bool)
 }
 
 func (p *Program) supervisorDial(c *container, socket string) SupervisorDial {
-	path := filepath.Join(c.dir, socket)
-	return func(ctx context.Context) (net.Conn, error) {
-		if err := p.awaitSupervisor(ctx, c); err != nil {
-			return nil, &net.OpError{Op: "dial", Net: "unix", Addr: &net.UnixAddr{Name: path, Net: "unix"}, Err: err}
-		}
-		return DialSupervisor(ctx, path)
-	}
+	return DialSupervisor(filepath.Join(c.dir, socket), func(ctx context.Context) error { return p.awaitSupervisor(ctx, c) })
 }
 
 func (p *Program) awaitSupervisor(ctx context.Context, c *container) error {
@@ -683,9 +706,7 @@ func (p *Program) taskContext(ctx context.Context, c *container, task string) co
 	return telemetry.WithTraceParent(ctx, c.traceparents[task])
 }
 
-// dialer admits a connection from source to pod and returns the container
-// that opens it.
-func (p *Program) dialer(source, pod netip.Addr) (string, func(), error) {
+func (p *Program) admitDial(source, pod netip.Addr) (string, func(), error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c := p.sources[source]
@@ -710,10 +731,7 @@ func (p *Program) dialer(source, pod netip.Addr) (string, func(), error) {
 	return c.id, p.giveBack(&c.dials), nil
 }
 
-// forwarder admits a connection from source to a destination of the platform's
-// storage and returns the names it may ask for there. ok is false for a
-// destination that is none.
-func (p *Program) forwarder(source netip.Addr, destination netip.AddrPort) (names []string, done func(), ok bool, err error) {
+func (p *Program) admitForward(source netip.Addr, destination netip.AddrPort) (names []string, done func(), ok bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c := p.sources[source]

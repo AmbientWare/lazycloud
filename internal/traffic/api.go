@@ -24,6 +24,7 @@ const (
 // APIRelay carries one container's API calls to the server, each under the
 // container's id.
 type APIRelay struct {
+	hostproto.UnimplementedContainerTrafficServer
 	container string
 	server    hostproto.HostServiceClient
 	trace     func(ctx context.Context, task string) context.Context
@@ -40,7 +41,6 @@ func NewAPIRelay(container string, server hostproto.HostServiceClient, trace fun
 // Wait returns once every call that has ended left nothing behind.
 func (r *APIRelay) Wait() { r.senders.Wait() }
 
-// API carries one call, whose server stream it is.
 func (r *APIRelay) API(stream grpc.BidiStreamingServer[hostproto.APIRequest, hostproto.APIResponse]) error {
 	select {
 	case r.calls <- struct{}{}:
@@ -111,17 +111,10 @@ func taskOf(head *hostproto.APIRequestHead) string {
 	return ""
 }
 
-// containerServer serves ContainerTraffic to one container.
 type containerServer struct {
-	hostproto.UnimplementedContainerTrafficServer
 	relay  *APIRelay
 	server *grpc.Server
 	done   chan struct{}
-}
-
-// API implements ContainerTraffic.
-func (s *containerServer) API(stream grpc.BidiStreamingServer[hostproto.APIRequest, hostproto.APIResponse]) error {
-	return s.relay.API(stream)
 }
 
 func (p *Program) serveContainer(ctx context.Context, c *container) (*containerServer, error) {
@@ -138,7 +131,7 @@ func (p *Program) serveContainer(ctx context.Context, c *container) (*containerS
 		),
 		done: make(chan struct{}),
 	}
-	hostproto.RegisterContainerTrafficServer(s.server, s)
+	hostproto.RegisterContainerTrafficServer(s.server, s.relay)
 	p.work.Go(func() {
 		defer close(s.done)
 		_ = s.server.Serve(listener)
@@ -151,7 +144,6 @@ func (s *containerServer) stop() {
 	s.ended()
 }
 
-// finish takes no further call and waits for those it has.
 func (s *containerServer) finish() {
 	s.server.GracefulStop()
 	s.ended()

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
@@ -17,36 +16,20 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
-// call makes a container's API call and returns once server has it.
 func call(t *testing.T, server *traffictest.API, dir, container string) grpc.BidiStreamingClient[hostproto.APIRequest, hostproto.APIResponse] {
 	t.Helper()
-	conn, err := grpc.NewClient("unix:"+filepath.Join(dir, traffic.APISocket), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	stream, err := hostproto.NewContainerTrafficClient(conn).API(t.Context())
+	stream, err := hostproto.NewContainerTrafficClient(testkit.DialUnix(t, filepath.Join(dir, traffic.APISocket))).API(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := stream.Send(&hostproto.APIRequest{Head: &hostproto.APIRequestHead{Method: http.MethodGet, Target: "/v1/x"}}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case head := <-server.Asked:
-		if head.GetContainerId() != container {
-			t.Fatalf("the server was asked for container %q; want %q", head.GetContainerId(), container)
-		}
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("the container's API call did not reach the server")
+	head := testkit.Receive(t, "the container's API call reaches the server", server.Asked)
+	if head.GetContainerId() != container {
+		t.Fatalf("the server was asked for container %q; want %q", head.GetContainerId(), container)
 	}
 	return stream
-}
-
-func get(container string) *hostproto.RequestHead {
-	return &hostproto.RequestHead{ContainerId: container, Kind: &hostproto.RequestHead_Http{Http: &hostproto.HttpRequest{
-		Method: http.MethodGet, Uri: "/", Host: "app.example",
-	}}}
 }
 
 func TestAProgramThatIsReplacedFinishesWhatItHoldsWhileTheNextTakesWhatIsNew(t *testing.T) {
@@ -66,7 +49,7 @@ func TestAProgramThatIsReplacedFinishesWhatItHoldsWhileTheNextTakesWhatIsNew(t *
 		api     grpc.BidiStreamingClient[hostproto.APIRequest, hostproto.APIResponse]
 	}
 	hold := func() held {
-		request := host.Edge.Assign(t, get(host.Container))
+		request := host.Edge.Assign(t, traffictest.HTTP(host.Container, http.MethodGet, "/"))
 		request.SendBody(t, nil)
 		<-asked
 		return held{request: request, api: call(t, server, dir, host.Container)}
@@ -82,6 +65,7 @@ func TestAProgramThatIsReplacedFinishesWhatItHoldsWhileTheNextTakesWhatIsNew(t *
 	replaced.Superseded, replaced.Finish = true, true
 	host.Program.Tell(t, replaced)
 
+	host.Program.Await(t, "another serves the API sockets for good", (*hostproto.TrafficReport).GetSuperseded)
 	host.Program.Await(t, "it takes no more requests", func(r *hostproto.TrafficReport) bool { return !r.GetListening() })
 	after := hold()
 	testkit.Eventually(t, "the host takes another pod connection", func() bool {
@@ -106,11 +90,7 @@ func TestAProgramThatIsReplacedFinishesWhatItHoldsWhileTheNextTakesWhatIsNew(t *
 	}
 	traffictest.Echoed(t, pod, "after")
 	_ = pod.Close()
-	select {
-	case <-host.Program.Ended:
-	case <-time.After(testkit.WaitLimit):
-		t.Fatal("the replaced program still runs after everything it held ended")
-	}
+	testkit.Receive(t, "the replaced program ends once everything it held has", host.Program.Ended)
 }
 
 func TestAnAgentThatRestartsCutsNothingAndWhatItDoesNotKnowYetHolds(t *testing.T) {
@@ -147,7 +127,7 @@ func TestAProgramTakesNoRequestBeforeItKnowsWhatRuns(t *testing.T) {
 	traffictest.Start(t, h.config, os.Stderr).Tell(t, running(id))
 	next := traffictest.Start(t, h.config, os.Stderr)
 	for sent := range 100 {
-		if got := h.edge.Send(t, get(id), ""); got.Status != http.StatusOK {
+		if got := h.edge.Send(t, traffictest.HTTP(id, http.MethodGet, "/"), ""); got.Status != http.StatusOK {
 			t.Fatalf("request %d beside a program that was told nothing yet was answered %+v", sent, got)
 		}
 	}

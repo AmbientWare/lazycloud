@@ -27,7 +27,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 )
 
-// MaxMessageBytes bounds one message to or from the server.
 const MaxMessageBytes = 512 << 20
 
 const (
@@ -36,12 +35,11 @@ const (
 	stableConnection    = time.Minute
 )
 
-// ErrPlaintextRemote refuses a plaintext connection to a server that is not
+// errPlaintextRemote refuses a plaintext connection to a server that is not
 // on this host: host tokens and workload data would cross the network in
 // the clear.
-var ErrPlaintextRemote = errors.New("plaintext is only allowed to a loopback server; use TLS")
+var errPlaintextRemote = errors.New("plaintext is only allowed to a loopback server; use TLS")
 
-// Server is the control plane as a host dials it.
 type Server struct {
 	// Address is host:port. It is dialed with TLS and its certificate
 	// verified against the system roots and CA, a PEM bundle, when set.
@@ -54,7 +52,7 @@ type Server struct {
 func (s Server) transport() (credentials.TransportCredentials, error) {
 	if s.Plaintext {
 		if !hostproto.LoopbackAddress(s.Address) {
-			return nil, fmt.Errorf("server %s: %w", s.Address, ErrPlaintextRemote)
+			return nil, fmt.Errorf("server %s: %w", s.Address, errPlaintextRemote)
 		}
 		return insecure.NewCredentials(), nil
 	}
@@ -106,7 +104,6 @@ func (s Server) Dial(token string, tracing *telemetry.Telemetry, extra ...grpc.D
 	return conn, nil
 }
 
-// Conns are the connections to the server that one program holds.
 type Conns struct {
 	server  Server
 	token   string
@@ -120,7 +117,6 @@ func NewConns(server Server, token string, tracing *telemetry.Telemetry) *Conns 
 	return &Conns{server: server, token: token, tracing: tracing, sockets: sockets{open: map[*socket]struct{}{}}}
 }
 
-// Dial adds a connection. The program dials every one before it calls Redial.
 func (c *Conns) Dial() (*grpc.ClientConn, error) {
 	conn, err := c.server.Dial(c.token, c.tracing, grpc.WithContextDialer(c.sockets.dial))
 	if err != nil {
@@ -130,7 +126,6 @@ func (c *Conns) Dial() (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// Close closes every connection.
 func (c *Conns) Close() {
 	for _, conn := range c.conns {
 		_ = conn.Close()

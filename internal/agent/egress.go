@@ -73,7 +73,8 @@ func privateDestinations(bridges []containerBridge) ([]netip.Prefix, error) {
 // Traffic the host routes for a container passes the forward hook before
 // Docker masquerades it, so its source is still the container's address.
 // What a container sends the host itself does not pass it: pod connections,
-// the edge's tunnels, and what the agent carries to the platform's storage.
+// the edge's tunnels, and what the traffic
+// program carries to the platform's storage.
 func (f *bridgeFilter) queueEgressCount(conn *nftables.Conn, table *nftables.Table, private []netip.Prefix) error {
 	counted := &nftables.Set{
 		Table: table, Name: "egress", ID: egressCounterSetID,

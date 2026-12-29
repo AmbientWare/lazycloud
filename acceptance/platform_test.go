@@ -72,6 +72,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/storage/storagetest"
 	"github.com/AmbientWare/lazycloud/internal/telemetry"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
 const pythonVersion = "3.12"
@@ -596,6 +597,9 @@ func (p *platform) removeContainers() {
 		return
 	}
 	defer func() { _ = docker.Close() }()
+	if err := traffictest.Kill(context.Background(), p.socketDir); err != nil {
+		p.t.Error(err)
+	}
 	if err := agenttest.RemoveContainers(context.Background(), docker, imagefstest.Label+"="+p.t.Name(), p.dirs); err != nil {
 		p.t.Error(err)
 	}

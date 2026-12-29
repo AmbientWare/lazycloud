@@ -11,7 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// SleepThreshold is the shortest gap that counts as a sleep.
 const SleepThreshold = time.Second
 
 const clockJumpHorizon = 10 * 365 * 24 * time.Hour
@@ -33,7 +32,6 @@ type kernelClock struct {
 	timer *os.File
 }
 
-// OpenKernelClock opens this machine's clock.
 func OpenKernelClock() (Clock, error) {
 	fd, err := unix.TimerfdCreate(unix.CLOCK_REALTIME, unix.TFD_NONBLOCK|unix.TFD_CLOEXEC)
 	if err != nil {

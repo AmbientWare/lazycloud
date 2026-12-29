@@ -150,8 +150,9 @@ func (a *Agent) newContainer(id, handler string, slots int, httpServing *hostpro
 	}
 	c.firstServed = make(chan struct{})
 	c.served = sync.OnceFunc(func() { close(c.firstServed) })
-	c.control = traffic.SocketTransport(c.dialer(traffic.ControlSocket))
-	c.ports = traffic.PortTransport(c.dialer(traffic.ControlSocket))
+	controlSocket := traffic.DialSupervisor(filepath.Join(c.linkDir(), traffic.ControlSocket), c.awaitSupervisor)
+	c.control = traffic.SocketTransport(controlSocket)
+	c.ports = traffic.PortTransport(controlSocket)
 	c.work, c.cancelWork = context.WithCancel(a.ctx)
 	c.claims, c.cancelClaims = context.WithCancel(c.work)
 	c.logs = containerLogs(a.payload, id, c.log)
@@ -1012,7 +1013,7 @@ func (c *container) runClaimed(task *hostproto.ClaimedTask) (traced bool) {
 		c.log.Info("dropping claimed attempt that was already cancelled", "attempt_id", attempt)
 		return false
 	}
-	ctx, span := telemetry.StartIn(c.work, c.a.tracer(), task.GetTraceparent(), "attempt", trace.WithAttributes( // Completion or cancel ends it.
+	ctx, span := telemetry.StartIn(c.work, c.a.tracer(), task.GetTraceparent(), "attempt", trace.WithAttributes(
 		telemetry.Task(task.GetTaskId()), attribute.String("lazycloud."+telemetry.KeyAttempt, attempt),
 		telemetry.Container(c.id), telemetry.Host(c.a.identity.HostID)))
 	c.traces[attempt] = attemptTrace{task: task.GetTaskId(), span: span, traceparent: telemetry.StoredTraceParent(ctx)}

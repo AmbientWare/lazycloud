@@ -40,7 +40,6 @@ func run() int {
 		return 1
 	}
 	defer func() { _ = tel.Shutdown(context.WithoutCancel(ctx)) }()
-	// The agent waits for the end of standard output.
 	ready := func() { _ = os.Stdout.Close() }
 	if err := traffic.Run(ctx, cfg, logger.With("build", cfg.Build), tel, ready); err != nil {
 		logger.Error("the traffic program failed", "error", err)

@@ -213,7 +213,7 @@ func (f *httpFront) close() error {
 
 func (f *httpFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// An answer does not wait for the request's body: a refusal goes back
-	// while the agent still holds it, the workload may answer before it
+	// while the host still holds it, the workload may answer before it
 	// read it all, and a streamed body arrives while the answer goes back.
 	rc := http.NewResponseController(w)
 	_ = rc.EnableFullDuplex()
@@ -247,7 +247,7 @@ func admittedOnceWorkerConnects(w http.ResponseWriter, r *http.Request) *http.Re
 	return r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: workerConnected}))
 }
 
-// requestBody is the agent's request body as the proxy reads it. A read
+// requestBody is the host's request body as the proxy reads it. A read
 // may block on a client that stopped sending after the workload answered,
 // and holds the server's body lock while it does; closing the body before
 // its end sets a read deadline in the past, which ends that read, rather

@@ -81,17 +81,21 @@ type bridgeFilter struct {
 
 	table      *nftables.Table
 	pods       *nftables.Set
-	held       map[podPair]struct{}
 	storage    *nftables.Set
-	forwarded  map[storageForward]struct{}
 	containers *nftables.Set
-	kept       map[netip.Addr]struct{}
+	hardware   *nftables.Set
+	held       bridgeElements
+	unreached  *nftables.Chain
+	egress     egressCounters
+}
+
+type bridgeElements struct {
+	pods       map[podPair]struct{}
+	storage    map[storageForward]struct{}
+	containers map[netip.Addr]struct{}
 	// Over IPv6 a container also sends from a link-local address Docker does
 	// not report, so it is known there by its interface's hardware address.
-	hardware  *nftables.Set
-	framed    map[hardwareAddress]struct{}
-	unreached *nftables.Chain
-	egress    egressCounters
+	hardware map[hardwareAddress]struct{}
 }
 
 // bridgeTableFamilies are the families an agent's tables are in. A kernel
@@ -119,7 +123,7 @@ func installBridgeFilter(host string, workloads containerBridge, builds []contai
 	name := fmt.Sprintf("%s%d-%d-%s-%s", hostproto.BridgeTablePrefix, os.Getpid(), started, uuid.NewString()[:8], host)
 	f := newBridgeFilter(name, workloads, builds, port, fleet)
 	f.host = host
-	return f, f.install()
+	return f, f.install(port)
 }
 
 func probeBridgeFilter(name string, workloads containerBridge) error {
@@ -128,7 +132,7 @@ func probeBridgeFilter(name string, workloads containerBridge) error {
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	if err := f.queue(conn); err != nil {
+	if err := f.queue(conn, f.port); err != nil {
 		return err
 	}
 	for _, family := range f.families {
@@ -140,19 +144,23 @@ func probeBridgeFilter(name string, workloads containerBridge) error {
 	return nil
 }
 
-func (f *bridgeFilter) install() error {
+// install replaces the table in one batch, its addresses included, so a
+// container is held to the bridge throughout.
+func (f *bridgeFilter) install(port uint16) error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	if err := f.queue(conn); err != nil {
+	if err := f.queue(conn, port); err != nil {
+		return err
+	}
+	if _, err := f.queueElements(conn, bridgeElements{}, f.held); err != nil {
 		return err
 	}
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("install the bridge table: %w", err)
 	}
-	f.held, f.kept, f.framed = map[podPair]struct{}{}, map[netip.Addr]struct{}{}, map[hardwareAddress]struct{}{}
-	f.forwarded = map[storageForward]struct{}{}
+	f.port = port
 	f.egress.mu.Lock()
 	f.egress.counting = map[string]egressCounter{}
 	f.egress.mu.Unlock()
@@ -170,7 +178,7 @@ func (f *bridgeFilter) restore() (bool, error) {
 			return false, fmt.Errorf("list netfilter tables: %w", err)
 		}
 		if !slices.ContainsFunc(tables, func(table *nftables.Table) bool { return table.Name == f.name }) {
-			return true, f.install()
+			return true, f.install(f.port)
 		}
 	}
 	return false, nil
@@ -198,7 +206,7 @@ func (f *bridgeFilter) clear(conn *nftables.Conn) {
 	}
 }
 
-func (f *bridgeFilter) queue(conn *nftables.Conn) error {
+func (f *bridgeFilter) queue(conn *nftables.Conn, port uint16) error {
 	f.clear(conn)
 	workloads, builds := f.workloads, f.builds
 	table := conn.AddTable(f.table)
@@ -238,7 +246,7 @@ func (f *bridgeFilter) queue(conn *nftables.Conn) error {
 	// and are read as one key.
 	addresses := &expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: ipv4SourceOffset, Len: 8}
 	toListener := []expr.Any{
-		&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(f.port)},
+		&expr.Immediate{Register: 1, Data: binaryutil.BigEndian.PutUint16(port)},
 		&expr.Redir{RegisterProtoMin: 1, RegisterProtoMax: 1, Flags: unix.NF_NAT_RANGE_PROTO_SPECIFIED},
 	}
 	rule(redirect, from(workloads.device), tcp, []expr.Any{
@@ -454,37 +462,42 @@ func in(offset uint32, subnet netip.Prefix) []expr.Any {
 	}
 }
 
-func (f *bridgeFilter) redirect(pods map[podPair]struct{}, storage map[storageForward]struct{}, containers map[netip.Addr]struct{}, hardware map[hardwareAddress]struct{}) error {
+func (f *bridgeFilter) redirect(now bridgeElements) error {
 	conn, err := nftables.New()
 	if err != nil {
 		return fmt.Errorf("open netfilter: %w", err)
 	}
-	changed, err := replaceElements(conn, f.pods, f.held, pods, podPair.key)
-	if err != nil {
+	changed, err := f.queueElements(conn, f.held, now)
+	if err != nil || !changed {
 		return err
-	}
-	forwarded, err := replaceElements(conn, f.storage, f.forwarded, storage, storageForward.key)
-	if err != nil {
-		return err
-	}
-	kept, err := replaceElements(conn, f.containers, f.kept, containers, netip.Addr.AsSlice)
-	if err != nil {
-		return err
-	}
-	framed := false
-	if f.hardware != nil {
-		if framed, err = replaceElements(conn, f.hardware, f.framed, hardware, hardwareAddress.key); err != nil {
-			return err
-		}
-	}
-	if !changed && !forwarded && !kept && !framed {
-		return nil
 	}
 	if err := conn.Flush(); err != nil {
 		return fmt.Errorf("update the bridge table's addresses: %w", err)
 	}
-	f.held, f.forwarded, f.kept, f.framed = pods, storage, containers, hardware
+	f.held = now
 	return nil
+}
+
+func (f *bridgeFilter) queueElements(conn *nftables.Conn, before, now bridgeElements) (bool, error) {
+	pods, err := replaceElements(conn, f.pods, before.pods, now.pods, podPair.key)
+	if err != nil {
+		return false, err
+	}
+	storage, err := replaceElements(conn, f.storage, before.storage, now.storage, storageForward.key)
+	if err != nil {
+		return false, err
+	}
+	containers, err := replaceElements(conn, f.containers, before.containers, now.containers, netip.Addr.AsSlice)
+	if err != nil {
+		return false, err
+	}
+	hardware := false
+	if f.hardware != nil {
+		if hardware, err = replaceElements(conn, f.hardware, before.hardware, now.hardware, hardwareAddress.key); err != nil {
+			return false, err
+		}
+	}
+	return pods || storage || containers || hardware, nil
 }
 
 func replaceElements[K comparable](conn *nftables.Conn, set *nftables.Set, before, now map[K]struct{}, key func(K) []byte) (bool, error) {

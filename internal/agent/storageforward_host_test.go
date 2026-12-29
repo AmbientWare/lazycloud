@@ -176,6 +176,12 @@ print("platform at", socket.gethostbyname("platform.store.test"), flush=True)
 print("platform stored", put("platform.store.test", "platform.store.test"), flush=True)
 print("workspace stored", put("workspace.store.test", "workspace.store.test"), flush=True)
 print("customer through the forward", put(os.environ["FORWARD_ADDRESS"], "customer.store.test"), flush=True)
+with socket.create_connection((os.environ["FORWARD_ADDRESS"], port), timeout=10) as plain:
+    plain.sendall(b"PUT /object HTTP/1.1\r\nHost: platform.store.test\r\nContent-Length: 0\r\n\r\n")
+    try:
+        print("a connection that names no host got", plain.recv(1), flush=True)
+    except OSError:
+        pass
 udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 for _ in range(10):
     udp.sendto(b"x" * 1000, (os.environ["STORE_ADDRESS"], 9))

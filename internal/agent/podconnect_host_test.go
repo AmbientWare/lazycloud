@@ -29,6 +29,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/supervisor/supervisortest"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
+	"github.com/AmbientWare/lazycloud/internal/traffic"
 	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
@@ -138,7 +139,7 @@ func TestAContainersConnectionReachesAPodOnAnotherHost(t *testing.T) {
 		}},
 		"through the server when the pod's host presents another certificate": {relays: 1, route: func(t *testing.T, h *traffictest.PodHost) *hostproto.PodRoute {
 			route := h.Route()
-			another, err := newPodIdentity()
+			another, err := traffic.NewPodIdentity()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -538,6 +539,7 @@ func TestAnAgentReplacesTheTableOfOneThatIsGoneAndLeavesItsOwnWhileContainersRun
 	e := newEnv(t)
 	agent := e.startAgent()
 	session := e.session()
+	session.send(t, podNames(nil))
 	testkit.Eventually(t, "the table whose agent is gone goes once the next agent has adopted its containers", func() bool {
 		return !slices.Contains(bridgeTables(t, nftables.TableFamilyIPv4, hostproto.BridgeTablePrefix), stale)
 	})

@@ -1,5 +1,5 @@
 // Package testkit gives tests short socket directories, certificates, static
-// builds, HTTP reads and waits on expected state.
+// builds, HTTP reads, gRPC clients and waits on expected state.
 package testkit
 
 import (
@@ -25,6 +25,8 @@ import (
 	"time"
 
 	memregistry "github.com/google/go-containerregistry/pkg/registry"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // WaitLimit bounds a test's wait on expected state, far above any real wait.
@@ -142,6 +144,30 @@ func Get(t testing.TB, url string, header http.Header) (int, []byte, http.Header
 		t.Fatal(err)
 	}
 	return resp.StatusCode, body, resp.Header
+}
+
+// Receive returns the next value of c, or the zero value once c is closed, and
+// fails t when neither comes within a limit far above any real wait.
+func Receive[T any](t testing.TB, what string, c <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(WaitLimit):
+		t.Fatalf("timed out waiting until %s", what)
+		panic("unreachable")
+	}
+}
+
+// DialUnix is a gRPC client of what serves socket, closed with t.
+func DialUnix(t testing.TB, socket string) *grpc.ClientConn {
+	t.Helper()
+	conn, err := grpc.NewClient("unix:"+socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
 }
 
 // Eventually fails t unless ok holds within a limit far above any real wait.

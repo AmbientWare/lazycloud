@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -32,13 +33,8 @@ import (
 const (
 	trafficReportTimeout = 10 * time.Second
 	trafficReapInterval  = 10 * time.Second
-	trafficRetryFirst    = 100 * time.Millisecond
-	trafficRetryLimit    = 5 * time.Second
 )
 
-// trafficLink starts the host's traffic program and directs it. One that an
-// earlier agent started with the same build and configuration goes on; any
-// other finishes beside the one that takes over.
 type trafficLink struct {
 	a       *Agent
 	dir     string
@@ -52,7 +48,7 @@ type trafficLink struct {
 	current  *trafficProgram
 	released bool
 	retired  bool
-	ended    map[int]struct{}
+	unreaped map[int]struct{}
 }
 
 type trafficProgram struct {
@@ -67,7 +63,7 @@ func newTrafficLink(a *Agent) *trafficLink {
 		pushing:  make(chan struct{}),
 		changes:  make(chan struct{}),
 		programs: map[*trafficProgram]struct{}{},
-		ended:    map[int]struct{}{},
+		unreaped: map[int]struct{}{},
 	}
 }
 
@@ -75,11 +71,10 @@ func (c Config) server() serverlink.Server {
 	return serverlink.Server{Address: c.Server, CA: c.ServerCA, Plaintext: c.ServerPlaintext}
 }
 
-// configure sets what a program of this release runs with.
-func (t *trafficLink) configure(gateway netip.Addr, podAddress string, identity podIdentity) error {
+func (t *trafficLink) configure(gateway netip.Addr, podAddress string, identity traffic.PodIdentity) error {
 	t.config = traffic.Config{
 		Server: t.a.cfg.server(), HostToken: t.a.identity.HostToken, SocketDir: t.a.cfg.SocketDir,
-		Gateway: gateway, PodAddress: podAddress, Certificate: identity.Certificate, Key: identity.Key,
+		Gateway: gateway, PodAddress: podAddress, PodIdentity: identity,
 	}
 	build, err := trafficBuild(t.a.cfg.TrafficPath, t.config)
 	if err != nil {
@@ -89,8 +84,6 @@ func (t *trafficLink) configure(gateway netip.Addr, podAddress string, identity 
 	return nil
 }
 
-// open returns once a program of this release, with what was configured,
-// carries the host's traffic.
 func (t *trafficLink) open(ctx context.Context) error {
 	if err := os.MkdirAll(t.dir, 0o700); err != nil {
 		return fmt.Errorf("create the traffic program's directory: %w", err)
@@ -142,17 +135,30 @@ func (t *trafficLink) awaitReports(ctx context.Context) error {
 		return true
 	})
 	if errors.Is(err, context.DeadlineExceeded) {
-		t.a.log.Warn("an earlier traffic program does not answer; another takes over")
-		return nil
+		return t.killSilent()
 	}
 	return err
 }
 
-// await returns once held, which reads what mu guards, is true.
-func (t *trafficLink) await(ctx context.Context, held func() bool) error {
+func (t *trafficLink) killSilent() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for p := range t.programs {
+		if p.report != nil {
+			continue
+		}
+		t.a.log.Error("killing an earlier traffic program that does not answer", "pid", p.pid)
+		if err := unix.Kill(p.pid, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
+			return fmt.Errorf("kill a traffic program that does not answer: %w", err)
+		}
+	}
+	return nil
+}
+
+func (t *trafficLink) await(ctx context.Context, holdsLocked func() bool) error {
 	for {
 		t.mu.Lock()
-		done, changes := held(), t.changes
+		done, changes := holdsLocked(), t.changes
 		t.mu.Unlock()
 		if done {
 			return nil
@@ -168,9 +174,8 @@ func (t *trafficLink) await(ctx context.Context, held func() bool) error {
 func (t *trafficLink) ensure(ctx context.Context) error {
 	t.mu.Lock()
 	for p := range t.programs {
-		if t.current == nil && p.report.GetBuild() == t.config.Build && !p.report.GetFinishing() {
-			t.current = p
-			t.changedLocked()
+		if t.current == nil && p.report.GetBuild() == t.config.Build && !p.report.GetFinishing() && !p.report.GetSuperseded() {
+			t.takeOverLocked(p)
 		}
 	}
 	found := t.current != nil || t.retired
@@ -205,14 +210,17 @@ func (t *trafficLink) start(ctx context.Context) error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.current = p
-	t.changedLocked()
+	t.takeOverLocked(p)
 	t.a.log.Info("traffic program started", "build", config.Build, "pid", pid)
 	return nil
 }
 
-// spawn returns once the program serves config.Control or has ended. It
-// outlives this process.
+func (t *trafficLink) takeOverLocked(p *trafficProgram) {
+	t.current = p
+	t.changedLocked()
+	signal(t.a.pods.wake)
+}
+
 func (t *trafficLink) spawn(ctx context.Context, config traffic.Config) (int, error) {
 	input, err := json.Marshal(config)
 	if err != nil {
@@ -234,7 +242,7 @@ func (t *trafficLink) spawn(ctx context.Context, config traffic.Config) (int, er
 	}
 	pid := cmd.Process.Pid
 	t.mu.Lock()
-	t.ended[pid] = struct{}{}
+	t.unreaped[pid] = struct{}{}
 	t.mu.Unlock()
 	_ = cmd.Process.Release()
 	defer func() { _ = ready.Close() }()
@@ -248,9 +256,8 @@ func (t *trafficLink) spawn(ctx context.Context, config traffic.Config) (int, er
 	return pid, nil
 }
 
-// keep starts another program when the current one ended.
 func (t *trafficLink) keep(ctx context.Context) {
-	retry := hostproto.NewBackoff(trafficRetryFirst, trafficRetryLimit)
+	retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 	ticker := time.NewTicker(trafficReapInterval)
 	defer ticker.Stop()
 	for {
@@ -280,15 +287,13 @@ func (t *trafficLink) keep(ctx context.Context) {
 	}
 }
 
-// reap collects the programs that ended and are this process's children, as
-// those an earlier agent started are when it became this one in place.
 func (t *trafficLink) reap() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for pid := range t.ended {
+	for pid := range t.unreaped {
 		var status unix.WaitStatus
 		if reaped, err := unix.Wait4(pid, &status, unix.WNOHANG, nil); reaped == pid || err != nil {
-			delete(t.ended, pid)
+			delete(t.unreaped, pid)
 		}
 	}
 }
@@ -300,7 +305,7 @@ func (t *trafficLink) direct(socket string, pid int) *trafficProgram {
 	t.mu.Unlock()
 	t.a.goOwned(func(ctx context.Context) {
 		defer t.forget(p)
-		retry := hostproto.NewBackoff(trafficRetryFirst, trafficRetryLimit)
+		retry := hostproto.NewBackoff(callRetryFirst, callRetryLimit)
 		for {
 			err := t.attach(ctx, p)
 			if ctx.Err() != nil {
@@ -322,7 +327,7 @@ func (t *trafficLink) forget(p *trafficProgram) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.programs, p)
-	t.ended[p.pid] = struct{}{}
+	t.unreaped[p.pid] = struct{}{}
 	if t.current == p {
 		t.current = nil
 	}
@@ -406,8 +411,6 @@ func (t *trafficLink) reported(p *trafficProgram, report *hostproto.TrafficRepor
 	signal(t.a.pods.used)
 }
 
-// state is what p is told next, or nil with what to wait for when it was
-// told everything.
 func (t *trafficLink) state(p *trafficProgram, sent int64) (*hostproto.TrafficState, <-chan struct{}) {
 	t.mu.Lock()
 	changes, version := t.changes, t.version
@@ -424,23 +427,27 @@ func (t *trafficLink) state(p *trafficProgram, sent int64) (*hostproto.TrafficSt
 }
 
 func (t *trafficLink) containers() []*hostproto.TrafficContainer {
+	var told []*hostproto.TrafficContainer
+	for _, c := range t.a.containersAsAttached() {
+		if state := c.trafficState(); state != nil {
+			told = append(told, state)
+		}
+	}
+	return told
+}
+
+// containersAsAttached orders the containers so that the last of those that
+// had one address has it.
+func (a *Agent) containersAsAttached() []*container {
 	attached := func(c *container) int64 {
 		if network := c.podNetwork.Load(); network != nil {
 			return network.attached
 		}
 		return 0
 	}
-	// The last container told of an address has it.
-	tracked := slices.SortedFunc(slices.Values(t.a.trackedContainers()), func(a, b *container) int {
+	return slices.SortedFunc(slices.Values(a.trackedContainers()), func(a, b *container) int {
 		return cmp.Compare(attached(a), attached(b))
 	})
-	var told []*hostproto.TrafficContainer
-	for _, c := range tracked {
-		if state := c.trafficState(); state != nil {
-			told = append(told, state)
-		}
-	}
-	return told
 }
 
 func (c *container) trafficState() *hostproto.TrafficContainer {
@@ -480,15 +487,12 @@ func (t *trafficLink) notifyLocked() {
 	t.changes = make(chan struct{})
 }
 
-// changed has the programs told what the agent knows now. No container's mu
-// is held in the call.
 func (t *trafficLink) changed() int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.changedLocked()
 }
 
-// apply returns once what the agent knows now holds in every program.
 func (t *trafficLink) apply(ctx context.Context) error {
 	version := t.changed()
 	return t.await(ctx, func() bool {
@@ -504,21 +508,16 @@ func (t *trafficLink) apply(ctx context.Context) error {
 	})
 }
 
-// adopted starts telling the programs what the agent knows. Before it knew
-// every container that runs here, one it left out would be taken for gone.
-func (t *trafficLink) adopted() { close(t.pushing) }
+func (t *trafficLink) startDirecting() { close(t.pushing) }
 
-// release has the other programs finish: nothing is redirected to them any
-// more.
-func (t *trafficLink) release() {
+func (t *trafficLink) finishOthers() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.released = true
 	t.changedLocked()
 }
 
-// retire has every program finish and starts no other.
-func (t *trafficLink) retire(ctx context.Context) error {
+func (t *trafficLink) finishAll(ctx context.Context) error {
 	t.mu.Lock()
 	t.retired = true
 	t.mu.Unlock()
@@ -531,7 +530,11 @@ func (t *trafficLink) port() (uint16, bool) {
 	if t.current == nil {
 		return 0, false
 	}
-	return uint16(t.current.report.GetPort()), true //nolint:gosec // a TCP port
+	port := t.current.report.GetPort()
+	if port < 1 || port > math.MaxUint16 {
+		return 0, false
+	}
+	return uint16(port), true
 }
 
 func (t *trafficLink) podAddress() string {

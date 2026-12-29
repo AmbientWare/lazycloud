@@ -105,7 +105,7 @@ acceptance each take the machine before their first test:
 127.0.0.1:25432 and Garage's S3 API on 127.0.0.1:23900 and on the Docker
 bridge gateway (`LAZYCLOUD_DOCKER_BRIDGE_IP`, 172.17.0.1 by default). The
 platform presigns URLs for the gateway address. A workload container reaches
-no port of its host, so the host's agent carries its connections to that
+no port of its host, so the host's traffic program carries its connections to that
 address and port.
 `docker compose run --rm object-store-bootstrap` creates the `lazycloud` and
 `lazycloud-layers` buckets and the development key. Both steps are idempotent.
@@ -122,4 +122,4 @@ OTLP/gRPC to `LAZYCLOUD_OTLP_ENDPOINT` (`LAZYCLOUD_OTLP_INSECURE=true` for a
 local collector). Both are off by default. `LAZYCLOUD_LOG_FORMAT` picks `text` or `json` logs.
 
 run.sh sends traces to the `jaeger` service at http://127.0.0.1:16686; the VM's
-agent and snapshotter send theirs through the server, as fleet hosts do.
+agent, traffic program and snapshotter send theirs through the server, as fleet hosts do.

@@ -76,9 +76,6 @@ start() {
   go build -o bin/lazycloud-traffic ./cmd/traffic
 
   bin/server migrate
-  # This tree's agent, traffic program, snapshotter and managed runtime are
-  # the release the host VM and joined machines install and update to; a
-  # stale runtime silently lacks newer runner features.
   digest=$({
     sha256sum bin/agent bin/lazycloud-snapshotter bin/lazycloud-traffic
     find -L python/lazycloud/src python/runner/src uv.lock -type f -not -path '*/__pycache__/*' -print0 | sort -z | xargs -0 sha256sum

@@ -23,7 +23,7 @@ const (
 
 // TrafficState is everything the program knows from the agent. What an agent
 // that has just started does not know yet is absent, and what the program was
-// last told holds.
+// last told holds, but for a task's trace.
 type TrafficState struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Rises with each state of an Attach and is never 0.
@@ -31,7 +31,8 @@ type TrafficState struct {
 	// Every container that runs on the host. One that is missing is gone.
 	Containers []*TrafficContainer `protobuf:"bytes,2,rep,name=containers,proto3" json:"containers,omitempty"`
 	Networks   *InternalNetworks   `protobuf:"bytes,3,opt,name=networks,proto3" json:"networks,omitempty"`
-	// Take nothing new, end once everything open has ended.
+	// Take no request, API call or connection from another host, and end once
+	// everything open has ended.
 	Finish bool `protobuf:"varint,4,opt,name=finish,proto3" json:"finish,omitempty"`
 	// Another program serves the containers' API sockets.
 	Superseded    bool `protobuf:"varint,5,opt,name=superseded,proto3" json:"superseded,omitempty"`
@@ -222,8 +223,10 @@ type TrafficReport struct {
 	// The containers with a pod connection open.
 	UsedPods []string `protobuf:"bytes,6,rep,name=used_pods,json=usedPods,proto3" json:"used_pods,omitempty"`
 	// The containers that have served a request or a pod connection.
-	Served        []string `protobuf:"bytes,7,rep,name=served,proto3" json:"served,omitempty"`
-	Finishing     bool     `protobuf:"varint,8,opt,name=finishing,proto3" json:"finishing,omitempty"`
+	Served    []string `protobuf:"bytes,7,rep,name=served,proto3" json:"served,omitempty"`
+	Finishing bool     `protobuf:"varint,8,opt,name=finishing,proto3" json:"finishing,omitempty"`
+	// Another program serves the containers' API sockets, for good.
+	Superseded    bool `protobuf:"varint,9,opt,name=superseded,proto3" json:"superseded,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -314,6 +317,13 @@ func (x *TrafficReport) GetFinishing() bool {
 	return false
 }
 
+func (x *TrafficReport) GetSuperseded() bool {
+	if x != nil {
+		return x.Superseded
+	}
+	return false
+}
+
 var File_host_v1_traffic_proto protoreflect.FileDescriptor
 
 const file_host_v1_traffic_proto_rawDesc = "" +
@@ -342,7 +352,7 @@ const file_host_v1_traffic_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\n" +
 	"\n" +
 	"\b_addressB\t\n" +
-	"\a_admits\"\xe5\x01\n" +
+	"\a_admits\"\x85\x02\n" +
 	"\rTrafficReport\x12\x14\n" +
 	"\x05build\x18\x01 \x01(\tR\x05build\x12\x18\n" +
 	"\aapplied\x18\x02 \x01(\x03R\aapplied\x12\x12\n" +
@@ -352,7 +362,10 @@ const file_host_v1_traffic_proto_rawDesc = "" +
 	"\tlistening\x18\x05 \x01(\bR\tlistening\x12\x1b\n" +
 	"\tused_pods\x18\x06 \x03(\tR\busedPods\x12\x16\n" +
 	"\x06served\x18\a \x03(\tR\x06served\x12\x1c\n" +
-	"\tfinishing\x18\b \x01(\bR\tfinishing2a\n" +
+	"\tfinishing\x18\b \x01(\bR\tfinishing\x12\x1e\n" +
+	"\n" +
+	"superseded\x18\t \x01(\bR\n" +
+	"superseded2a\n" +
 	"\x0eTrafficControl\x12O\n" +
 	"\x06Attach\x12\x1f.lazycloud.host.v1.TrafficState\x1a .lazycloud.host.v1.TrafficReport(\x010\x01B5Z3github.com/AmbientWare/lazycloud/internal/hostprotob\x06proto3"
 

@@ -14,7 +14,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// With several servers a request may reach an edge without the agent's
+// With several servers a request may reach an edge without the host's
 // data connection; it relays the request to the edge that has it. Through
 // the relay a request answers, an event stream streams, a WebSocket
 // upgrades and echoes, and a response that breaks off ends the relayed

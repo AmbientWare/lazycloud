@@ -173,7 +173,7 @@ type PodConnectUp_Connect struct {
 }
 
 type PodConnectUp_Relay struct {
-	// The agent could not reach the route's host. The edge opens the pod
+	// The calling host could not reach the route's host. The edge opens the pod
 	// port and data follows in both directions.
 	Relay *PodRelay `protobuf:"bytes,2,opt,name=relay,proto3,oneof"`
 }
@@ -396,15 +396,15 @@ type PodRoute struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The pod container that takes the connection.
 	ContainerId string `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
-	// Where the agent of that container's host accepts pod connections, as
+	// Where that container's host accepts pod connections, as
 	// host:port. Empty when the calling host cannot reach it, which leaves
 	// only relay.
 	Address string `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
-	// The certificate that agent presents, in DER. The caller trusts it
+	// The certificate that host presents, in DER. The caller trusts it
 	// alone.
 	Certificate []byte `protobuf:"bytes,3,opt,name=certificate,proto3" json:"certificate,omitempty"`
 	// Admits one connection to container_id on the port, for a short time;
-	// InternalNetworks carries the key that agent checks it with.
+	// InternalNetworks carries the key that host checks it with.
 	Ticket        []byte `protobuf:"bytes,4,opt,name=ticket,proto3" json:"ticket,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -470,8 +470,8 @@ func (x *PodRoute) GetTicket() []byte {
 
 type ListenRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The agent answers a held request with admitted or a refusal before the
-	// request body is sent. An agent from before this field leaves it false
+	// The host answers a held request with admitted or a refusal before the
+	// request body is sent. A host from before this field leaves it false
 	// and is sent every body with its head.
 	Admits bool `protobuf:"varint,1,opt,name=admits,proto3" json:"admits,omitempty"`
 	// Names this Listen among the host's. Forward streams carry it.
@@ -569,8 +569,8 @@ func (x *ListenEvent) GetStreams() int32 {
 	return 0
 }
 
-// ForwardDown flows from the edge to the agent: a head, then body chunks,
-// then end. The body of a held request follows only after the agent answers
+// ForwardDown flows from the edge to the host: a head, then body chunks,
+// then end. The body of a held request follows only after the host answers
 // admitted. After a 101 response, data is raw bytes from the client.
 type ForwardDown struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -675,9 +675,9 @@ func (*ForwardDown_End) isForwardDown_Body() {}
 type RequestHead struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
-	// The edge holds this HTTP request's body until the agent answers
+	// The edge holds this HTTP request's body until the host answers
 	// admitted, so a request the container refuses is still whole and waits
-	// for another. Set only for an agent whose Listen said it admits, and
+	// for another. Set only for a host whose Listen said it admits, and
 	// only when there is a body.
 	Held bool `protobuf:"varint,4,opt,name=held,proto3" json:"held,omitempty"`
 	// Types that are valid to be assigned to Kind:
@@ -1004,7 +1004,7 @@ func (*End) Descriptor() ([]byte, []int) {
 	return file_host_v1_data_proto_rawDescGZIP(), []int{12}
 }
 
-// ForwardUp flows from the agent to the edge: a head or an error, then body
+// ForwardUp flows from the host to the edge: a head or an error, then body
 // chunks, then end. For a held request, admitted comes first unless the
 // container refuses the request.
 type ForwardUp struct {
@@ -1139,7 +1139,7 @@ func (*ForwardUp_Admitted) isForwardUp_Body() {}
 
 // Admitted tells the edge to send the held request's body: a worker of the
 // container has the request and will not refuse it. A container whose
-// supervisor is from before admission cannot say so; the agent answers
+// supervisor is from before admission cannot say so; the host answers
 // admitted for it at once, and it may still refuse the request.
 type Admitted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`

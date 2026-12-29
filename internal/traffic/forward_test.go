@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"google.golang.org/grpc"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
 	"github.com/AmbientWare/lazycloud/internal/supervisor"
@@ -24,7 +23,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
-// host is a machine whose containers' supervisors the test plays.
 type host struct {
 	edge   *traffictest.Edge
 	server *traffictest.API
@@ -34,20 +32,12 @@ type host struct {
 func newHost(t *testing.T) *host {
 	t.Helper()
 	h := &host{edge: traffictest.NewEdge(), server: traffictest.NewAPI()}
-	listener := testkit.Listen(t)
-	server := grpc.NewServer()
-	h.edge.Register(server)
-	h.server.Register(server)
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	h.config = traffictest.Config(t, listener.Addr().String())
+	h.config = traffictest.Config(t, h.edge.Register, h.server.Register)
 	return h
 }
 
 func (h *host) dir(container string) string { return filepath.Join(h.config.SocketDir, container) }
 
-// serving is a host whose one container's supervisor answers socket with
-// handler.
 func serving(t *testing.T, socket string, handler http.HandlerFunc) (*traffictest.Edge, string) {
 	t.Helper()
 	h := newHost(t)
@@ -206,8 +196,6 @@ func TestSupervisorSocketsAreNeverReachedThroughALink(t *testing.T) {
 	}
 }
 
-// front is a supervisor that says when a worker has a request, or with
-// beforeAdmission one from before that.
 func front(beforeAdmission bool) (handler http.HandlerFunc, full *atomic.Bool, asked *atomic.Int64) {
 	full, asked = &atomic.Bool{}, &atomic.Int64{}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -231,10 +219,9 @@ func front(beforeAdmission bool) (handler http.HandlerFunc, full *atomic.Bool, a
 const postedBytes = 256 << 10
 
 func post(container string, held bool) *hostproto.RequestHead {
-	return &hostproto.RequestHead{ContainerId: container, Held: held, Kind: &hostproto.RequestHead_Http{Http: &hostproto.HttpRequest{
-		Method: http.MethodPost, Uri: "/upload", Host: "app.example",
-		Headers: []*hostproto.Header{{Name: "Content-Length", Value: strconv.Itoa(postedBytes)}},
-	}}}
+	head := traffictest.HTTP(container, http.MethodPost, "/upload", &hostproto.Header{Name: "Content-Length", Value: strconv.Itoa(postedBytes)})
+	head.Held = held
+	return head
 }
 
 func admitting(container string, admits bool) *hostproto.TrafficState {

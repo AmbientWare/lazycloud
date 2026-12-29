@@ -47,30 +47,10 @@ func (q *Queries) ForgetExpiredEdges(ctx context.Context) error {
 	return err
 }
 
-const hostEdge = `-- name: HostEdge :one
-select e.id, e.relay_address, l.admits
-from host_data_links l
-join edges e on e.id = l.edge_id
-where l.host_id = $1 and e.expires_at > now()
-`
-
-type HostEdgeRow struct {
-	ID           uuid.UUID
-	RelayAddress string
-	Admits       bool
-}
-
-func (q *Queries) HostEdge(ctx context.Context, hostID uuid.UUID) (HostEdgeRow, error) {
-	row := q.db.QueryRow(ctx, hostEdge, hostID)
-	var i HostEdgeRow
-	err := row.Scan(&i.ID, &i.RelayAddress, &i.Admits)
-	return i, err
-}
-
 const linkHost = `-- name: LinkHost :exec
 insert into host_data_links (host_id, edge_id, admits)
 select id, $1, $2 from hosts where id = $3
-on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now()
+on conflict (host_id, edge_id) do update set admits = excluded.admits, linked_at = now()
 `
 
 type LinkHostParams struct {
@@ -79,10 +59,35 @@ type LinkHostParams struct {
 	HostID uuid.UUID
 }
 
-// Records that the host's newest Listen call is at this edge.
 func (q *Queries) LinkHost(ctx context.Context, arg LinkHostParams) error {
 	_, err := q.db.Exec(ctx, linkHost, arg.EdgeID, arg.Admits, arg.HostID)
 	return err
+}
+
+const otherHostEdge = `-- name: OtherHostEdge :one
+select e.relay_address, l.admits
+from host_data_links l
+join edges e on e.id = l.edge_id
+where l.host_id = $1 and l.edge_id <> $2 and e.expires_at > now()
+order by l.linked_at desc
+limit 1
+`
+
+type OtherHostEdgeParams struct {
+	HostID uuid.UUID
+	EdgeID uuid.UUID
+}
+
+type OtherHostEdgeRow struct {
+	RelayAddress string
+	Admits       bool
+}
+
+func (q *Queries) OtherHostEdge(ctx context.Context, arg OtherHostEdgeParams) (OtherHostEdgeRow, error) {
+	row := q.db.QueryRow(ctx, otherHostEdge, arg.HostID, arg.EdgeID)
+	var i OtherHostEdgeRow
+	err := row.Scan(&i.RelayAddress, &i.Admits)
+	return i, err
 }
 
 const registerEdge = `-- name: RegisterEdge :exec
@@ -113,9 +118,7 @@ insert into host_data_links (host_id, edge_id, admits)
 select h.id, $1, l.admits
 from (select unnest($2::uuid[]) as host_id, unnest($3::boolean[]) as admits) l
 join hosts h on h.id = l.host_id
-on conflict (host_id) do update set edge_id = excluded.edge_id, admits = excluded.admits, updated_at = now()
-where host_data_links.edge_id = excluded.edge_id
-   or not exists (select from edges e where e.id = host_data_links.edge_id and e.expires_at > now())
+on conflict (host_id, edge_id) do update set admits = excluded.admits
 `
 
 type RestateHostLinksParams struct {
@@ -124,8 +127,7 @@ type RestateHostLinksParams struct {
 	Admits  []bool
 }
 
-// Brings back links lost with an expired registration. A host whose link is
-// at another live edge has its newest Listen there.
+// An edge's links are lost when its registration expires.
 func (q *Queries) RestateHostLinks(ctx context.Context, arg RestateHostLinksParams) error {
 	_, err := q.db.Exec(ctx, restateHostLinks, arg.EdgeID, arg.HostIds, arg.Admits)
 	return err
@@ -140,7 +142,6 @@ type UnlinkHostParams struct {
 	EdgeID uuid.UUID
 }
 
-// Only this edge's link: the agent may have reconnected to another.
 func (q *Queries) UnlinkHost(ctx context.Context, arg UnlinkHostParams) error {
 	_, err := q.db.Exec(ctx, unlinkHost, arg.HostID, arg.EdgeID)
 	return err

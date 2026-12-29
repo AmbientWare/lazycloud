@@ -22,8 +22,7 @@ spec:
       annotations:
         checksum/config: {{ include "lazycloud.cloudflaredConfig" . | sha256sum }}
     spec:
-      # The configuration's grace-period and a margin.
-      terminationGracePeriodSeconds: 140
+      terminationGracePeriodSeconds: {{ include "lazycloud.tunnelDrainSeconds" . | int | add 10 }}
       automountServiceAccountToken: false
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}

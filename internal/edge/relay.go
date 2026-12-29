@@ -122,21 +122,22 @@ func (r *relaying) closePeers() {
 	}
 }
 
-func (e *Edge) linkHost(ctx context.Context, host uuid.UUID, admits bool) {
-	if err := e.queries.LinkHost(ctx, LinkHostParams{EdgeID: e.id, HostID: host, Admits: admits}); err != nil && ctx.Err() == nil {
-		e.logger.WarnContext(ctx, "record the host's data connection", "host_id", host, "error", err)
-	}
-}
-
-func (e *Edge) unlinkHost(ctx context.Context, host uuid.UUID) {
+func (e *Edge) recordLink(ctx context.Context, host uuid.UUID) {
 	ctx = context.WithoutCancel(ctx)
-	if err := e.queries.UnlinkHost(ctx, UnlinkHostParams{HostID: host, EdgeID: e.id}); err != nil {
-		e.logger.WarnContext(ctx, "forget the host's data connection", "host_id", host, "error", err)
-	}
-	// A Listen that opened meanwhile may have recorded its link before this
-	// removed it.
-	if admits, listens := e.hosts.listens(host); listens {
-		e.linkHost(ctx, host, admits)
+	for listen := e.hosts.newestListen(host); ; {
+		var err error
+		if listen != nil {
+			err = e.queries.LinkHost(ctx, LinkHostParams{EdgeID: e.id, HostID: host, Admits: bool(listen.heldBodies)})
+		} else {
+			err = e.queries.UnlinkHost(ctx, UnlinkHostParams{HostID: host, EdgeID: e.id})
+		}
+		if err != nil {
+			e.logger.WarnContext(ctx, "record the host's data connection", "host_id", host, "error", err)
+		}
+		recorded := listen
+		if listen = e.hosts.newestListen(host); listen == recorded {
+			return
+		}
 	}
 }
 
@@ -173,16 +174,11 @@ func (e *Edge) peerFor(ctx context.Context, host uuid.UUID) (peerLink, error) {
 	if known && time.Now().Before(link.until) {
 		return link, nil
 	}
-	row, err := e.queries.HostEdge(ctx, host)
-	link = peerLink{}
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
+	row, err := e.queries.OtherHostEdge(ctx, OtherHostEdgeParams{HostID: host, EdgeID: e.id})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return peerLink{}, fmt.Errorf("read the host's edge: %w", err)
-	case row.ID != e.id:
-		link.address, link.heldBodies = row.RelayAddress, admission(row.Admits)
 	}
-	return e.keepPeer(host, link), nil
+	return e.keepPeer(host, peerLink{address: row.RelayAddress, heldBodies: admission(row.Admits)}), nil
 }
 
 func (e *Edge) keepPeer(host uuid.UUID, link peerLink) peerLink {

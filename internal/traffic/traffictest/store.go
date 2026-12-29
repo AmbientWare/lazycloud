@@ -17,8 +17,6 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
-// StoreRequest is a request a store answered: the name its connection asked
-// for and the bytes of its body.
 type StoreRequest struct {
 	Name  string
 	Bytes int64

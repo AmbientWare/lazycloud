@@ -12,12 +12,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/testkit"
 	"github.com/AmbientWare/lazycloud/internal/traffic"
 	"github.com/AmbientWare/lazycloud/internal/traffic/traffictest"
 )
 
-// directTraffic runs a traffic program for a, which directs it as one an
-// earlier agent started once the test says what a adopted.
 func directTraffic(t *testing.T, a *Agent, server *hostServer, address string, logs io.Writer) {
 	t.Helper()
 	a.cfg.Server, a.cfg.ServerPlaintext, a.cfg.TrafficPath = address, true, os.Args[0]
@@ -59,13 +58,13 @@ func TestARequestWhileTheSupervisorIsAwayForACheckpointIsServedOnceItReattaches(
 	directTraffic(t, a, server, conn.Target(), held)
 	c := a.newContainer(uuid.NewString(), "", 1, &hostproto.HttpServing{}, hostproto.ContainerPhase_CONTAINER_PHASE_STARTING)
 	c.started = true
-	a.containers[c.id] = c
+	a.track(c)
 	l, err := c.listenLink(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.link = l
-	a.traffic.adopted()
+	a.traffic.startDirecting()
 	l.serve()
 	t.Cleanup(func() { l.close(0) })
 	front := func() *http.Server {
@@ -98,13 +97,10 @@ func TestARequestWhileTheSupervisorIsAwayForACheckpointIsServedOnceItReattaches(
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := server.data.Assign(t, &hostproto.RequestHead{ContainerId: c.id, Kind: &hostproto.RequestHead_Http{Http: &hostproto.HttpRequest{Method: http.MethodGet, Uri: "/", Host: "app.example"}}})
+	request := server.data.Assign(t, traffictest.HTTP(c.id, http.MethodGet, "/"))
 	defer request.End()
 	request.SendBody(t, nil)
-	select {
-	case <-held.seen:
-	case <-t.Context().Done():
-	}
+	testkit.Receive(t, "the request waits for the supervisor", held.seen)
 	if err := reattach(); err != nil {
 		t.Fatal(err)
 	}
