@@ -99,7 +99,12 @@ func TestControlRoutesAuthorizeValidateAndRoute(t *testing.T) {
 	if status := e.do("POST", deployment+"/start", e.owner, nil, &started); status != 200 || started.State != apitypes.WorkloadStateActive {
 		t.Fatalf("start without a body: %d %+v", status, started)
 	}
-	resp, err := e.send("GET", deployment+"/logs?tail=5", e.owner, nil, nil)
+	resp, err := e.send("POST", deployment+"/start", e.owner, nil, http.Header{"Content-Type": {"application/json"}})
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("start with an empty JSON body: %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+	resp, err = e.send("GET", deployment+"/logs?tail=5", e.owner, nil, nil)
 	if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/x-ndjson" {
 		t.Fatalf("workload logs: %v %v", resp, err)
 	}

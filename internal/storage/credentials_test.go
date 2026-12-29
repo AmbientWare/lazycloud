@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -84,5 +85,34 @@ func TestSignedURLsOutlastCredentialRotation(t *testing.T) {
 		if expires.After(credentialsExpire) {
 			t.Fatalf("a URL expiring %s outlives its credentials, which expire %s", expires, credentialsExpire)
 		}
+	}
+}
+
+// The storage client renews credentials 15 minutes early and signs with the
+// ones it holds until then.
+func TestURLsAreSignedUntilACredentialProcessRenews(t *testing.T) {
+	isolate(t)
+	expires := time.Now().Add(15*time.Minute + 30*time.Second).UTC().Truncate(time.Second)
+	issued, err := json.Marshal(map[string]any{
+		"Version": 1, "AccessKeyId": "process-key", "SecretAccessKey": "process-secret",
+		"SessionToken": "process-session", "Expiration": expires.Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := os.Getenv("AWS_CONFIG_FILE")
+	file := filepath.Join(filepath.Dir(config), "issued.json")
+	for path, content := range map[string]string{file: string(issued), config: "[default]\ncredential_process = cat " + file + "\n"} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := NewStorage(nil, Config{Region: "us-east-2", Bucket: "b", LayerBucket: "l"}, compute.NewCompute(nil, nil, compute.Config{}))
+	_, until, err := s.LayerReadURL(t.Context(), uuid.New(), LayerData, "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until.After(expires) {
+		t.Fatalf("a URL expiring %s outlives its credentials, which expire %s", until, expires)
 	}
 }

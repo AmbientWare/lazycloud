@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/credentials/processcreds"
 
 	"github.com/AmbientWare/lazycloud/internal/compute"
 )
@@ -101,7 +102,7 @@ func credentialProvider(cfg Config) aws.CredentialsProvider {
 }
 
 // credentialWindow is how long before they expire the default chain's
-// credentials are renewed. Its cache reports them expiring that much early,
+// credentials are renewed. The chain reports them expiring that much early,
 // so a URL they sign may outlive the reported expiry by up to the window
 // (signedLifetime).
 const credentialWindow = 15 * time.Minute
@@ -127,6 +128,11 @@ func (d *defaultChain) Retrieve(ctx context.Context) (aws.Credentials, error) {
 			return
 		}
 		d.chain = loaded.Credentials
+		// The SDK's cache reports the real expiry of every source but a
+		// credential process, whose expiry it reports the window early.
+		if !aws.IsCredentialsProvider(d.chain, (*processcreds.Provider)(nil)) {
+			d.chain = aws.NewCredentialsCache(d.chain, renewEarly)
+		}
 	})
 	if d.err != nil {
 		return aws.Credentials{}, d.err

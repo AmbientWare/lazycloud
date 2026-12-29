@@ -74,15 +74,15 @@ AGENT_INSTALLATIONS = {
 
 _STABLE_VERSION = re.compile(r"\d+\.\d+\.\d+")
 
-_NODE_VERSION = "22.23.3"
+_NODE_VERSION = "22.24.0"
 _NODE_RELEASES = {
     Architecture.amd64: (
         "x64",
-        "df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de",
+        "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
     ),
     Architecture.arm64: (
         "arm64",
-        "a44aeb94849a299b22df10b9e622ec2f605c2183501bc40590705131de7c740f",
+        "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152",
     ),
 }
 
