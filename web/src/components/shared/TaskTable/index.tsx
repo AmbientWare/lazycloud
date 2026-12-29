@@ -29,7 +29,6 @@ export function TaskTable({
   continuation,
 }: {
   tasks: readonly TaskRow[] | undefined;
-  /** The rows all belong to the workload on screen, so they leave its name out. */
   ofWorkload?: boolean;
   emptyMessage?: string;
   continuation?: ReactNode;

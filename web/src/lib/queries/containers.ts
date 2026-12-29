@@ -9,7 +9,13 @@ import {
   selectInfiniteList,
   type InfiniteListQueryData,
 } from "./infinite-list";
-import { metricRefreshMs, metricWindow, type MetricRange, type TimeWindow } from "./metric-range";
+import {
+  containerWindow,
+  metricRefreshMs,
+  refetchUntilSettled,
+  type MetricRange,
+  type TimeWindow,
+} from "./metric-range";
 import {
   criticalLiveQueryMeta,
   type WorkloadRef,
@@ -109,30 +115,45 @@ export function stopContainerMutationOptions(workspace: string, containerId: str
   });
 }
 
-/** Without a window, the container's last hour of life. */
 export function containerMetricsQueryOptions(
   workspace: string,
   containerId: string,
   live: boolean,
-  window: MetricRange | TimeWindow | null = null,
+  window: TimeWindow | null = null,
 ) {
   return queryOptions({
     queryKey: workspaceQueryKeys.containers.metrics(workspace, containerId, window),
-    queryFn: ({ signal }) =>
-      ok(
-        api.GET("/v1/workspaces/{workspace}/containers/{container}/metrics", {
-          params: {
-            path: { workspace, container: containerId },
-            query:
-              typeof window === "string"
-                ? { start: metricWindow(window).start }
-                : (window ?? undefined),
-          },
-          signal,
-        }),
-      ),
-    refetchInterval: live ? (typeof window === "string" ? metricRefreshMs(window) : 5_000) : false,
+    queryFn: ({ signal }) => containerMetrics(workspace, containerId, window ?? undefined, signal),
+    refetchInterval: live ? 5_000 : window?.end ? refetchUntilSettled(window.end) : false,
   });
+}
+
+export function containerRangeMetricsQueryOptions(
+  workspace: string,
+  container: Schemas["Container"],
+  range: MetricRange,
+) {
+  const { id, stopped_at: stopped } = container;
+  return queryOptions({
+    queryKey: workspaceQueryKeys.containers.metrics(workspace, id, { range, stopped }),
+    queryFn: ({ signal }) =>
+      containerMetrics(workspace, id, containerWindow(range, container), signal),
+    refetchInterval: stopped ? refetchUntilSettled(stopped) : metricRefreshMs(range),
+  });
+}
+
+function containerMetrics(
+  workspace: string,
+  container: string,
+  query: (TimeWindow & { step_seconds?: number }) | undefined,
+  signal: AbortSignal,
+) {
+  return ok(
+    api.GET("/v1/workspaces/{workspace}/containers/{container}/metrics", {
+      params: { path: { workspace, container }, query },
+      signal,
+    }),
+  );
 }
 
 async function containerLifecycles(

@@ -1,99 +1,78 @@
+import type { UseQueryResult } from "@tanstack/react-query";
+
+import { PanelErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { MetricChart } from "@/components/shared/MetricChart";
-import { EMPTY_BYTE_TICKS, EMPTY_CPU_TICKS } from "@/components/shared/MetricChart/ticks";
+import { PanelError } from "@/components/shared/PanelError";
+import { ResourceCharts } from "@/components/shared/ResourceCharts";
 import type { Schemas } from "@/lib/api/client";
-import { formatBytes, formatCpu } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-import { buildMetricData, formatBytesPerSecond, latestComputeReadout } from "./metrics";
+import { buildMetricData, formatBytesPerSecond, latestRates } from "./metrics";
 
-const EMPTY_RATE_TICKS = [0, 256, 512, 768, 1024].map((kibibytes) => kibibytes * 1024);
-const RESERVED_COLOR = "var(--muted-foreground)";
+const EMPTY_RATE_TICKS = [0, 1024 ** 2];
 
-export function ContainerMetricsCharts({
-  metrics,
-  pending = false,
-  empty = "No compute samples",
-  gpu = false,
-  showIo = true,
-  compact = false,
-  className,
-}: {
-  metrics: Schemas["ContainerMetrics"] | undefined;
-  pending?: boolean;
+type Props = {
+  query: UseQueryResult<Schemas["ContainerMetrics"]>;
   empty?: string;
   gpu?: boolean;
   showIo?: boolean;
   compact?: boolean;
-  className?: string;
-}) {
-  const rows = metrics ? buildMetricData(metrics) : [];
-  const hasGpu = gpu || rows.some((point) => point.gpuMemoryTotal > 0);
-  const readout = latestComputeReadout(rows);
-  const shared = { rows, compact, empty: pending || rows.length > 0 ? undefined : empty };
+};
+
+export function ContainerMetricsCharts(props: Props) {
+  const { data, error } = props.query;
+  if (error && !data) return <PanelError message={error.message} layout="centered" />;
+  return (
+    <PanelErrorBoundary title="Metrics could not be displayed">
+      <Charts {...props} />
+    </PanelErrorBoundary>
+  );
+}
+
+function Charts({
+  query,
+  empty = "No compute samples",
+  gpu,
+  showIo = true,
+  compact = false,
+}: Props) {
+  const rows = query.data ? buildMetricData(query.data) : [];
+  const rates = latestRates(rows);
+  const shared = { rows, compact, empty: query.isLoading || rows.length > 0 ? undefined : empty };
 
   return (
     <div
-      aria-busy={pending}
-      className={cn("grid grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-2", className)}
+      aria-busy={query.isLoading}
+      className={cn("grid grid-cols-1 gap-x-6 gap-y-5", compact && "sm:grid-cols-2")}
     >
-      <MetricChart
+      <ResourceCharts
         {...shared}
-        title="CPU"
-        series={[
-          { key: "cpuUsed", label: "Used", color: "var(--chart-1)", shape: "area" },
-          { key: "cpuTotal", label: "Reserved", color: RESERVED_COLOR, shape: "dashed" },
-        ]}
-        ticks={EMPTY_CPU_TICKS}
-        format={formatCpu}
-        readout={readout?.cpu}
+        gpu={gpu}
+        gpuType={query.data?.points.find((point) => point.gpu_type)?.gpu_type}
       />
-      <MetricChart
-        {...shared}
-        title="Memory"
-        series={[
-          { key: "memoryUsed", label: "Used", color: "var(--chart-2)", shape: "area" },
-          { key: "memoryTotal", label: "Reserved", color: RESERVED_COLOR, shape: "dashed" },
-        ]}
-        ticks={EMPTY_BYTE_TICKS}
-        format={formatBytes}
-        readout={readout?.memory}
-      />
-      {hasGpu ? (
-        <MetricChart
-          {...shared}
-          title="GPU memory"
-          series={[
-            { key: "gpuMemoryUsed", label: "Used", color: "var(--chart-3)", shape: "area" },
-            { key: "gpuMemoryTotal", label: "Total", color: RESERVED_COLOR, shape: "dashed" },
-          ]}
-          ticks={EMPTY_BYTE_TICKS}
-          format={formatBytes}
-          readout={readout?.gpuMemory}
-        />
-      ) : null}
       {showIo ? (
         <>
           <MetricChart
             {...shared}
             title="Network"
             series={[
-              { key: "networkRecvRate", label: "Received", color: "var(--chart-5)", shape: "line" },
-              { key: "networkSentRate", label: "Sent", color: "var(--chart-5)", shape: "dashed" },
+              { key: "networkRecvRate", label: "Received", shape: "line", tone: "main" },
+              { key: "networkSentRate", label: "Sent", shape: "line", tone: "muted" },
             ]}
-            ticks={EMPTY_RATE_TICKS}
+            emptyTicks={EMPTY_RATE_TICKS}
             format={formatBytesPerSecond}
-            readout={readout?.network}
+            readout={rates?.network}
           />
           <MetricChart
             {...shared}
-            title="Disk I/O"
+            title="Disk"
             series={[
-              { key: "diskReadRate", label: "Read", color: "var(--chart-4)", shape: "line" },
-              { key: "diskWriteRate", label: "Written", color: "var(--chart-4)", shape: "dashed" },
+              { key: "diskReadRate", label: "Read", shape: "line", tone: "main" },
+              { key: "diskWriteRate", label: "Written", shape: "line", tone: "muted" },
             ]}
-            ticks={EMPTY_RATE_TICKS}
+            emptyTicks={EMPTY_RATE_TICKS}
             format={formatBytesPerSecond}
-            readout={readout?.disk}
+            readout={rates?.disk}
           />
         </>
       ) : null}

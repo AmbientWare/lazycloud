@@ -420,10 +420,10 @@ func (s *Server) AppendLogs(ctx context.Context, req *hostproto.AppendLogsReques
 		}
 		lines = append(lines, execution.LogLine{Attempt: execution.AttemptID(attempt), Stream: stream, Data: line.GetData(), Time: at})
 	}
-	if err := s.execution.AppendLogs(ctx, hostFrom(ctx), container, lines); err != nil {
+	if err := s.execution.AppendContainerLogs(ctx, hostFrom(ctx), container, containerLines); err != nil {
 		return nil, s.grpcError(ctx, err)
 	}
-	if err := s.execution.AppendContainerLogs(ctx, hostFrom(ctx), container, containerLines); err != nil {
+	if err := s.execution.AppendLogs(ctx, hostFrom(ctx), container, lines); err != nil {
 		return nil, s.grpcError(ctx, err)
 	}
 	return &hostproto.AppendLogsResponse{}, nil

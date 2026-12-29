@@ -70,9 +70,6 @@ test("times show on the viewer's clock, and results, durations and money as the 
       } satisfies Schemas["UsageCostSeries"],
     });
   });
-  await page.route(workspaceRoute("changes/stream"), (route) =>
-    route.fulfill({ contentType: "text/event-stream", body: ": connected\n\n" }),
-  );
 
   await page.goto(`/w/acme/tasks/${taskId}`);
   const activity = page.getByRole("region", { name: "Activity" });

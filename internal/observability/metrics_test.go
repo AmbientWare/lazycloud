@@ -181,7 +181,7 @@ func TestLifecycleCombinesTransitionsAndHostStages(t *testing.T) {
 	if *image.DurationMs != 1000 || image.Cached == nil || !*image.Cached || *lifecycle.Stages[0].DurationMs != 1000 {
 		t.Fatalf("image stage %+v, placement %+v", image, lifecycle.Stages[0])
 	}
-	if draining := lifecycle.Stages[3]; draining.FinishedAt != nil || lifecycle.State != apitypes.ContainerStateDraining || *lifecycle.Machine != "h1" {
+	if draining := lifecycle.Stages[3]; draining.FinishedAt != nil || lifecycle.State != apitypes.ContainerStateDraining {
 		t.Fatalf("draining lifecycle %+v", lifecycle)
 	}
 	otherWS, _, _, _ := f.addFunction("other", "reports", "summarize", `{}`)
@@ -213,7 +213,6 @@ func TestWorkloadMetricsAddUpEveryContainerThatRan(t *testing.T) {
 	if _, err := f.obs.StoreSamples(t.Context(), samples); err != nil {
 		t.Fatal(err)
 	}
-	// The rollup stops inside the step, so part of it is minutes and part samples.
 	dbtest.Exec(t, f.pool, `
 insert into container_metric_minutes (container_id, minute, samples, interval_ms, cpu_usage_usec, memory_rss_bytes, memory_swap_bytes,
     network_rx_bytes, network_tx_bytes, disk_read_bytes, disk_write_bytes)
@@ -254,6 +253,13 @@ from workspace_members m where m.workspace_id = $5 and m.role = 'owner'`, f.work
 	}
 	if e := billed.Egress; e.StepSeconds != 900 || len(e.Points) < 2 || e.Points[0].Bytes != 300 || e.Points[1].Bytes != 700 {
 		t.Fatalf("egress %+v, want the priced quarter's 300 bytes, then the open one's 700", e)
+	}
+	uneven, err := f.obs.WorkloadMetrics(t.Context(), f.workspace, f.workload, observability.RangeQuery{Start: &start, End: &end, Width: 90 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := uneven.Points[0]; uneven.StepSeconds != 120 || p.Containers != 2 || p.CpuMillis != 1500 {
+		t.Fatalf("a step of a minute and a half: %d s, %+v; want two whole minutes", uneven.StepSeconds, p)
 	}
 	outsider, _, _, _ := f.addFunction("rival", "reports", "summarize", `{}`)
 	if _, err := f.obs.WorkloadMetrics(t.Context(), outsider, f.workload, q); !errors.Is(err, observability.ErrNotFound) {

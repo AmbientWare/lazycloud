@@ -276,7 +276,6 @@ function InstanceRow({
           name: container.name,
           containerId: container.id,
         }}
-        search={true}
         aria-label={`Open container ${container.id}`}
         className="group grid min-h-12 grid-cols-[minmax(8rem,1fr)_auto] items-center gap-x-3 px-3 py-2 text-left outline-none transition-colors hover:bg-accent/55 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent lg:grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem]"
       >

@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { createFileRoute, Link, Outlet, useParams } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  Outlet,
+  retainSearchParams,
+  useParams,
+} from "@tanstack/react-router";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 
@@ -34,6 +40,7 @@ import { WorkloadRuns } from "./-workloads/WorkloadRuns";
 
 export const Route = createFileRoute("/w/$workspace/apps/$app_/workloads/$kind/$name")({
   validateSearch: metricSearch,
+  search: { middlewares: [retainSearchParams(["range"])] },
   component: WorkloadDetailRoute,
   errorComponent: RouteErrorFallback,
 });
@@ -46,14 +53,12 @@ function WorkloadDetailRoute() {
   return <WorkloadDetail address={{ app, kind, name }} />;
 }
 
-/** A task or container the pane is narrowed to, by the child route that shows it. */
-function useNarrowed(): boolean {
+function useHasSelection(): boolean {
   const { taskId, containerId } = useParams({ strict: false });
   return Boolean(taskId ?? containerId);
 }
 
-/** What the workload is doing, or the task or container a child route narrows it to. */
-function Pane() {
+function Activity() {
   return (
     <section
       aria-label="Activity"
@@ -73,7 +78,7 @@ function WorkloadNotFound({ name }: { name: string }) {
 function WorkloadDetail({ address }: { address: WorkloadRef }) {
   const { app, name } = address;
   const { workspace } = useWorkspace();
-  const narrowed = useNarrowed();
+  const selected = useHasSelection();
   const [podInstanceStatus, setPodInstanceStatus] = useState<PodInstanceStatusFilter>("active");
   const query = useQuery(workloadQueryOptions(workspace.name, address));
   const loaded = query.data?.workload;
@@ -90,14 +95,13 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
 
   if (query.isPending) return <WorkloadSkeleton />;
   if (notFound(query.error)) {
-    // Tasks outlive their workload, so a link to one still shows it.
-    return narrowed ? (
+    return selected ? (
       <WorkspacePage
         title={<span className="font-mono">{name}</span>}
         description="No longer deployed"
         contentClassName="overflow-y-auto"
       >
-        <Pane />
+        <Activity />
       </WorkspacePage>
     ) : (
       <WorkloadNotFound name={name} />
@@ -192,7 +196,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
       headerDetails={<WorkloadOperation workspace={workspace.name} detail={detail} />}
       contentClassName="flex flex-col gap-3 overflow-y-auto xl:grid xl:grid-cols-[minmax(20rem,2fr)_minmax(0,3fr)] xl:overflow-hidden"
     >
-      <div className={cn("flex flex-col gap-3 xl:min-h-0", narrowed && "max-xl:hidden")}>
+      <div className={cn("flex flex-col gap-3 xl:min-h-0", selected && "max-xl:hidden")}>
         <Tabs
           key={JSON.stringify([app, workload.kind, workload.name])}
           defaultValue={defaultInspectorTab(detail, showsInvoke)}
@@ -264,7 +268,7 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
         ) : null}
       </div>
 
-      <Pane />
+      <Activity />
     </WorkspacePage>
   );
 }

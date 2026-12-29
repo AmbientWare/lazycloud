@@ -2,12 +2,13 @@ export const HOUR_MS = 3_600_000;
 
 export const ACTIVITY_HOURS = 24;
 
+export function stepsStart(stepMs: number, count: number, now: number): number {
+  return (Math.floor(now / stepMs) - count + 1) * stepMs;
+}
+
 export function activityHours(now = Date.now()): number[] {
-  const current = Math.floor(now / HOUR_MS) * HOUR_MS;
-  return Array.from(
-    { length: ACTIVITY_HOURS },
-    (_, index) => current - (ACTIVITY_HOURS - 1 - index) * HOUR_MS,
-  );
+  const start = stepsStart(HOUR_MS, ACTIVITY_HOURS, now);
+  return Array.from({ length: ACTIVITY_HOURS }, (_, index) => start + index * HOUR_MS);
 }
 
 export function activityStart(now = Date.now()): string {

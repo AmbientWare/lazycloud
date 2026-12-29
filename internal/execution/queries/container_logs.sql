@@ -90,38 +90,79 @@ delete from container_logs where id in (
 );
 
 -- name: OutputCursor :one
-select writer::text::bigint as writer from container_logs where id = @id and writer is not null;
+select o.writer::text::bigint as writer from container_logs o where o.id = @id and o.writer is not null
+union all
+select t.writer::text::bigint from task_logs t where t.id = @id;
 
 -- name: WorkloadOutputAfter :many
-select id, container_id, stream, data, logged_at, writer::text::bigint as writer,
-       (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
-from container_logs
-where workload_id = @workload_id and (writer, id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
-order by writer, id
+select l.id, l.container_id::uuid as container_id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
+       (l.writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
+from (
+    (select o.id, o.container_id, o.stream, o.data, o.logged_at, o.writer from container_logs o
+     where o.workload_id = @workload_id and (o.writer, o.id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
+     order by o.writer, o.id
+     limit @max_entries)
+    union all
+    (select o.id, o.container_id, o.stream, o.data, o.logged_at, o.writer from task_logs o
+     where o.workload_id = @workload_id and (o.writer, o.id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
+     order by o.writer, o.id
+     limit @max_entries)
+) l
+order by l.writer, l.id
 limit @max_entries;
 
 -- name: WorkloadOutputTail :one
-select writer::text::bigint as writer, id from container_logs
-where workload_id = @workload_id
-order by writer desc, id desc
-offset @tail - 1
+select l.writer::text::bigint as writer, l.id
+from (
+    (select o.writer, o.id from container_logs o
+     where o.workload_id = @workload_id
+     order by o.writer desc, o.id desc
+     limit @tail)
+    union all
+    (select o.writer, o.id from task_logs o
+     where o.workload_id = @workload_id
+     order by o.writer desc, o.id desc
+     limit @tail)
+    order by 1 desc, 2 desc
+    limit @tail
+) l
+order by l.writer, l.id
 limit 1;
 
--- name: ContainerOutputTail :one
-select coalesce(min(t.id), 0)::bigint as first
-from (
-    select l.id from container_logs l
-    where l.container_id = @container_id
-    order by l.id desc
-    limit @tail
-) t;
-
 -- name: ContainerOutputAfter :many
-select l.*
-from container_logs l
-where l.container_id = @container_id and l.id > @after
-order by l.id
+select l.id, l.container_id::uuid as container_id, l.stream, l.data, l.logged_at, l.writer::text::bigint as writer,
+       true::bool as settled
+from (
+    (select o.id, o.container_id, o.stream, o.data, o.logged_at, o.writer from container_logs o
+     where o.container_id = @container_id and (o.writer, o.id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
+     order by o.writer, o.id
+     limit @max_entries)
+    union all
+    (select o.id, o.container_id, o.stream, o.data, o.logged_at, o.writer from task_logs o
+     where o.container_id = @container_id and (o.writer, o.id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
+     order by o.writer, o.id
+     limit @max_entries)
+) l
+order by l.writer, l.id
 limit @max_entries;
+
+-- name: ContainerOutputTail :one
+select l.writer::text::bigint as writer, l.id
+from (
+    (select o.writer, o.id from container_logs o
+     where o.container_id = @container_id
+     order by o.writer desc, o.id desc
+     limit @tail)
+    union all
+    (select o.writer, o.id from task_logs o
+     where o.container_id = @container_id
+     order by o.writer desc, o.id desc
+     limit @tail)
+    order by 1 desc, 2 desc
+    limit @tail
+) l
+order by l.writer, l.id
+limit 1;
 
 -- name: ReleaseLogTail :one
 select coalesce(min(t.id), 0)::bigint as first

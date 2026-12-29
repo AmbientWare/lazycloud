@@ -340,41 +340,77 @@ func TestAWorkloadsOutputIsWhatItsContainersPrint(t *testing.T) {
 	e := NewExecution(pool)
 	e.LogSettle = testkit.WaitLimit
 	l := listen(t, pool)
-	f := deployedWorkload(t, pool, "tools", "pod", "web", `{}`)
+	f := deployedFunction(t, pool, `{"max_pending_tasks": 10}`)
 	host, container := placedContainer(t, pool, f, ContainerReady, 1)
-	if err := e.AppendContainerLogs(t.Context(), host, container, printed("1", "2", "3")); err != nil {
-		t.Fatal(err)
+	submit(t, e, f, 1)
+	claimed, err := e.ClaimTasks(t.Context(), l, host, container, 1, 0)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim %v %v", claimed, err)
 	}
-	ofWorkload := func(query LogQuery, emit func([]ContainerLogEntry) error) error {
-		return e.StreamWorkloadOutput(t.Context(), l, f.workspace, f.workload, query, emit)
+	duringTask := func(data string) {
+		t.Helper()
+		if err := e.AppendLogs(t.Context(), host, container, []LogLine{{Attempt: claimed[0].Attempt, Stream: LogStdout, Data: data, Time: time.Now()}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	ofContainer := func(query LogQuery, emit func([]ContainerLogEntry) error) error {
-		return e.StreamContainerOutput(t.Context(), l, CallerUser, f.workspace, container, query, emit)
+	outsideTasks := func(data string) {
+		t.Helper()
+		if err := e.AppendContainerLogs(t.Context(), host, container, printed(data)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, c := range []struct {
-		name string
-		read func(LogQuery, func([]ContainerLogEntry) error) error
-		tail int
-		want string
-	}{
-		{"workload", ofWorkload, 0, "123"}, {"workload", ofWorkload, 2, "23"}, {"container", ofContainer, 1, "3"},
-	} {
+	outsideTasks("1")
+	duringTask("2")
+	outsideTasks("3")
+	sources := map[string]func(LogQuery, func([]ContainerLogEntry) error) error{
+		"workload": func(query LogQuery, emit func([]ContainerLogEntry) error) error {
+			return e.StreamWorkloadOutput(t.Context(), l, f.workspace, f.workload, query, emit)
+		},
+		"container": func(query LogQuery, emit func([]ContainerLogEntry) error) error {
+			return e.StreamContainerOutput(t.Context(), l, CallerUser, f.workspace, container, query, emit)
+		},
+	}
+	stored := "123"
+	for name, read := range sources {
+		for tail, want := range map[int]string{0: stored, 2: stored[len(stored)-2:], 9: stored} {
+			var out string
+			err := read(LogQuery{Tail: tail}, func(batch []ContainerLogEntry) error {
+				for _, entry := range batch {
+					out += entry.Data
+					if entry.Container != container {
+						t.Errorf("line %q names container %s, want the one that wrote it, %s", entry.Data, entry.Container, container)
+					}
+				}
+				return nil
+			})
+			if err != nil || out != want {
+				t.Errorf("output of the %s with a tail of %d is %q, %v; want %q", name, tail, out, err, want)
+			}
+		}
+		followed := errors.New("followed")
 		var out string
-		err := c.read(LogQuery{Tail: c.tail}, func(batch []ContainerLogEntry) error {
+		err := read(LogQuery{Follow: true, Heartbeat: testkit.WaitLimit}, func(batch []ContainerLogEntry) error {
 			for _, entry := range batch {
 				out += entry.Data
-				if entry.Container != container {
-					t.Errorf("line %q names container %s, want the one that wrote it, %s", entry.Data, entry.Container, container)
-				}
+			}
+			switch {
+			case len(batch) == 0 || len(out) < len(stored):
+			case out == stored:
+				duringTask("4")
+			case out == stored+"4":
+				outsideTasks("5")
+			default:
+				return followed
 			}
 			return nil
 		})
-		if err != nil || out != c.want {
-			t.Errorf("output of the %s with a tail of %d is %q, %v; want %q", c.name, c.tail, out, err, c.want)
+		stored += "45"
+		if !errors.Is(err, followed) || out != stored {
+			t.Errorf("followed output of the %s is %q, %v; want %q", name, out, err, stored)
 		}
 	}
 	other := deployedFunction(t, pool, `{}`)
-	err := e.StreamWorkloadOutput(t.Context(), l, other.workspace, f.workload, LogQuery{}, func([]ContainerLogEntry) error { return nil })
+	err = e.StreamWorkloadOutput(t.Context(), l, other.workspace, f.workload, LogQuery{}, func([]ContainerLogEntry) error { return nil })
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("output read from another workspace: %v; want not found", err)
 	}

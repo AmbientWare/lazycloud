@@ -4,6 +4,7 @@ import { Download, Search } from "lucide-react";
 
 import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { CopyButton } from "@/components/shared/CopyButton";
+import { PanelErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -17,18 +18,25 @@ import { cn } from "@/lib/utils";
 const MAX_RENDERED_LINES = 1_000;
 const MAX_LIVE_LINES = 2_000;
 
-export function LogViewer({
-  workspace,
-  source,
-  container,
-  className,
-}: {
+type LogViewerProps = {
   workspace: string;
   source: LogSource;
-  /** Names the container of each line, for a source that several write to. */
-  container?: (containerId: string) => ReactNode;
+  renderContainer?: (containerId: string) => ReactNode;
   className?: string;
-}) {
+};
+
+export function LogViewer(props: LogViewerProps) {
+  return (
+    <PanelErrorBoundary
+      key={JSON.stringify([props.workspace, props.source])}
+      title="Logs could not be displayed"
+    >
+      <Viewer {...props} />
+    </PanelErrorBoundary>
+  );
+}
+
+function Viewer({ workspace, source, renderContainer, className }: LogViewerProps) {
   const [follow, setFollow] = useState(true);
   const [filter, setFilter] = useState("");
   const [stderrOnly, setStderrOnly] = useState(false);
@@ -162,7 +170,7 @@ export function LogViewer({
                 <LogLineRow
                   key={line.id}
                   line={line}
-                  container={container?.(line.container_id)}
+                  container={renderContainer?.(line.container_id)}
                   showDate={index === 0 || dateKey(line) !== dateKey(visible[index - 1])}
                 />
               ))}

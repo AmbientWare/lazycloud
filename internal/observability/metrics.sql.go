@@ -407,8 +407,6 @@ type WorkloadEgressRow struct {
 	Bytes  int64
 }
 
-// The workload's billed egress per step. Pricing a quarter moves it from
-// egress_quarters to the ledger in one transaction.
 func (q *Queries) WorkloadEgress(ctx context.Context, arg WorkloadEgressParams) ([]WorkloadEgressRow, error) {
 	rows, err := q.db.Query(ctx, workloadEgress,
 		arg.Step,
@@ -438,8 +436,12 @@ const workloadMetricPoints = `-- name: WorkloadMetricPoints :many
 with ran as (
     select c.id, c.cpu_millis, c.memory_bytes
     from containers c
-    where c.workload_id = $2
-      and c.created_at < $3::timestamptz and (c.stopped_at is null or c.stopped_at >= $4::timestamptz)
+    where c.workload_id = $2 and c.state <> 'stopped' and c.created_at < $3::timestamptz
+    union all
+    select c.id, c.cpu_millis, c.memory_bytes
+    from containers c
+    where c.workload_id = $2 and c.state = 'stopped' and c.stopped_at >= $4::timestamptz
+      and c.created_at < $3::timestamptz
 ), point as (
     select m.minute as at, ran.cpu_millis, ran.memory_bytes, m.interval_ms, m.cpu_usage_usec, m.memory_rss_bytes,
            m.gpu_memory_used_bytes, m.gpu_memory_total_bytes
@@ -488,10 +490,6 @@ type WorkloadMetricPointsRow struct {
 	GpuMemoryTotalByteMs float64
 }
 
-// What the workload's containers used per step, added up across them. The
-// minutes the rollup folded and the samples it has not are read in one
-// snapshot, so neither counts twice. Levels are weighted by the time each
-// point covers; the caller divides by the step's length.
 func (q *Queries) WorkloadMetricPoints(ctx context.Context, arg WorkloadMetricPointsParams) ([]WorkloadMetricPointsRow, error) {
 	rows, err := q.db.Query(ctx, workloadMetricPoints,
 		arg.Step,

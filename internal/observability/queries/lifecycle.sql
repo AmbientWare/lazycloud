@@ -24,13 +24,12 @@ where s.container_id = @container_id and s.stage = 'conversion' and c.id = s.con
 
 -- name: ContainerLifecycles :many
 select c.id, a.name as app_name, w.name as function_name, c.state, c.stop_reason, c.exit_message,
-       h.name as host_name, c.created_at, c.assigned_at, c.ready_at, c.drain_started_at, c.stopped_at,
+       c.created_at, c.assigned_at, c.ready_at, c.drain_started_at, c.stopped_at,
        now()::timestamptz as observed_at
 from containers c
 join releases r on r.id = c.release_id
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
-left join hosts h on h.id = c.host_id
 where c.workspace_id = @workspace_id and c.id = any(@ids::uuid[])
 order by c.id;
 

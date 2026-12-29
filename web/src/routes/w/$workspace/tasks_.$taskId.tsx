@@ -14,7 +14,6 @@ export const Route = createFileRoute("/w/$workspace/tasks_/$taskId")({
   errorComponent: RouteErrorFallback,
 });
 
-/** Finds the workload of a task known only by its id, and goes there. */
 function TaskByIdRoute() {
   const { taskId } = Route.useParams();
   const { workspace } = useWorkspace();
@@ -22,9 +21,7 @@ function TaskByIdRoute() {
 
   if (task.data) {
     const { id, app, function: name } = task.data.task;
-    return (
-      <Navigate {...taskLink(workspace.name, { id, app, kind: "function", name })} replace />
-    );
+    return <Navigate {...taskLink(workspace.name, { id, app, kind: "function", name })} replace />;
   }
   return (
     <WorkspacePage title="Task" pending={task.isPending}>

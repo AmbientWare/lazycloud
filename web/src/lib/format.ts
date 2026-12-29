@@ -39,14 +39,13 @@ export function formatTimestamp(value: string, pattern: string): string {
   }
 }
 
-/** The shortest time format that tells the points of a chart apart. */
 export function timePattern(
   start: string | undefined,
   end: string | undefined,
   stepSeconds: number,
 ): string {
   const spanMs = (parseMs(end) ?? 0) - (parseMs(start) ?? 0);
-  if (spanMs >= 24 * 3_600_000) return "MMM d, HH:mm";
+  if (spanMs > 24 * 3_600_000) return "MMM d, HH:mm";
   return stepSeconds < 60 ? "HH:mm:ss" : "HH:mm";
 }
 
@@ -107,10 +106,10 @@ export function formatDuration(
 ): string {
   const ms = Math.max(milliseconds, 0);
   if (ms < 1_000 && minUnit === "ms") return `${Math.round(ms)}ms`;
-  const seconds = ms / 1_000;
-  if (seconds < 60) return `${seconds.toFixed(1).replace(/\.0$/, "")}s`;
+  const seconds = Math.round(ms / 1_000);
+  if (seconds < 60) return `${(ms / 1_000).toFixed(1).replace(/\.0$/, "")}s`;
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return pair(minutes, "m", Math.round(seconds % 60), "s");
+  if (minutes < 60) return pair(minutes, "m", seconds % 60, "s");
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return pair(hours, "h", minutes % 60, "m");
   return pair(Math.floor(hours / 24), "d", hours % 24, "h");

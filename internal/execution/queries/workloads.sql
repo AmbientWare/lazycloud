@@ -365,9 +365,6 @@ where c.workspace_id = @workspace_id and c.purpose = 'instance' and w.kind = 'sa
 group by 1
 order by 1;
 
--- name: ContainerReleaseOf :one
-select release_id::uuid as release_id from containers where id = @id and release_id is not null;
-
 -- name: StopUnservedPendingInstances :many
 update containers c
 set state = 'stopped', stop_reason = 'stopped', exit_message = 'the workload stopped', stopped_at = now()

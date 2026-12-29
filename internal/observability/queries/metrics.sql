@@ -101,15 +101,15 @@ group by 1
 order by 1;
 
 -- name: WorkloadMetricPoints :many
--- What the workload's containers used per step, added up across them. The
--- minutes the rollup folded and the samples it has not are read in one
--- snapshot, so neither counts twice. Levels are weighted by the time each
--- point covers; the caller divides by the step's length.
 with ran as (
     select c.id, c.cpu_millis, c.memory_bytes
     from containers c
-    where c.workload_id = @workload_id
-      and c.created_at < @end_at::timestamptz and (c.stopped_at is null or c.stopped_at >= @start_at::timestamptz)
+    where c.workload_id = @workload_id and c.state <> 'stopped' and c.created_at < @end_at::timestamptz
+    union all
+    select c.id, c.cpu_millis, c.memory_bytes
+    from containers c
+    where c.workload_id = @workload_id and c.state = 'stopped' and c.stopped_at >= @start_at::timestamptz
+      and c.created_at < @end_at::timestamptz
 ), point as (
     select m.minute as at, ran.cpu_millis, ran.memory_bytes, m.interval_ms, m.cpu_usage_usec, m.memory_rss_bytes,
            m.gpu_memory_used_bytes, m.gpu_memory_total_bytes
@@ -139,8 +139,6 @@ group by 1
 order by 1;
 
 -- name: WorkloadEgress :many
--- The workload's billed egress per step. Pricing a quarter moves it from
--- egress_quarters to the ledger in one transaction.
 select date_bin(@step::interval, e.at, to_timestamp(0))::timestamptz as bucket, sum(e.bytes)::bigint as bytes
 from (
     select l.started_at as at, l.egress_bytes as bytes from ledger_entries l

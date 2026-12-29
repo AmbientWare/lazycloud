@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/arith"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/compute"
 	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/execution"
@@ -20,9 +21,10 @@ import (
 )
 
 const (
-	sampleStep = 5 * time.Second
-	minuteStep = time.Minute
-	maxPoints  = 1000
+	sampleStep            = 5 * time.Second
+	minuteStep            = time.Minute
+	samplesReportedWithin = 2 * sampleStep
+	maxPoints             = 1000
 )
 
 // MetricsQuery is an optional range and step.
@@ -197,19 +199,13 @@ func (p pointRow) out() apitypes.ContainerMetricPoint {
 	return out
 }
 
-// egressStep is the period egress is counted in.
-const egressStep = 15 * time.Minute
-
-// WorkloadMetrics returns what all the workload's containers used together
-// per step. It ends at the last whole minute whose samples have arrived, so
-// the newest point is never an average over missing samples.
 func (o *Observability) WorkloadMetrics(ctx context.Context, ws identity.WorkspaceID, workload uuid.UUID, q RangeQuery) (apitypes.WorkloadMetrics, error) {
 	if err := o.workloadInWorkspace(ctx, ws, workload); err != nil {
 		return apitypes.WorkloadMetrics{}, err
 	}
-	width := q.width()
+	width := arith.CeilDiv(q.width(), minuteStep) * minuteStep
 	now := time.Now()
-	settled := floorEpoch(now.Add(-2*sampleStep), minuteStep)
+	settled := floorEpoch(now.Add(-samplesReportedWithin), minuteStep)
 	end := settled
 	if q.End != nil {
 		end = pick.Earlier(floorEpoch(*q.End, minuteStep), settled)
@@ -263,7 +259,7 @@ func (r WorkloadMetricPointsRow) out(bucket time.Time, lengthMs float64) apitype
 }
 
 func (o *Observability) workloadEgress(ctx context.Context, workload uuid.UUID, start time.Time, end *time.Time, width time.Duration, now time.Time) (apitypes.WorkloadEgress, error) {
-	step := arith.CeilDiv(width, egressStep) * egressStep
+	step := arith.CeilDiv(width, billing.MeteringPeriod) * billing.MeteringPeriod
 	s, err := alignedSpan(&start, end, step, 0, now)
 	if err != nil {
 		return apitypes.WorkloadEgress{}, err
@@ -377,7 +373,7 @@ func (o *Observability) ContainerLifecycles(ctx context.Context, ws identity.Wor
 func lifecycleOut(r ContainerLifecyclesRow, reported []ContainerStartupStage) apitypes.ContainerLifecycle {
 	out := apitypes.ContainerLifecycle{
 		ContainerId: r.ID, App: &r.AppName, Name: &r.FunctionName,
-		State: apitypes.ContainerState(r.State), ExitMessage: r.ExitMessage, Machine: r.HostName,
+		State: apitypes.ContainerState(r.State), ExitMessage: r.ExitMessage,
 		CreatedAt: r.CreatedAt, AssignedAt: r.AssignedAt, ReadyAt: r.ReadyAt, StoppedAt: r.StoppedAt,
 		Stages: []apitypes.LifecycleStage{},
 	}

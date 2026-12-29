@@ -34,7 +34,7 @@ with t as (
       and h.id < $4
       and h.started_at >= $5 and h.started_at < $6
 ), task_buckets as (
-    select bucket, count(run_ms)::int as finished,
+    select bucket,
            percentile_cont(0.5) within group (order by run_ms) as p50_ms,
            percentile_cont(0.95) within group (order by run_ms) as p95_ms,
            count(*) filter (where status = 'queued')::int as queued,
@@ -55,7 +55,7 @@ with t as (
     group by 1
 )
 select coalesce(tb.bucket, cold.bucket)::timestamptz as bucket,
-       coalesce(tb.finished, 0)::int as finished, tb.p50_ms, tb.p95_ms,
+       tb.p50_ms, tb.p95_ms,
        coalesce(cold.cold_starts, 0)::int as cold_starts,
        coalesce(tb.queued, 0)::int as queued, coalesce(tb.running, 0)::int as running,
        coalesce(tb.succeeded, 0)::int as succeeded, coalesce(tb.failed, 0)::int as failed,
@@ -76,7 +76,6 @@ type DeploymentPerformanceParams struct {
 
 type DeploymentPerformanceRow struct {
 	Bucket     time.Time
-	Finished   int32
 	P50Ms      *float64
 	P95Ms      *float64
 	ColdStarts int32
@@ -108,7 +107,6 @@ func (q *Queries) DeploymentPerformance(ctx context.Context, arg DeploymentPerfo
 		var i DeploymentPerformanceRow
 		if err := rows.Scan(
 			&i.Bucket,
-			&i.Finished,
 			&i.P50Ms,
 			&i.P95Ms,
 			&i.ColdStarts,

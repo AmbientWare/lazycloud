@@ -20,6 +20,9 @@ export async function signIn(page: Page, workspaces: Schemas["Workspace"][]) {
       } satisfies Schemas["Me"],
     }),
   );
+  await page.route(workspaceRoute("changes/stream"), (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: ": connected\n\n" }),
+  );
 }
 
 export function workspaceRoute(collection: string): RegExp {

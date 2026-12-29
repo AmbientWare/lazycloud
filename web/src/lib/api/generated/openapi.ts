@@ -981,8 +981,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What the workload's containers wrote outside task attempts, one JSON ContainerLogEntry per line
-         * @description An HTTP workload and a pod run no task, so this is everything they print. A followed stream stays open until the client closes it and writes a blank line after 15 seconds without output.
+         * What the workload's containers printed, during tasks too, one JSON ContainerLogEntry per line
+         * @description A followed stream stays open until the client closes it and writes a blank line after 15 seconds without output.
          */
         get: operations["streamWorkloadOutput"];
         put?: never;
@@ -3444,7 +3444,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What the container wrote outside task attempts, one JSON ContainerLogEntry per line
+         * What the container printed, during tasks too, one JSON ContainerLogEntry per line
          * @description A followed stream ends once the container has stopped and its output is drained, and writes a blank line after 15 seconds without output.
          */
         get: operations["streamContainerOutput"];
@@ -6051,8 +6051,6 @@ export interface components {
             state: components["schemas"]["ContainerState"];
             stop_reason?: components["schemas"]["StopReason"];
             exit_message?: string;
-            /** @description The name of the machine the container was placed on. */
-            machine?: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -6110,8 +6108,6 @@ export interface components {
         PerformanceBucket: {
             /** Format: date-time */
             timestamp: string;
-            /** @description Finished tasks with a run time. */
-            count: number;
             /** Format: double */
             p50_ms?: number;
             /** Format: double */

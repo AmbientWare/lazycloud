@@ -3755,11 +3755,8 @@ type ContainerLifecycle struct {
 	ContainerId openapi_types.UUID `json:"container_id"`
 	CreatedAt   time.Time          `json:"created_at"`
 	ExitMessage *string            `json:"exit_message,omitempty"`
-
-	// Machine The name of the machine the container was placed on.
-	Machine *string       `json:"machine,omitempty"`
-	Name    *WorkloadName `json:"name,omitempty"`
-	ReadyAt *time.Time    `json:"ready_at,omitempty"`
+	Name        *WorkloadName      `json:"name,omitempty"`
+	ReadyAt     *time.Time         `json:"ready_at,omitempty"`
 
 	// Stages In the order they began.
 	Stages []LifecycleStage `json:"stages"`
@@ -5464,10 +5461,7 @@ type Payload struct {
 
 // PerformanceBucket defines model for PerformanceBucket.
 type PerformanceBucket struct {
-	ColdStarts int `json:"cold_starts"`
-
-	// Count Finished tasks with a run time.
-	Count        int              `json:"count"`
+	ColdStarts   int              `json:"cold_starts"`
 	P50Ms        *float64         `json:"p50_ms,omitempty"`
 	P95Ms        *float64         `json:"p95_ms,omitempty"`
 	StatusCounts TaskStatusCounts `json:"status_counts"`

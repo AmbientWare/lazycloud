@@ -4,20 +4,18 @@ import { ApiErrorNotice } from "@/components/shared/ApiErrorNotice";
 import { CliHint } from "@/components/shared/CliHint";
 import { ContainerMetricsCharts } from "@/components/shared/ContainerMetricsCharts";
 import { CopyId } from "@/components/shared/CopyId";
-import { PanelErrorBoundary } from "@/components/shared/ErrorBoundary";
 import { Fact } from "@/components/shared/Fact";
 import { FactGrid } from "@/components/shared/Fact/FactGrid";
 import { LiveDuration, LiveRelativeTime } from "@/components/shared/LiveTime";
 import { LogViewer } from "@/components/shared/LogViewer";
 import { Panel } from "@/components/shared/Panel";
-import { PanelError } from "@/components/shared/PanelError";
 import { ShellButton } from "@/components/shared/ShellDialog";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { StopCause } from "@/components/shared/StopCause";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { Schemas } from "@/lib/api/client";
-import { shortId } from "@/lib/format";
-import { containerMetricsQueryOptions, containerQueryOptions } from "@/lib/queries/containers";
+import { countLabel, formatCompute, shortId } from "@/lib/format";
+import { containerQueryOptions, containerRangeMetricsQueryOptions } from "@/lib/queries/containers";
 import { workloadQueryOptions } from "@/lib/queries/deployments";
 import type { MetricRange } from "@/lib/queries/metric-range";
 import type { WorkloadRef } from "@/lib/queries/workspace-keys";
@@ -27,7 +25,6 @@ import { ContainerPicker } from "./ContainerPicker";
 import { MetricRangeControl } from "./MetricRangeControl";
 import { containerPlacement } from "./pod-instance-format";
 
-/** One container of the workload: where it runs, what it used and what it wrote. */
 export function ContainerPane({
   workspace,
   workload,
@@ -56,17 +53,11 @@ export function ContainerPane({
             className="panel flex min-h-80 flex-1 flex-col overflow-hidden rounded-md"
             aria-label="Logs"
           >
-            <PanelErrorBoundary key={containerId} title="Logs could not be displayed">
-              <LogViewer
-                workspace={workspace}
-                source={
-                  workload.kind === "function"
-                    ? { container: containerId }
-                    : { output: containerId }
-                }
-                className="min-h-0 flex-1"
-              />
-            </PanelErrorBoundary>
+            <LogViewer
+              workspace={workspace}
+              source={{ container: containerId }}
+              className="min-h-0 flex-1"
+            />
           </section>
         </>
       );
@@ -122,6 +113,7 @@ function ContainerSummary({
       contentClassName="space-y-3 p-3"
     >
       <FactGrid columns={4} className="gap-x-5">
+        <Fact label="Size" value={size(container)} />
         <Fact label="Placement" value={containerPlacement(container)} />
         <Fact
           label="Uptime"
@@ -153,6 +145,14 @@ function ContainerSummary({
   );
 }
 
+const gpus = (container: Schemas["Container"]) => container.gpu_count ?? 0;
+
+function size(container: Schemas["Container"]): string {
+  const { cpu_millis, memory_mib } = container;
+  const compute = formatCompute({ cpu_millis, memory_bytes: memory_mib * 1024 ** 2 });
+  return gpus(container) > 0 ? `${compute}, ${countLabel(gpus(container), "GPU")}` : compute;
+}
+
 function ContainerMetrics({
   workspace,
   workload,
@@ -165,9 +165,7 @@ function ContainerMetrics({
   range: MetricRange;
 }) {
   const deployed = useQuery(workloadQueryOptions(workspace, workload));
-  const metrics = useQuery(
-    containerMetricsQueryOptions(workspace, container.id, container.state === "ready", range),
-  );
+  const metrics = useQuery(containerRangeMetricsQueryOptions(workspace, container, range));
   return (
     <Panel
       title="Metrics"
@@ -186,19 +184,7 @@ function ContainerMetrics({
         </div>
       }
     >
-      {metrics.isError ? (
-        <PanelError message={metrics.error.message} layout="centered" />
-      ) : (
-        <PanelErrorBoundary title="Metrics could not be displayed">
-          <ContainerMetricsCharts
-            metrics={metrics.data}
-            pending={metrics.isPending}
-            gpu={(container.gpu_count ?? 0) > 0}
-            compact
-            className="sm:grid-cols-2 lg:grid-cols-2"
-          />
-        </PanelErrorBoundary>
-      )}
+      <ContainerMetricsCharts query={metrics} gpu={gpus(container) > 0} compact />
     </Panel>
   );
 }

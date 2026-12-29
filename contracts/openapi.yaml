@@ -1102,11 +1102,10 @@ paths:
     get:
       operationId: streamWorkloadOutput
       tags: [control]
-      summary: What the workload's containers wrote outside task attempts, one JSON ContainerLogEntry per line
+      summary: What the workload's containers printed, during tasks too, one JSON ContainerLogEntry per line
       description: >-
-        An HTTP workload and a pod run no task, so this is everything they
-        print. A followed stream stays open until the client closes it and
-        writes a blank line after 15 seconds without output.
+        A followed stream stays open until the client closes it and writes a
+        blank line after 15 seconds without output.
       parameters:
         - $ref: "#/components/parameters/LogAfter"
         - $ref: "#/components/parameters/LogTail"
@@ -4064,7 +4063,7 @@ paths:
       operationId: streamContainerOutput
       x-lazycloud-sdk: true
       tags: [workloads]
-      summary: What the container wrote outside task attempts, one JSON ContainerLogEntry per line
+      summary: What the container printed, during tasks too, one JSON ContainerLogEntry per line
       description: >-
         A followed stream ends once the container has stopped and its output
         is drained, and writes a blank line after 15 seconds without output.
@@ -8223,9 +8222,6 @@ components:
         state: { $ref: "#/components/schemas/ContainerState" }
         stop_reason: { $ref: "#/components/schemas/StopReason" }
         exit_message: { type: string }
-        machine:
-          description: The name of the machine the container was placed on.
-          type: string
         created_at: { type: string, format: date-time }
         assigned_at: { type: string, format: date-time }
         ready_at: { type: string, format: date-time }
@@ -8299,12 +8295,9 @@ components:
 
     PerformanceBucket:
       type: object
-      required: [timestamp, count, cold_starts, status_counts]
+      required: [timestamp, cold_starts, status_counts]
       properties:
         timestamp: { type: string, format: date-time }
-        count:
-          description: Finished tasks with a run time.
-          type: integer
         p50_ms: { type: number, format: double }
         p95_ms: { type: number, format: double }
         cold_starts: { type: integer }

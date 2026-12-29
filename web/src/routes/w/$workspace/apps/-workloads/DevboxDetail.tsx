@@ -320,13 +320,11 @@ function FailedStart({ workspace, devbox }: { workspace: string; devbox: Devbox 
             <SheetTitle>Start logs</SheetTitle>
           </DrawerHeader>
           {open ? (
-            <PanelErrorBoundary key={containerId} title="Logs could not be displayed">
-              <LogViewer
-                workspace={workspace}
-                source={{ output: containerId }}
-                className="min-h-0 flex-1"
-              />
-            </PanelErrorBoundary>
+            <LogViewer
+              workspace={workspace}
+              source={{ container: containerId }}
+              className="min-h-0 flex-1"
+            />
           ) : null}
         </SheetContent>
       </Sheet>
@@ -444,18 +442,13 @@ function DevboxMetrics({
     ...containerMetricsQueryOptions(workspace, containerId ?? "", devbox?.state === "running"),
     enabled: containerId !== undefined,
   });
-  if (metrics.isError) return <PanelError message={metrics.error.message} layout="centered" />;
   return (
-    <PanelErrorBoundary title="Metrics could not be displayed">
-      <ContainerMetricsCharts
-        metrics={containerId ? metrics.data : undefined}
-        pending={!devbox || (containerId !== undefined && metrics.isPending)}
-        empty={containerId ? undefined : "Metrics appear while the devbox runs"}
-        gpu={gpu}
-        showIo={false}
-        className="lg:grid-cols-1"
-      />
-    </PanelErrorBoundary>
+    <ContainerMetricsCharts
+      query={metrics}
+      empty={devbox && !containerId ? "Metrics appear while the devbox runs" : undefined}
+      gpu={gpu}
+      showIo={false}
+    />
   );
 }
 

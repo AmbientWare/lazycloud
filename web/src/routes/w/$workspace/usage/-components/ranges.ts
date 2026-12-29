@@ -1,4 +1,4 @@
-import { HOUR_MS } from "@/lib/activity-window";
+import { HOUR_MS, stepsStart } from "@/lib/activity-window";
 import type { Schemas } from "@/lib/api/client";
 import { RANGE_LABELS } from "@/lib/format";
 import { calendarMonthWindow, type UsageCostWindow } from "@/lib/queries/usage";
@@ -31,27 +31,28 @@ export function usageRange(key: UsageRangeKey, at: Date): UsageRange {
 }
 
 function span(key: UsageRangeKey, at: Date): { window: UsageCostWindow; bucket: UsageCostBucket } {
-  const hour = startOfHour(at);
-  const day = startOfDay(at);
+  const now = at.getTime();
+  const hourEnd = iso(stepsStart(HOUR_MS, 0, now));
+  const dayEnd = iso(stepsStart(DAY_MS, 0, now));
   switch (key) {
     case "24h":
       return {
-        window: { start: iso(hour - 23 * HOUR_MS), end: iso(hour + HOUR_MS) },
+        window: { start: iso(stepsStart(HOUR_MS, 24, now)), end: hourEnd },
         bucket: "hour",
       };
     case "7d":
       return {
-        window: { start: iso(day - 6 * DAY_MS), end: iso(day + DAY_MS) },
+        window: { start: iso(stepsStart(DAY_MS, 7, now)), end: dayEnd },
         bucket: "day",
       };
     case "30d":
       return {
-        window: { start: iso(day - 29 * DAY_MS), end: iso(day + DAY_MS) },
+        window: { start: iso(stepsStart(DAY_MS, 30, now)), end: dayEnd },
         bucket: "day",
       };
     case "month":
       return {
-        window: { start: calendarMonthWindow(at).start, end: iso(day + DAY_MS) },
+        window: { start: calendarMonthWindow(at).start, end: dayEnd },
         bucket: "day",
       };
   }
@@ -75,14 +76,6 @@ const dayLabel = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   month: "short",
 });
-
-function startOfHour(at: Date): number {
-  return Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate(), at.getUTCHours());
-}
-
-function startOfDay(at: Date): number {
-  return Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
-}
 
 function iso(milliseconds: number): string {
   return new Date(milliseconds).toISOString();

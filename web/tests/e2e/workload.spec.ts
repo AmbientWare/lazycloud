@@ -1,6 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-import { container, workload, workspace } from "../../src/test/fixtures";
+import { container, workloadDetail, workspace } from "../../src/test/fixtures";
 import { signIn, workspaceRoute, type Schemas } from "./fixtures/workspaces";
 
 const first = container({ id: "01a27221-b0ce-4e39-8c64-1f2600000001", app: "shop", name: "site" });
@@ -15,34 +15,19 @@ const line = (id: number, from: Schemas["Container"], data: string) =>
     data,
   } satisfies Schemas["ContainerLogEntry"])}\n`;
 
+const at = "apps/shop/workloads/web/site";
+
+async function mockSite(page: Page) {
+  await signIn(page, [workspace("workspace-test", "acme")]);
+  await page.route(workspaceRoute(at), (route) =>
+    route.fulfill({ json: workloadDetail({ app: "shop", name: "site", kind: "web" }) }),
+  );
+}
+
 test("a workload shows every container's logs together, or only the one picked", async ({
   page,
 }) => {
-  const site = workload({ app: "shop", name: "site", kind: "web" });
-  const at = "apps/shop/workloads/web/site";
-  await signIn(page, [workspace("workspace-test", "acme")]);
-  await page.route(workspaceRoute("changes/stream"), (route) =>
-    route.fulfill({ contentType: "text/event-stream", body: ": connected\n\n" }),
-  );
-  await page.route(workspaceRoute(at), (route) =>
-    route.fulfill({
-      json: {
-        workload: site,
-        release: {
-          id: "01a27221-b0ce-4e39-8c64-1f2600000003",
-          name: site.name,
-          created_at: site.created_at,
-          spec: {
-            kind: "web",
-            name: site.name,
-            source: {},
-            image: {},
-            resources: { cpu_millis: 1000, memory_mib: 256 },
-          },
-        },
-      } as Schemas["WorkloadDetail"],
-    }),
-  );
+  await mockSite(page);
   await page.route(workspaceRoute("containers"), (route) =>
     route.fulfill({ json: { containers: [first, second] } satisfies Schemas["ContainerPage"] }),
   );
@@ -59,7 +44,7 @@ test("a workload shows every container's logs together, or only the one picked",
     route.fulfill({ json: second }),
   );
 
-  await page.goto("/w/acme/apps/shop/workloads/web/site");
+  await page.goto(`/w/acme/${at}`);
   const activity = page.getByRole("region", { name: "Activity" });
   const log = activity.getByRole("list", { name: "Log output" });
   await expect(log).toContainText("from the first");
@@ -73,4 +58,51 @@ test("a workload shows every container's logs together, or only the one picked",
 
   await activity.getByRole("link", { name: "Show all" }).click();
   await expect(log).toContainText("from the first");
+});
+
+test("a container that stopped long ago still shows what it used", async ({ page }) => {
+  const stopped = container({
+    ...first,
+    state: "stopped",
+    created_at: "2026-12-01T06:00:00Z",
+    stopped_at: "2026-12-01T06:30:00Z",
+  });
+  await mockSite(page);
+  await page.route(workspaceRoute(`containers/${stopped.id}`), (route) =>
+    route.fulfill({ json: stopped }),
+  );
+  await page.route(workspaceRoute(`containers/${stopped.id}/metrics`), (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const end = Date.parse(query.get("end") ?? stopped.stopped_at!);
+    if (Date.parse(query.get("start")!) >= end) {
+      return route.fulfill({
+        status: 400,
+        json: { code: "invalid_argument", message: "start must be before end" },
+      });
+    }
+    return route.fulfill({
+      json: {
+        container_id: stopped.id,
+        step_seconds: 60,
+        cpu_total_millis: 1000,
+        memory_total_bytes: 256 * 1024 ** 2,
+        points: [
+          {
+            timestamp: "2026-12-01T06:10:00Z",
+            interval_ms: 60_000,
+            cpu_millis: 400,
+            memory_rss_bytes: 128 * 1024 ** 2,
+            memory_swap_bytes: 0,
+            network_recv_bytes: 0,
+            network_sent_bytes: 0,
+            disk_read_bytes: 0,
+            disk_write_bytes: 0,
+          },
+        ],
+      } satisfies Schemas["ContainerMetrics"],
+    });
+  });
+
+  await page.goto(`/w/acme/${at}/instances/${stopped.id}`);
+  await expect(page.getByRole("region", { name: "CPU" })).toContainText("0.4 CPU of 1 CPU");
 });

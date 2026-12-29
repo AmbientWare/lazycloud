@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Ban, Loader2, RotateCcw } from "lucide-react";
 
@@ -14,7 +14,6 @@ import { LiveDuration, LiveRelativeTime } from "@/components/shared/LiveTime";
 import { LogViewer } from "@/components/shared/LogViewer";
 import { Panel } from "@/components/shared/Panel";
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
-import { PanelError } from "@/components/shared/PanelError";
 import { ShellButton } from "@/components/shared/ShellDialog";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { TaskPendingNotice } from "@/components/shared/TaskPendingNotice";
@@ -24,6 +23,7 @@ import { Tabs, TabsContent } from "@/components/ui/tabs";
 import type { Schemas } from "@/lib/api/client";
 import { formatBytes, formatDuration, shortId } from "@/lib/format";
 import { containerMetricsQueryOptions } from "@/lib/queries/containers";
+import { wholeMinutes } from "@/lib/queries/metric-range";
 import {
   cancelTask,
   failureText,
@@ -45,7 +45,6 @@ import { StatCell } from "./StatCell";
 import { TaskTimeline } from "./TaskTimeline";
 import { PhaseBar } from "./TaskTimeline/PhaseBar";
 
-/** One task or request: how it went, what its container used meanwhile, and what it wrote. */
 export function TaskPane({
   workspace,
   workload,
@@ -266,20 +265,6 @@ function TaskSummary({
   );
 }
 
-const MINUTE_MS = 60_000;
-
-/** The whole minutes around a run: older metrics are kept per minute. */
-function runWindow({ startedAt, finishedAt }: ReturnType<typeof rowFacts>) {
-  if (!startedAt) return null;
-  const start = Math.floor(Date.parse(startedAt) / MINUTE_MS) * MINUTE_MS;
-  return {
-    start: new Date(start).toISOString(),
-    end: finishedAt
-      ? new Date(Math.ceil(Date.parse(finishedAt) / MINUTE_MS + 1) * MINUTE_MS).toISOString()
-      : undefined,
-  };
-}
-
 function TaskMetrics({
   workspace,
   workload: { app, kind, name },
@@ -291,7 +276,7 @@ function TaskMetrics({
 }) {
   const facts = rowFacts(row);
   const containerId = row.container_id;
-  const window = runWindow(facts);
+  const window = facts.startedAt ? wholeMinutes(facts.startedAt, facts.finishedAt) : null;
   const metrics = useQuery({
     ...containerMetricsQueryOptions(
       workspace,
@@ -300,6 +285,7 @@ function TaskMetrics({
       window,
     ),
     enabled: containerId !== undefined && window !== null,
+    placeholderData: keepPreviousData,
   });
   return (
     <Panel
@@ -327,18 +313,8 @@ function TaskMetrics({
           }
           className="h-24"
         />
-      ) : metrics.isError ? (
-        <PanelError message={metrics.error.message} layout="centered" />
       ) : (
-        <PanelErrorBoundary title="Metrics could not be displayed">
-          <ContainerMetricsCharts
-            metrics={metrics.data}
-            pending={metrics.isPending}
-            showIo={false}
-            compact
-            className="sm:grid-cols-2"
-          />
-        </PanelErrorBoundary>
+        <ContainerMetricsCharts query={metrics} showIo={false} compact />
       )}
     </Panel>
   );
@@ -368,13 +344,11 @@ function TaskInspector({
         <LinearTab value="trace">Trace</LinearTab>
       </LinearTabsList>
       <TabsContent value="logs" className="m-0 min-h-0 flex-1 overflow-hidden">
-        <PanelErrorBoundary title="Logs could not be displayed">
-          <LogViewer
-            workspace={workspace}
-            source={task ? { task: row.id } : { request: row.id }}
-            className="h-full min-h-0"
-          />
-        </PanelErrorBoundary>
+        <LogViewer
+          workspace={workspace}
+          source={task ? { task: row.id } : { request: row.id }}
+          className="h-full min-h-0"
+        />
       </TabsContent>
       <TabsContent value="result" className="m-0 min-h-0 flex-1 overflow-auto">
         <PanelErrorBoundary title="Result could not be displayed">

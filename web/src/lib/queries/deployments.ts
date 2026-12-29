@@ -155,6 +155,7 @@ export function performanceQueryOptions(
           signal,
         }),
       ),
+    refetchInterval: metricRefreshMs(range),
     meta: criticalLiveQueryMeta,
   });
 }

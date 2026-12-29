@@ -37,6 +37,14 @@ it("sends the typed values the playground form shows and refuses one it cannot r
   }
 });
 
+it("takes a JSON payload for a workload that accepts any named argument", () => {
+  const fields = playgroundFields({
+    return_schema: {},
+    parameters: [{ name: "values", json_schema: {}, required: true, kind: "rest_keyword" }],
+  });
+  expect(fields).toBeNull();
+});
+
 it("shows a request the endpoint answers", () => {
   const url = "http://127.0.0.1:9000/invoke";
   const input = { value: 4, label: "it's" };

@@ -8,13 +8,12 @@ import type { Schemas } from "@/lib/api/client";
 import { shortId } from "@/lib/format";
 import { formatCostNanos } from "@/lib/money";
 import type { MetricRange } from "@/lib/queries/metric-range";
-import { workloadCostQueryOptions } from "@/lib/queries/usage";
+import { accountWorkloadCostQueryOptions } from "@/lib/queries/usage";
 
 import { ContainerPicker } from "./ContainerPicker";
 import { MetricRangeControl } from "./MetricRangeControl";
 import { WorkloadCharts } from "./WorkloadCharts";
 
-/** Everything the workload's containers do together. */
 export function WorkloadPane({
   workspace,
   workload,
@@ -47,31 +46,28 @@ export function WorkloadPane({
         className="panel flex min-h-80 flex-1 flex-col overflow-hidden rounded-md"
         aria-label="Logs"
       >
-        <PanelErrorBoundary title="Logs could not be displayed">
-          <LogViewer
-            workspace={workspace}
-            source={{ workload: { app, kind, name } }}
-            container={(containerId) => (
-              <Link
-                to="/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId"
-                params={{ workspace, app, kind, name, containerId }}
-                search={true}
-                title={`Show only container ${containerId}`}
-                className="interactive-link truncate text-muted-foreground"
-              >
-                {shortId(containerId)}
-              </Link>
-            )}
-            className="min-h-0 flex-1"
-          />
-        </PanelErrorBoundary>
+        <LogViewer
+          workspace={workspace}
+          source={{ workload: { app, kind, name } }}
+          renderContainer={(containerId) => (
+            <Link
+              to="/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId"
+              params={{ workspace, app, kind, name, containerId }}
+              title={`Show only container ${containerId}`}
+              className="interactive-link truncate text-muted-foreground"
+            >
+              {shortId(containerId)}
+            </Link>
+          )}
+          className="min-h-0 flex-1"
+        />
       </section>
     </>
   );
 }
 
 function WorkloadCost({ workloadId, range }: { workloadId: string; range: MetricRange }) {
-  const cost = useQuery(workloadCostQueryOptions(workloadId, range));
+  const cost = useQuery(accountWorkloadCostQueryOptions(workloadId, range));
   if (!cost.data?.cost_nanos) return null;
   return (
     <span className="text-xs text-muted-foreground max-sm:hidden">

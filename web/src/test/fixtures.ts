@@ -217,6 +217,29 @@ export function workload(overrides: Partial<Schemas["Workload"]> = {}): Schemas[
   };
 }
 
+export function workloadDetail(
+  overrides: Parameters<typeof workload>[0],
+): Schemas["WorkloadDetail"] {
+  const deployed = workload(overrides);
+  const { kind, name, version, created_at } = deployed;
+  return {
+    workload: deployed,
+    release: {
+      id: "44444444-4444-4444-8444-444444444444",
+      name,
+      version,
+      created_at,
+      spec: {
+        kind,
+        name,
+        source: {},
+        image: {},
+        resources: { cpu_millis: 1000, memory_mib: 256 },
+      },
+    },
+  } as Schemas["WorkloadDetail"];
+}
+
 export function container(overrides: Partial<Schemas["Container"]> = {}): Schemas["Container"] {
   return {
     id: "container-1",

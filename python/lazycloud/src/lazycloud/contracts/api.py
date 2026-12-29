@@ -1797,9 +1797,6 @@ class ContainerLifecycle(APIModel):
     state: ContainerState
     stop_reason: StopReason | None = None
     exit_message: str | None = None
-    machine: Annotated[
-        str | None, Field(description="The name of the machine the container was placed on.")
-    ] = None
     created_at: AwareDatetime
     assigned_at: AwareDatetime | None = None
     ready_at: AwareDatetime | None = None
@@ -1853,7 +1850,6 @@ class TaskStatusCounts(APIModel):
 
 class PerformanceBucket(APIModel):
     timestamp: AwareDatetime
-    count: Annotated[int, Field(description="Finished tasks with a run time.")]
     p50_ms: float | None = None
     p95_ms: float | None = None
     cold_starts: int

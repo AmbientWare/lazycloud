@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { MetricChart } from "@/components/shared/MetricChart";
-import { EMPTY_BYTE_TICKS, EMPTY_CPU_TICKS } from "@/components/shared/MetricChart/ticks";
+import { EMPTY_BYTE_TICKS } from "@/components/shared/MetricChart/ticks";
 import { PanelError } from "@/components/shared/PanelError";
+import { ResourceCharts } from "@/components/shared/ResourceCharts";
 import type { Schemas } from "@/lib/api/client";
 import {
   countLabel,
   formatBytes,
-  formatCpu,
   formatDuration,
   formatTimestamp,
   timePattern,
@@ -16,9 +16,8 @@ import { performanceQueryOptions, workloadMetricsQueryOptions } from "@/lib/quer
 import type { MetricRange } from "@/lib/queries/metric-range";
 import { servesRequests } from "@/lib/queries/tasks";
 
-const COUNT_TICKS = [0, 1, 2, 3, 4];
-const DURATION_TICKS = [0, 250, 500, 750, 1_000];
-const RESERVED_COLOR = "var(--muted-foreground)";
+const COUNT_TICKS = [0, 4];
+const DURATION_TICKS = [0, 1_000];
 
 export function WorkloadCharts({
   workspace,
@@ -31,19 +30,24 @@ export function WorkloadCharts({
 }) {
   const metrics = useQuery(workloadMetricsQueryOptions(workspace, workload, range));
   const performance = useQuery(performanceQueryOptions(workspace, workload, range));
-  const error = metrics.error ?? performance.error;
-  if (error && !(metrics.data && performance.data)) {
-    return <PanelError message={error.message} layout="centered" />;
-  }
+  const useError = metrics.data ? null : metrics.error;
+  const callError = performance.data || workload.kind === "pod" ? null : performance.error;
+  if (useError && callError) return <PanelError message={useError.message} layout="centered" />;
   return (
     <div
       aria-busy={metrics.isPending || performance.isPending}
       className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2 2xl:grid-cols-3"
     >
-      {workload.kind === "pod" ? null : (
+      {callError ? (
+        <PanelError message={callError.message} layout="centered" />
+      ) : workload.kind === "pod" ? null : (
         <CallCharts kind={workload.kind} performance={performance.data} />
       )}
-      <UseCharts metrics={metrics.data} performance={performance.data} />
+      {useError ? (
+        <PanelError message={useError.message} layout="centered" />
+      ) : (
+        <UseCharts metrics={metrics.data} performance={performance.data} />
+      )}
     </div>
   );
 }
@@ -69,16 +73,16 @@ function CallCharts({
         title={calls === "requests" ? "Requests" : "Tasks"}
         rows={rows}
         series={[
-          { key: "succeeded", label: "Succeeded", color: "var(--positive)", shape: "bar" },
-          { key: "failed", label: "Failed", color: "var(--destructive)", shape: "bar" },
+          { key: "succeeded", label: "Succeeded", shape: "bar", tone: "main" },
+          { key: "failed", label: "Failed", shape: "bar", tone: "failed" },
           {
             key: "other",
             label: calls === "requests" ? "Closed by the caller" : "Unfinished or cancelled",
-            color: "var(--muted-foreground)",
             shape: "bar",
+            tone: "muted",
           },
         ]}
-        ticks={COUNT_TICKS}
+        emptyTicks={COUNT_TICKS}
         format={(value) => value.toLocaleString()}
         readout={
           total > 0 ? (
@@ -97,10 +101,10 @@ function CallCharts({
         title="Duration"
         rows={rows}
         series={[
-          { key: "p95", label: "p95", color: "var(--chart-3)", shape: "line" },
-          { key: "p50", label: "p50", color: "var(--muted-foreground)", shape: "dashed" },
+          { key: "p95", label: "p95", shape: "line", tone: "main" },
+          { key: "p50", label: "p50", shape: "line", tone: "muted" },
         ]}
-        ticks={DURATION_TICKS}
+        emptyTicks={DURATION_TICKS}
         format={formatDuration}
         readout={
           latest && latest.p50 !== null && latest.p95 !== null
@@ -122,61 +126,20 @@ function UseCharts({
 }) {
   const rows = metrics ? levelRows(metrics) : [];
   const egress = metrics ? egressRows(metrics) : [];
-  const latest = rows.at(-1);
   const sent = egress.reduce((sum, row) => sum + row.bytes, 0);
   const started = performance?.buckets.reduce((sum, bucket) => sum + bucket.cold_starts, 0) ?? 0;
   const ran = rows.some((row) => row.containers > 0);
-  const shared = { rows, compact: true, empty: metrics && !ran ? "No containers ran" : undefined };
+  const shared = { rows, compact: true, empty: metrics && !ran ? "No usage recorded" : undefined };
 
   return (
     <>
-      <MetricChart
-        {...shared}
-        title="CPU"
-        series={[
-          { key: "cpu", label: "Used", color: "var(--chart-1)", shape: "area" },
-          { key: "cpuReserved", label: "Reserved", color: RESERVED_COLOR, shape: "dashed" },
-        ]}
-        ticks={EMPTY_CPU_TICKS}
-        format={formatCpu}
-        readout={latest && ran ? ofReserved(latest.cpu, latest.cpuReserved, formatCpu) : null}
-      />
-      <MetricChart
-        {...shared}
-        title="Memory"
-        series={[
-          { key: "memory", label: "Used", color: "var(--chart-2)", shape: "area" },
-          { key: "memoryReserved", label: "Reserved", color: RESERVED_COLOR, shape: "dashed" },
-        ]}
-        ticks={EMPTY_BYTE_TICKS}
-        format={formatBytes}
-        readout={
-          latest && ran ? ofReserved(latest.memory, latest.memoryReserved, formatBytes) : null
-        }
-      />
-      {rows.some((row) => row.gpuMemoryTotal !== null) ? (
-        <MetricChart
-          {...shared}
-          title="GPU memory"
-          series={[
-            { key: "gpuMemory", label: "Used", color: "var(--chart-3)", shape: "area" },
-            { key: "gpuMemoryTotal", label: "Total", color: RESERVED_COLOR, shape: "dashed" },
-          ]}
-          ticks={EMPTY_BYTE_TICKS}
-          format={formatBytes}
-          readout={
-            latest?.gpuMemory != null && latest.gpuMemoryTotal !== null
-              ? ofReserved(latest.gpuMemory, latest.gpuMemoryTotal, formatBytes)
-              : null
-          }
-        />
-      ) : null}
+      <ResourceCharts {...shared} />
       <MetricChart
         compact
         title="Egress"
         rows={egress}
-        series={[{ key: "bytes", label: "Sent", color: "var(--chart-5)", shape: "bar" }]}
-        ticks={EMPTY_BYTE_TICKS}
+        series={[{ key: "bytes", label: "Sent", shape: "bar", tone: "main" }]}
+        emptyTicks={EMPTY_BYTE_TICKS}
         format={formatBytes}
         readout={sent > 0 ? formatBytes(sent) : null}
         empty={metrics && sent === 0 ? "Nothing sent" : undefined}
@@ -184,29 +147,27 @@ function UseCharts({
       <MetricChart
         {...shared}
         title="Containers"
-        series={[{ key: "containers", label: "Running", color: "var(--chart-4)", shape: "area" }]}
-        ticks={COUNT_TICKS}
-        format={(value) => Number(value.toFixed(1)).toLocaleString()}
+        series={[{ key: "containers", label: "Running", shape: "step", tone: "main" }]}
+        emptyTicks={COUNT_TICKS}
+        format={(value) => value.toLocaleString()}
         readout={started > 0 ? countLabel(started, "start") : null}
       />
     </>
   );
 }
 
-function ofReserved(used: number, reserved: number, format: (value: number) => string): string {
-  return `${format(used)} of ${format(reserved)}`;
-}
+const threeDigits = (average: number) => Number(average.toPrecision(3));
 
 function levelRows(metrics: Schemas["WorkloadMetrics"]) {
   const pattern = timePattern(metrics.start, metrics.end, metrics.step_seconds);
   return metrics.points.map((point) => ({
     label: formatTimestamp(point.timestamp, pattern),
-    containers: point.containers,
-    cpu: point.cpu_millis,
-    cpuReserved: point.cpu_total_millis,
-    memory: point.memory_rss_bytes,
+    containers: threeDigits(point.containers),
+    cpuUsed: threeDigits(point.cpu_millis),
+    cpuReserved: threeDigits(point.cpu_total_millis),
+    memoryUsed: point.memory_rss_bytes,
     memoryReserved: point.memory_total_bytes,
-    gpuMemory: point.gpu_memory_used_bytes ?? null,
+    gpuMemoryUsed: point.gpu_memory_used_bytes ?? null,
     gpuMemoryTotal: point.gpu_memory_total_bytes ?? null,
   }));
 }

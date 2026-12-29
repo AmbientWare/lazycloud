@@ -73,7 +73,7 @@ func (o *Observability) WorkloadPerformance(ctx context.Context, ws identity.Wor
 	}
 	for _, r := range rows {
 		out.Buckets = append(out.Buckets, apitypes.PerformanceBucket{
-			Timestamp: r.Bucket, Count: int(r.Finished), P50Ms: r.P50Ms, P95Ms: r.P95Ms, ColdStarts: int(r.ColdStarts),
+			Timestamp: r.Bucket, P50Ms: r.P50Ms, P95Ms: r.P95Ms, ColdStarts: int(r.ColdStarts),
 			StatusCounts: apitypes.TaskStatusCounts{
 				Queued: int(r.Queued), Running: int(r.Running), Succeeded: int(r.Succeeded),
 				Failed: int(r.Failed), Cancelled: int(r.Cancelled),

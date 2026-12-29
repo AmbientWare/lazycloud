@@ -121,8 +121,11 @@ export const workspaceQueryKeys = {
       [...workspaceRoot(workspace), "containers", "lifecycle", containerId] as const,
     ofWorkload: (workspace: string, workloadId: string) =>
       [...workspaceRoot(workspace), "containers", "list", "workload", workloadId] as const,
-    metrics: (workspace: string, containerId: string, window: MetricRange | TimeWindow | null) =>
-      [...workspaceRoot(workspace), "containers", "metrics", containerId, window] as const,
+    metrics: (
+      workspace: string,
+      containerId: string,
+      window: TimeWindow | { range: MetricRange; stopped: string | undefined } | null,
+    ) => [...workspaceRoot(workspace), "containers", "metrics", containerId, window] as const,
     files: (workspace: string, containerId: string, path?: string) =>
       [
         ...workspaceRoot(workspace),

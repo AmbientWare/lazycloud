@@ -9,7 +9,6 @@ export type LogSource =
   | { workload: WorkloadRef }
   | { task: string }
   | { container: string }
-  | { output: string }
   | { request: string }
   | { database: string };
 
@@ -29,48 +28,26 @@ function openStream(
   signal: AbortSignal,
 ) {
   const options = { parseAs: "stream" as const, signal };
-  if ("workload" in source) return openWorkloadStream(workspace, source.workload, query, options);
   return ok(
-    "task" in source
-      ? api.GET("/v1/workspaces/{workspace}/tasks/{task}/logs", {
+    "workload" in source
+      ? api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/output", {
           ...options,
-          params: { path: { workspace, task: source.task }, query },
+          params: { path: { workspace, ...source.workload }, query },
         })
-      : "output" in source
-        ? api.GET("/v1/workspaces/{workspace}/containers/{container}/output", {
+      : "task" in source
+        ? api.GET("/v1/workspaces/{workspace}/tasks/{task}/logs", {
             ...options,
-            params: {
-              path: { workspace, container: source.output },
-              query,
-            },
+            params: { path: { workspace, task: source.task }, query },
           })
         : "database" in source
           ? api.GET("/v1/workspaces/{workspace}/databases/{database}/logs", {
               ...options,
-              params: {
-                path: { workspace, database: source.database },
-                query,
-              },
+              params: { path: { workspace, database: source.database }, query },
             })
-          : api.GET("/v1/workspaces/{workspace}/containers/{container}/logs", {
+          : api.GET("/v1/workspaces/{workspace}/containers/{container}/output", {
               ...options,
               params: { path: { workspace, container: source.container }, query },
             }),
-  ).then(bodyStream);
-}
-
-/** A function's lines belong to its tasks; every other kind prints outside tasks. */
-function openWorkloadStream(
-  workspace: string,
-  { app, kind, name }: WorkloadRef,
-  query: { after?: number; tail?: number; follow: boolean },
-  options: { parseAs: "stream"; signal: AbortSignal },
-) {
-  const request = { ...options, params: { path: { workspace, app, kind, name }, query } };
-  return ok(
-    kind === "function"
-      ? api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/logs", request)
-      : api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/output", request),
   ).then(bodyStream);
 }
 
@@ -150,9 +127,7 @@ async function sourceFinished(
   }
   const container = await ok(
     api.GET("/v1/workspaces/{workspace}/containers/{container}", {
-      params: {
-        path: { workspace, container: "output" in source ? source.output : source.container },
-      },
+      params: { path: { workspace, container: source.container } },
       signal,
     }),
   );

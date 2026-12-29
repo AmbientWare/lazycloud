@@ -56,36 +56,33 @@ export function accountCostSeriesQueryOptions(
 ) {
   return queryOptions({
     queryKey: accountQueryKeys.usage.series({ ...window, ...filter, bucket }),
-    queryFn: () =>
-      ok(
-        api.GET("/v1/billing/cost-series", {
-          params: { query: { ...window, ...filter, bucket } },
-        }),
-      ),
+    queryFn: ({ signal }) => costSeries({ ...window, ...filter, bucket }, signal),
     staleTime: 30_000,
   });
 }
 
-/** What the signed-in account paid for the workload; nothing for one another account pays for. */
-export function workloadCostQueryOptions(workloadId: string, range: MetricRange) {
+export function accountWorkloadCostQueryOptions(workloadId: string, range: MetricRange) {
   return queryOptions({
     queryKey: accountQueryKeys.usage.workload(workloadId, range),
     queryFn: ({ signal }) =>
-      ok(
-        api.GET("/v1/billing/cost-series", {
-          params: {
-            query: {
-              start: metricWindow(range).start,
-              end: new Date().toISOString(),
-              workload_id: workloadId,
-              bucket: "day",
-            },
-          },
-          signal,
-        }),
+      costSeries(
+        {
+          start: metricWindow(range).start,
+          end: new Date().toISOString(),
+          workload_id: workloadId,
+          bucket: "day",
+        },
+        signal,
       ),
-    staleTime: metricRefreshMs(range),
+    refetchInterval: metricRefreshMs(range),
   });
+}
+
+function costSeries(
+  query: UsageCostWindow & UsageCostFilter & { bucket: Schemas["UsageCostBucket"] },
+  signal: AbortSignal,
+) {
+  return ok(api.GET("/v1/billing/cost-series", { params: { query }, signal }));
 }
 
 export function calendarMonthWindow(at: Date): UsageCostWindow {
