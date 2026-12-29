@@ -14,13 +14,12 @@ import (
 
 const containerLifecycles = `-- name: ContainerLifecycles :many
 select c.id, a.name as app_name, w.name as function_name, c.state, c.stop_reason, c.exit_message,
-       h.name as host_name, c.created_at, c.assigned_at, c.ready_at, c.drain_started_at, c.stopped_at,
+       c.created_at, c.assigned_at, c.ready_at, c.drain_started_at, c.stopped_at,
        now()::timestamptz as observed_at
 from containers c
 join releases r on r.id = c.release_id
 join workloads w on w.id = r.workload_id
 join apps a on a.id = w.app_id
-left join hosts h on h.id = c.host_id
 where c.workspace_id = $1 and c.id = any($2::uuid[])
 order by c.id
 `
@@ -37,7 +36,6 @@ type ContainerLifecyclesRow struct {
 	State          string
 	StopReason     *string
 	ExitMessage    *string
-	HostName       *string
 	CreatedAt      time.Time
 	AssignedAt     *time.Time
 	ReadyAt        *time.Time
@@ -62,7 +60,6 @@ func (q *Queries) ContainerLifecycles(ctx context.Context, arg ContainerLifecycl
 			&i.State,
 			&i.StopReason,
 			&i.ExitMessage,
-			&i.HostName,
 			&i.CreatedAt,
 			&i.AssignedAt,
 			&i.ReadyAt,

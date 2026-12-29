@@ -6,7 +6,6 @@ import { ArrowUpRight, Play } from "lucide-react";
 import { ActionError } from "@/components/shared/ActionError";
 import { PanelError } from "@/components/shared/PanelError";
 import { ContentTransition } from "@/components/shared/ContentTransition";
-import { ResultBody } from "@/components/shared/TaskDrawer/ResultBody";
 import { StatusChip } from "@/components/shared/StatusChip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,7 +23,9 @@ import { endpointRequest, invokeFunction, invokeHttp, type InvokeResult } from "
 import { exampleBody } from "@/lib/client-contract";
 import type { JsonValue } from "@/lib/json";
 import { failureText, taskQueryOptions } from "@/lib/queries/tasks";
+import { taskLink } from "@/lib/task-link";
 
+import { ResultBody } from "./ResultBody";
 import { buildBody, playgroundFields, type PlaygroundField } from "./playground-form";
 
 const OMITTED = "omitted";
@@ -246,14 +247,7 @@ function TaskInvokeOutcome({
           <StatusChip status={task.data.task.status} live={task.data.task.status === "running"} />
         ) : null}
         <Link
-          to="/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId"
-          params={{
-            workspace,
-            app: workload.app,
-            kind: workload.kind,
-            name: workload.name,
-            taskId,
-          }}
+          {...taskLink(workspace, { ...workload, id: taskId })}
           className="ml-auto flex items-center gap-1 text-xs font-medium text-brand hover:underline"
         >
           Open task

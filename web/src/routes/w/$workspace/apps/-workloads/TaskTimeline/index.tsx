@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Link, type LinkProps } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 
 import { useLiveNow } from "@/hooks/use-live-now";
 import { ContentTransition } from "@/components/shared/ContentTransition";
@@ -22,17 +22,10 @@ import {
   type CallGraphNode,
   type TaskRow,
 } from "@/lib/queries/tasks";
+import { taskLink } from "@/lib/task-link";
 import { cn } from "@/lib/utils";
 
-export function TaskTimeline({
-  workspace,
-  taskLink,
-  row: record,
-}: {
-  workspace: string;
-  taskLink: (taskId: string) => Pick<LinkProps, "to" | "params" | "search">;
-  row: TaskRow;
-}) {
+export function TaskTimeline({ workspace, row: record }: { workspace: string; row: TaskRow }) {
   const request = isRequest(record);
   const rootId = request ? record.id : record.root_task_id;
   const graph = useQuery({ ...callGraphQueryOptions(workspace, rootId), enabled: !request });
@@ -89,7 +82,8 @@ export function TaskTimeline({
             key={row.node.task_id}
             row={row}
             highlighted={row.node.task_id === record.id}
-            taskLink={taskLink}
+            workspace={workspace}
+            kind={rowFacts(record).kind}
             domain={domain}
             nowMs={nowMs}
             stages={stagesByContainer.get(row.node.container_id ?? "") ?? []}
@@ -103,14 +97,16 @@ export function TaskTimeline({
 function TimelineBarRow({
   row,
   highlighted,
-  taskLink,
+  workspace,
+  kind,
   domain,
   nowMs,
   stages,
 }: {
   row: TimelineRow;
   highlighted: boolean;
-  taskLink: (taskId: string) => Pick<LinkProps, "to" | "params" | "search">;
+  workspace: string;
+  kind: Schemas["WorkloadKind"];
   domain: NonNullable<ReturnType<typeof timelineDomain>>;
   nowMs: number;
   stages: readonly Schemas["LifecycleStage"][];
@@ -129,7 +125,7 @@ function TimelineBarRow({
           isLastSibling={isLastSibling}
         />
         <Link
-          {...taskLink(node.task_id)}
+          {...taskLink(workspace, { id: node.task_id, app: node.app, kind, name: node.function })}
           aria-current={highlighted ? "page" : undefined}
           className="interactive-link font-mono min-w-0 truncate text-xs font-medium"
           title={label}
@@ -140,7 +136,7 @@ function TimelineBarRow({
           {status}
         </span>
       </div>
-      <LifecycleStrip phases={phases} domain={domain} showLegend={false} />
+      <LifecycleStrip phases={phases} domain={domain} />
     </div>
   );
 }

@@ -38,7 +38,7 @@ func (q *Queries) ContainerLogTail(ctx context.Context, arg ContainerLogTailPara
 }
 
 const containerLogsAfter = `-- name: ContainerLogsAfter :many
-select id, task_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
+select id, task_id, container_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from task_logs
 where container_id = $1 and (writer, id) > (($2::bigint)::text::xid8, $3::bigint)
@@ -54,14 +54,15 @@ type ContainerLogsAfterParams struct {
 }
 
 type ContainerLogsAfterRow struct {
-	ID       int64
-	TaskID   uuid.UUID
-	Attempt  int32
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-	Writer   int64
-	Settled  bool
+	ID          int64
+	TaskID      uuid.UUID
+	ContainerID uuid.UUID
+	Attempt     int32
+	Stream      string
+	Data        string
+	LoggedAt    time.Time
+	Writer      int64
+	Settled     bool
 }
 
 func (q *Queries) ContainerLogsAfter(ctx context.Context, arg ContainerLogsAfterParams) ([]ContainerLogsAfterRow, error) {
@@ -81,6 +82,7 @@ func (q *Queries) ContainerLogsAfter(ctx context.Context, arg ContainerLogsAfter
 		if err := rows.Scan(
 			&i.ID,
 			&i.TaskID,
+			&i.ContainerID,
 			&i.Attempt,
 			&i.Stream,
 			&i.Data,
@@ -242,7 +244,7 @@ func (q *Queries) TaskLogTail(ctx context.Context, arg TaskLogTailParams) (TaskL
 }
 
 const taskLogsAfter = `-- name: TaskLogsAfter :many
-select id, task_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
+select id, task_id, container_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from task_logs
 where task_id = $1 and (writer, id) > (($2::bigint)::text::xid8, $3::bigint)
@@ -258,14 +260,15 @@ type TaskLogsAfterParams struct {
 }
 
 type TaskLogsAfterRow struct {
-	ID       int64
-	TaskID   uuid.UUID
-	Attempt  int32
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-	Writer   int64
-	Settled  bool
+	ID          int64
+	TaskID      uuid.UUID
+	ContainerID uuid.UUID
+	Attempt     int32
+	Stream      string
+	Data        string
+	LoggedAt    time.Time
+	Writer      int64
+	Settled     bool
 }
 
 func (q *Queries) TaskLogsAfter(ctx context.Context, arg TaskLogsAfterParams) ([]TaskLogsAfterRow, error) {
@@ -285,6 +288,7 @@ func (q *Queries) TaskLogsAfter(ctx context.Context, arg TaskLogsAfterParams) ([
 		if err := rows.Scan(
 			&i.ID,
 			&i.TaskID,
+			&i.ContainerID,
 			&i.Attempt,
 			&i.Stream,
 			&i.Data,
@@ -361,7 +365,7 @@ func (q *Queries) WorkloadLogTail(ctx context.Context, arg WorkloadLogTailParams
 }
 
 const workloadLogsAfter = `-- name: WorkloadLogsAfter :many
-select id, task_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
+select id, task_id, container_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from task_logs
 where workload_id = $1 and (writer, id) > (($2::bigint)::text::xid8, $3::bigint)
@@ -377,14 +381,15 @@ type WorkloadLogsAfterParams struct {
 }
 
 type WorkloadLogsAfterRow struct {
-	ID       int64
-	TaskID   uuid.UUID
-	Attempt  int32
-	Stream   string
-	Data     string
-	LoggedAt time.Time
-	Writer   int64
-	Settled  bool
+	ID          int64
+	TaskID      uuid.UUID
+	ContainerID uuid.UUID
+	Attempt     int32
+	Stream      string
+	Data        string
+	LoggedAt    time.Time
+	Writer      int64
+	Settled     bool
 }
 
 func (q *Queries) WorkloadLogsAfter(ctx context.Context, arg WorkloadLogsAfterParams) ([]WorkloadLogsAfterRow, error) {
@@ -404,6 +409,7 @@ func (q *Queries) WorkloadLogsAfter(ctx context.Context, arg WorkloadLogsAfterPa
 		if err := rows.Scan(
 			&i.ID,
 			&i.TaskID,
+			&i.ContainerID,
 			&i.Attempt,
 			&i.Stream,
 			&i.Data,

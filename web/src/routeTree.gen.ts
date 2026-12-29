@@ -31,11 +31,11 @@ import { Route as WWorkspaceMapIndexRouteImport } from './routes/w/$workspace/ma
 import { Route as WWorkspaceSandboxesContainerIdRouteImport } from './routes/w/$workspace/sandboxes/$containerId'
 import { Route as WWorkspaceSecretsIndexRouteImport } from './routes/w/$workspace/secrets/index'
 import { Route as WWorkspaceStorageIndexRouteImport } from './routes/w/$workspace/storage/index'
-import { Route as WWorkspaceTasksTaskIdRouteImport } from './routes/w/$workspace/tasks.$taskId'
+import { Route as WWorkspaceTasksTaskIdRouteImport } from './routes/w/$workspace/tasks_.$taskId'
 import { Route as WWorkspaceUsageIndexRouteImport } from './routes/w/$workspace/usage/index'
 import { Route as WWorkspaceStorageDatabasesDatabaseIdRouteImport } from './routes/w/$workspace/storage/databases.$databaseId'
-import { Route as WWorkspaceAppsAppTasksTaskIdRouteImport } from './routes/w/$workspace/apps/$app.tasks.$taskId'
 import { Route as WWorkspaceAppsAppWorkloadsKindNameRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name'
+import { Route as WWorkspaceAppsAppWorkloadsKindNameIndexRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name.index'
 import { Route as WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name.instances.$containerId'
 import { Route as WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRouteImport } from './routes/w/$workspace/apps/$app_.workloads.$kind.$name.tasks.$taskId'
 
@@ -153,9 +153,9 @@ const WWorkspaceStorageIndexRoute = WWorkspaceStorageIndexRouteImport.update({
   getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
 const WWorkspaceTasksTaskIdRoute = WWorkspaceTasksTaskIdRouteImport.update({
-  id: '/$taskId',
-  path: '/$taskId',
-  getParentRoute: () => WWorkspaceTasksRoute,
+  id: '/tasks_/$taskId',
+  path: '/tasks/$taskId',
+  getParentRoute: () => WWorkspaceRouteRoute,
 } as any)
 const WWorkspaceUsageIndexRoute = WWorkspaceUsageIndexRouteImport.update({
   id: '/usage/',
@@ -168,17 +168,17 @@ const WWorkspaceStorageDatabasesDatabaseIdRoute =
     path: '/storage/databases/$databaseId',
     getParentRoute: () => WWorkspaceRouteRoute,
   } as any)
-const WWorkspaceAppsAppTasksTaskIdRoute =
-  WWorkspaceAppsAppTasksTaskIdRouteImport.update({
-    id: '/tasks/$taskId',
-    path: '/tasks/$taskId',
-    getParentRoute: () => WWorkspaceAppsAppRoute,
-  } as any)
 const WWorkspaceAppsAppWorkloadsKindNameRoute =
   WWorkspaceAppsAppWorkloadsKindNameRouteImport.update({
     id: '/apps/$app_/workloads/$kind/$name',
     path: '/apps/$app/workloads/$kind/$name',
     getParentRoute: () => WWorkspaceRouteRoute,
+  } as any)
+const WWorkspaceAppsAppWorkloadsKindNameIndexRoute =
+  WWorkspaceAppsAppWorkloadsKindNameIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => WWorkspaceAppsAppWorkloadsKindNameRoute,
   } as any)
 const WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute =
   WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRouteImport.update({
@@ -206,9 +206,9 @@ export interface FileRoutesByFullPath {
   '/invitations/$token': typeof InvitationsTokenRoute
   '/legal/privacy': typeof LegalPrivacyRoute
   '/legal/terms': typeof LegalTermsRoute
-  '/w/$workspace/tasks': typeof WWorkspaceTasksRouteWithChildren
+  '/w/$workspace/tasks': typeof WWorkspaceTasksRoute
   '/w/$workspace/': typeof WWorkspaceIndexRoute
-  '/w/$workspace/apps/$app': typeof WWorkspaceAppsAppRouteWithChildren
+  '/w/$workspace/apps/$app': typeof WWorkspaceAppsAppRoute
   '/w/$workspace/databases/$databaseId': typeof WWorkspaceDatabasesDatabaseIdRoute
   '/w/$workspace/sandboxes/$containerId': typeof WWorkspaceSandboxesContainerIdRoute
   '/w/$workspace/tasks/$taskId': typeof WWorkspaceTasksTaskIdRoute
@@ -219,8 +219,8 @@ export interface FileRoutesByFullPath {
   '/w/$workspace/storage/': typeof WWorkspaceStorageIndexRoute
   '/w/$workspace/usage/': typeof WWorkspaceUsageIndexRoute
   '/w/$workspace/storage/databases/$databaseId': typeof WWorkspaceStorageDatabasesDatabaseIdRoute
-  '/w/$workspace/apps/$app/tasks/$taskId': typeof WWorkspaceAppsAppTasksTaskIdRoute
   '/w/$workspace/apps/$app/workloads/$kind/$name': typeof WWorkspaceAppsAppWorkloadsKindNameRouteWithChildren
+  '/w/$workspace/apps/$app/workloads/$kind/$name/': typeof WWorkspaceAppsAppWorkloadsKindNameIndexRoute
   '/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId': typeof WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute
   '/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId': typeof WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute
 }
@@ -236,9 +236,9 @@ export interface FileRoutesByTo {
   '/invitations/$token': typeof InvitationsTokenRoute
   '/legal/privacy': typeof LegalPrivacyRoute
   '/legal/terms': typeof LegalTermsRoute
-  '/w/$workspace/tasks': typeof WWorkspaceTasksRouteWithChildren
+  '/w/$workspace/tasks': typeof WWorkspaceTasksRoute
   '/w/$workspace': typeof WWorkspaceIndexRoute
-  '/w/$workspace/apps/$app': typeof WWorkspaceAppsAppRouteWithChildren
+  '/w/$workspace/apps/$app': typeof WWorkspaceAppsAppRoute
   '/w/$workspace/databases/$databaseId': typeof WWorkspaceDatabasesDatabaseIdRoute
   '/w/$workspace/sandboxes/$containerId': typeof WWorkspaceSandboxesContainerIdRoute
   '/w/$workspace/tasks/$taskId': typeof WWorkspaceTasksTaskIdRoute
@@ -249,8 +249,7 @@ export interface FileRoutesByTo {
   '/w/$workspace/storage': typeof WWorkspaceStorageIndexRoute
   '/w/$workspace/usage': typeof WWorkspaceUsageIndexRoute
   '/w/$workspace/storage/databases/$databaseId': typeof WWorkspaceStorageDatabasesDatabaseIdRoute
-  '/w/$workspace/apps/$app/tasks/$taskId': typeof WWorkspaceAppsAppTasksTaskIdRoute
-  '/w/$workspace/apps/$app/workloads/$kind/$name': typeof WWorkspaceAppsAppWorkloadsKindNameRouteWithChildren
+  '/w/$workspace/apps/$app/workloads/$kind/$name': typeof WWorkspaceAppsAppWorkloadsKindNameIndexRoute
   '/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId': typeof WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute
   '/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId': typeof WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute
 }
@@ -268,12 +267,12 @@ export interface FileRoutesById {
   '/invitations/$token': typeof InvitationsTokenRoute
   '/legal/privacy': typeof LegalPrivacyRoute
   '/legal/terms': typeof LegalTermsRoute
-  '/w/$workspace/tasks': typeof WWorkspaceTasksRouteWithChildren
+  '/w/$workspace/tasks': typeof WWorkspaceTasksRoute
   '/w/$workspace/': typeof WWorkspaceIndexRoute
-  '/w/$workspace/apps/$app': typeof WWorkspaceAppsAppRouteWithChildren
+  '/w/$workspace/apps/$app': typeof WWorkspaceAppsAppRoute
   '/w/$workspace/databases/$databaseId': typeof WWorkspaceDatabasesDatabaseIdRoute
   '/w/$workspace/sandboxes/$containerId': typeof WWorkspaceSandboxesContainerIdRoute
-  '/w/$workspace/tasks/$taskId': typeof WWorkspaceTasksTaskIdRoute
+  '/w/$workspace/tasks_/$taskId': typeof WWorkspaceTasksTaskIdRoute
   '/w/$workspace/apps/': typeof WWorkspaceAppsIndexRoute
   '/w/$workspace/databases/': typeof WWorkspaceDatabasesIndexRoute
   '/w/$workspace/map/': typeof WWorkspaceMapIndexRoute
@@ -281,8 +280,8 @@ export interface FileRoutesById {
   '/w/$workspace/storage/': typeof WWorkspaceStorageIndexRoute
   '/w/$workspace/usage/': typeof WWorkspaceUsageIndexRoute
   '/w/$workspace/storage/databases/$databaseId': typeof WWorkspaceStorageDatabasesDatabaseIdRoute
-  '/w/$workspace/apps/$app/tasks/$taskId': typeof WWorkspaceAppsAppTasksTaskIdRoute
   '/w/$workspace/apps/$app_/workloads/$kind/$name': typeof WWorkspaceAppsAppWorkloadsKindNameRouteWithChildren
+  '/w/$workspace/apps/$app_/workloads/$kind/$name/': typeof WWorkspaceAppsAppWorkloadsKindNameIndexRoute
   '/w/$workspace/apps/$app_/workloads/$kind/$name/instances/$containerId': typeof WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute
   '/w/$workspace/apps/$app_/workloads/$kind/$name/tasks/$taskId': typeof WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute
 }
@@ -314,8 +313,8 @@ export interface FileRouteTypes {
     | '/w/$workspace/storage/'
     | '/w/$workspace/usage/'
     | '/w/$workspace/storage/databases/$databaseId'
-    | '/w/$workspace/apps/$app/tasks/$taskId'
     | '/w/$workspace/apps/$app/workloads/$kind/$name'
+    | '/w/$workspace/apps/$app/workloads/$kind/$name/'
     | '/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId'
     | '/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId'
   fileRoutesByTo: FileRoutesByTo
@@ -344,7 +343,6 @@ export interface FileRouteTypes {
     | '/w/$workspace/storage'
     | '/w/$workspace/usage'
     | '/w/$workspace/storage/databases/$databaseId'
-    | '/w/$workspace/apps/$app/tasks/$taskId'
     | '/w/$workspace/apps/$app/workloads/$kind/$name'
     | '/w/$workspace/apps/$app/workloads/$kind/$name/instances/$containerId'
     | '/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId'
@@ -367,7 +365,7 @@ export interface FileRouteTypes {
     | '/w/$workspace/apps/$app'
     | '/w/$workspace/databases/$databaseId'
     | '/w/$workspace/sandboxes/$containerId'
-    | '/w/$workspace/tasks/$taskId'
+    | '/w/$workspace/tasks_/$taskId'
     | '/w/$workspace/apps/'
     | '/w/$workspace/databases/'
     | '/w/$workspace/map/'
@@ -375,8 +373,8 @@ export interface FileRouteTypes {
     | '/w/$workspace/storage/'
     | '/w/$workspace/usage/'
     | '/w/$workspace/storage/databases/$databaseId'
-    | '/w/$workspace/apps/$app/tasks/$taskId'
     | '/w/$workspace/apps/$app_/workloads/$kind/$name'
+    | '/w/$workspace/apps/$app_/workloads/$kind/$name/'
     | '/w/$workspace/apps/$app_/workloads/$kind/$name/instances/$containerId'
     | '/w/$workspace/apps/$app_/workloads/$kind/$name/tasks/$taskId'
   fileRoutesById: FileRoutesById
@@ -552,12 +550,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WWorkspaceStorageIndexRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
-    '/w/$workspace/tasks/$taskId': {
-      id: '/w/$workspace/tasks/$taskId'
-      path: '/$taskId'
+    '/w/$workspace/tasks_/$taskId': {
+      id: '/w/$workspace/tasks_/$taskId'
+      path: '/tasks/$taskId'
       fullPath: '/w/$workspace/tasks/$taskId'
       preLoaderRoute: typeof WWorkspaceTasksTaskIdRouteImport
-      parentRoute: typeof WWorkspaceTasksRoute
+      parentRoute: typeof WWorkspaceRouteRoute
     }
     '/w/$workspace/usage/': {
       id: '/w/$workspace/usage/'
@@ -573,19 +571,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WWorkspaceStorageDatabasesDatabaseIdRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
     }
-    '/w/$workspace/apps/$app/tasks/$taskId': {
-      id: '/w/$workspace/apps/$app/tasks/$taskId'
-      path: '/tasks/$taskId'
-      fullPath: '/w/$workspace/apps/$app/tasks/$taskId'
-      preLoaderRoute: typeof WWorkspaceAppsAppTasksTaskIdRouteImport
-      parentRoute: typeof WWorkspaceAppsAppRoute
-    }
     '/w/$workspace/apps/$app_/workloads/$kind/$name': {
       id: '/w/$workspace/apps/$app_/workloads/$kind/$name'
       path: '/apps/$app/workloads/$kind/$name'
       fullPath: '/w/$workspace/apps/$app/workloads/$kind/$name'
       preLoaderRoute: typeof WWorkspaceAppsAppWorkloadsKindNameRouteImport
       parentRoute: typeof WWorkspaceRouteRoute
+    }
+    '/w/$workspace/apps/$app_/workloads/$kind/$name/': {
+      id: '/w/$workspace/apps/$app_/workloads/$kind/$name/'
+      path: '/'
+      fullPath: '/w/$workspace/apps/$app/workloads/$kind/$name/'
+      preLoaderRoute: typeof WWorkspaceAppsAppWorkloadsKindNameIndexRouteImport
+      parentRoute: typeof WWorkspaceAppsAppWorkloadsKindNameRoute
     }
     '/w/$workspace/apps/$app_/workloads/$kind/$name/instances/$containerId': {
       id: '/w/$workspace/apps/$app_/workloads/$kind/$name/instances/$containerId'
@@ -604,36 +602,16 @@ declare module '@tanstack/react-router' {
   }
 }
 
-interface WWorkspaceTasksRouteChildren {
-  WWorkspaceTasksTaskIdRoute: typeof WWorkspaceTasksTaskIdRoute
-}
-
-const WWorkspaceTasksRouteChildren: WWorkspaceTasksRouteChildren = {
-  WWorkspaceTasksTaskIdRoute: WWorkspaceTasksTaskIdRoute,
-}
-
-const WWorkspaceTasksRouteWithChildren = WWorkspaceTasksRoute._addFileChildren(
-  WWorkspaceTasksRouteChildren,
-)
-
-interface WWorkspaceAppsAppRouteChildren {
-  WWorkspaceAppsAppTasksTaskIdRoute: typeof WWorkspaceAppsAppTasksTaskIdRoute
-}
-
-const WWorkspaceAppsAppRouteChildren: WWorkspaceAppsAppRouteChildren = {
-  WWorkspaceAppsAppTasksTaskIdRoute: WWorkspaceAppsAppTasksTaskIdRoute,
-}
-
-const WWorkspaceAppsAppRouteWithChildren =
-  WWorkspaceAppsAppRoute._addFileChildren(WWorkspaceAppsAppRouteChildren)
-
 interface WWorkspaceAppsAppWorkloadsKindNameRouteChildren {
+  WWorkspaceAppsAppWorkloadsKindNameIndexRoute: typeof WWorkspaceAppsAppWorkloadsKindNameIndexRoute
   WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute: typeof WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute
   WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute: typeof WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute
 }
 
 const WWorkspaceAppsAppWorkloadsKindNameRouteChildren: WWorkspaceAppsAppWorkloadsKindNameRouteChildren =
   {
+    WWorkspaceAppsAppWorkloadsKindNameIndexRoute:
+      WWorkspaceAppsAppWorkloadsKindNameIndexRoute,
     WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute:
       WWorkspaceAppsAppWorkloadsKindNameInstancesContainerIdRoute,
     WWorkspaceAppsAppWorkloadsKindNameTasksTaskIdRoute:
@@ -646,11 +624,12 @@ const WWorkspaceAppsAppWorkloadsKindNameRouteWithChildren =
   )
 
 interface WWorkspaceRouteRouteChildren {
-  WWorkspaceTasksRoute: typeof WWorkspaceTasksRouteWithChildren
+  WWorkspaceTasksRoute: typeof WWorkspaceTasksRoute
   WWorkspaceIndexRoute: typeof WWorkspaceIndexRoute
-  WWorkspaceAppsAppRoute: typeof WWorkspaceAppsAppRouteWithChildren
+  WWorkspaceAppsAppRoute: typeof WWorkspaceAppsAppRoute
   WWorkspaceDatabasesDatabaseIdRoute: typeof WWorkspaceDatabasesDatabaseIdRoute
   WWorkspaceSandboxesContainerIdRoute: typeof WWorkspaceSandboxesContainerIdRoute
+  WWorkspaceTasksTaskIdRoute: typeof WWorkspaceTasksTaskIdRoute
   WWorkspaceAppsIndexRoute: typeof WWorkspaceAppsIndexRoute
   WWorkspaceDatabasesIndexRoute: typeof WWorkspaceDatabasesIndexRoute
   WWorkspaceMapIndexRoute: typeof WWorkspaceMapIndexRoute
@@ -662,11 +641,12 @@ interface WWorkspaceRouteRouteChildren {
 }
 
 const WWorkspaceRouteRouteChildren: WWorkspaceRouteRouteChildren = {
-  WWorkspaceTasksRoute: WWorkspaceTasksRouteWithChildren,
+  WWorkspaceTasksRoute: WWorkspaceTasksRoute,
   WWorkspaceIndexRoute: WWorkspaceIndexRoute,
-  WWorkspaceAppsAppRoute: WWorkspaceAppsAppRouteWithChildren,
+  WWorkspaceAppsAppRoute: WWorkspaceAppsAppRoute,
   WWorkspaceDatabasesDatabaseIdRoute: WWorkspaceDatabasesDatabaseIdRoute,
   WWorkspaceSandboxesContainerIdRoute: WWorkspaceSandboxesContainerIdRoute,
+  WWorkspaceTasksTaskIdRoute: WWorkspaceTasksTaskIdRoute,
   WWorkspaceAppsIndexRoute: WWorkspaceAppsIndexRoute,
   WWorkspaceDatabasesIndexRoute: WWorkspaceDatabasesIndexRoute,
   WWorkspaceMapIndexRoute: WWorkspaceMapIndexRoute,

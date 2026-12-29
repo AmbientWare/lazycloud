@@ -191,7 +191,7 @@ func (s *server) StreamContainerOutput(ctx context.Context, req StreamContainerO
 }
 
 func containerLogOut(e execution.ContainerLogEntry) apitypes.ContainerLogEntry {
-	return apitypes.ContainerLogEntry{Id: e.ID, Stream: apitypes.ContainerLogEntryStream(e.Stream), Data: e.Data, Time: e.Time}
+	return apitypes.ContainerLogEntry{Id: e.ID, ContainerId: uuid.UUID(e.Container), Stream: apitypes.ContainerLogEntryStream(e.Stream), Data: e.Data, Time: e.Time}
 }
 
 // Browsers send the session cookie on cross-site WebSocket upgrades, which

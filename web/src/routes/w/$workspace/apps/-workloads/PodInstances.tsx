@@ -22,7 +22,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Schemas } from "@/lib/api/client";
-import { countLabel } from "@/lib/format";
+import { countLabel, shortId } from "@/lib/format";
 import { useLiveNow } from "@/hooks/use-live-now";
 import { scaleWorkloadMutationOptions, workloadRunning } from "@/lib/queries/deployments";
 import { invalidateWorkloadState } from "@/lib/queries/apps";
@@ -277,10 +277,12 @@ function InstanceRow({
           containerId: container.id,
         }}
         aria-label={`Open container ${container.id}`}
-        className="group grid min-h-12 grid-cols-[minmax(8rem,1fr)_auto] items-center gap-x-3 px-3 py-2 text-left outline-none transition-colors hover:bg-accent/55 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem]"
+        className="group grid min-h-12 grid-cols-[minmax(8rem,1fr)_auto] items-center gap-x-3 px-3 py-2 text-left outline-none transition-colors hover:bg-accent/55 focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=page]:bg-accent lg:grid-cols-[minmax(7rem,1fr)_5rem_5.5rem_1rem]"
       >
         <span className="min-w-0">
-          <span className="font-mono block truncate text-sm font-medium">{container.id}</span>
+          <span className="font-mono block truncate text-sm font-medium" title={container.id}>
+            {shortId(container.id)}
+          </span>
           <span className="mt-1 block lg:hidden">
             <StatusChip status={container.state} live={running} />
           </span>

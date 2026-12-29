@@ -981,8 +981,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What the workload's containers wrote outside task attempts, one JSON ContainerLogEntry per line
-         * @description An HTTP workload and a pod run no task, so this is everything they print. A followed stream stays open until the client closes it and writes a blank line after 15 seconds without output.
+         * What the workload's containers printed, during tasks too, one JSON ContainerLogEntry per line
+         * @description A followed stream stays open until the client closes it and writes a blank line after 15 seconds without output.
          */
         get: operations["streamWorkloadOutput"];
         put?: never;
@@ -1011,6 +1011,32 @@ export interface paths {
          * @description Tasks fall in the bucket they were submitted in; a duration is from start to finish of a finished task. A cold start is a container started for the workload. The default range is the last 24 hours.
          */
         get: operations["getWorkloadPerformance"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
+                app: components["parameters"]["AppPath"];
+                kind: components["parameters"]["KindPath"];
+                name: components["parameters"]["WorkloadPath"];
+            };
+            cookie?: never;
+        };
+        /**
+         * CPU, memory, GPU memory and egress of all the workload's containers together
+         * @description Each point sums every container that ran in its step, weighted by how much of the step it ran. The range ends at the last whole minute measured, defaults to the last 24 hours and spans at most 7 days.
+         */
+        get: operations["getWorkloadMetrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3418,7 +3444,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What the container wrote outside task attempts, one JSON ContainerLogEntry per line
+         * What the container printed, during tasks too, one JSON ContainerLogEntry per line
          * @description A followed stream ends once the container has stopped and its output is drained, and writes a blank line after 15 seconds without output.
          */
         get: operations["streamContainerOutput"];
@@ -4545,6 +4571,8 @@ export interface components {
             id: number;
             /** Format: uuid */
             task_id: string;
+            /** Format: uuid */
+            container_id: string;
             attempt: number;
             /** @enum {string} */
             stream: "stdout" | "stderr" | "system";
@@ -5836,6 +5864,8 @@ export interface components {
         ContainerLogEntry: {
             /** Format: int64 */
             id: number;
+            /** Format: uuid */
+            container_id: string;
             /** @enum {string} */
             stream: "stdout" | "stderr" | "system";
             /** @description One line of output without its trailing newline. */
@@ -5938,6 +5968,59 @@ export interface components {
             gpu_memory_total_bytes?: number;
             gpu_type?: string;
         };
+        WorkloadMetrics: {
+            /** Format: uuid */
+            workload_id: string;
+            step_seconds: number;
+            /** Format: date-time */
+            start: string;
+            /** Format: date-time */
+            end: string;
+            points: components["schemas"]["WorkloadMetricPoint"][];
+            egress: components["schemas"]["WorkloadEgress"];
+        };
+        /** @description The average over the step that starts at timestamp, added up across containers. A step in which none ran holds zeros. */
+        WorkloadMetricPoint: {
+            /** Format: date-time */
+            timestamp: string;
+            /**
+             * Format: double
+             * @description How many containers ran.
+             */
+            containers: number;
+            /** Format: double */
+            cpu_millis: number;
+            /**
+             * Format: double
+             * @description The CPU the running containers reserved.
+             */
+            cpu_total_millis: number;
+            /** Format: int64 */
+            memory_rss_bytes: number;
+            /**
+             * Format: int64
+             * @description The memory the running containers reserved.
+             */
+            memory_total_bytes: number;
+            /**
+             * Format: int64
+             * @description Absent when no container with a GPU ran.
+             */
+            gpu_memory_used_bytes?: number;
+            /** Format: int64 */
+            gpu_memory_total_bytes?: number;
+        };
+        /** @description The bytes the workload sent out of the platform, the ones its bill counts. They are counted per quarter of an hour, so step_seconds is a multiple of 900. */
+        WorkloadEgress: {
+            step_seconds: number;
+            points: components["schemas"]["WorkloadEgressPoint"][];
+        };
+        WorkloadEgressPoint: {
+            /** Format: date-time */
+            timestamp: string;
+            /** Format: int64 */
+            bytes: number;
+        };
         /**
          * @description placement: waiting for a host. conversion: waiting for the image to be converted before the host could pull it. image: pulling the image, or finding it on the host. source: fetching the source. disk: leasing and restoring the container's disks. create: starting the container process. runtime: loading the handler. draining: from the stop request until the container stopped.
          * @enum {string}
@@ -5968,8 +6051,6 @@ export interface components {
             state: components["schemas"]["ContainerState"];
             stop_reason?: components["schemas"]["StopReason"];
             exit_message?: string;
-            /** @description The name of the machine the container was placed on. */
-            machine?: string;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -6027,8 +6108,6 @@ export interface components {
         PerformanceBucket: {
             /** Format: date-time */
             timestamp: string;
-            /** @description Finished tasks with a run time. */
-            count: number;
             /** Format: double */
             p50_ms?: number;
             /** Format: double */
@@ -9115,6 +9194,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkloadPerformance"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getWorkloadMetrics: {
+        parameters: {
+            query?: {
+                /** @description Seconds per bucket. A range holds at most 500 buckets and 31 days. */
+                step_seconds?: components["parameters"]["StepSeconds"];
+                /** @description The start of the range, inclusive. */
+                start?: components["parameters"]["RangeStart"];
+                /** @description The end of the range, exclusive; defaults to now. */
+                end?: components["parameters"]["RangeEnd"];
+            };
+            header?: never;
+            path: {
+                workspace: components["parameters"]["WorkspacePath"];
+                /** @description The app's name. */
+                app: components["parameters"]["AppPath"];
+                kind: components["parameters"]["KindPath"];
+                name: components["parameters"]["WorkloadPath"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One point per step, oldest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkloadMetrics"];
                 };
             };
             default: components["responses"]["Error"];

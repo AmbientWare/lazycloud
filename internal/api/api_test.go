@@ -587,6 +587,7 @@ func TestWorkspaceOperationsAuthorizeEveryCaller(t *testing.T) {
 		{"GET", "/workloads", nil},
 		{"GET", workload, nil},
 		{"GET", workload + "/performance", nil},
+		{"GET", workload + "/metrics", nil},
 		{"GET", "/tasks", nil},
 		{"GET", "/tasks/" + unknown + "/call-graph", nil},
 		{"POST", "/tasks/cancel", apitypes.CancelTasksRequest{TaskIds: []uuid.UUID{uuid.New()}}},

@@ -21,12 +21,13 @@ import (
 // payload is the release id.
 const ChannelContainerLog database.Channel = "lc_container_log"
 
-// ContainerLogEntry is a stored line of a container's own output.
+// ContainerLogEntry is a stored line a container printed.
 type ContainerLogEntry struct {
-	ID     int64
-	Stream LogStream
-	Data   string
-	Time   time.Time
+	ID        int64
+	Container ContainerID
+	Stream    LogStream
+	Data      string
+	Time      time.Time
 }
 
 // ContainerLogLine is a line a container wrote outside attempts, for the
@@ -38,7 +39,7 @@ type ContainerLogLine struct {
 
 // AppendContainerLogs stores output a container wrote outside attempts, in
 // order. Lines of a container not assigned to host are dropped. Followers of
-// the release and of the workload wake on commit.
+// the release, of the workload and of the container wake on commit.
 func (e *Execution) AppendContainerLogs(ctx context.Context, host compute.HostID, container ContainerID, lines []ContainerLogLine) error {
 	if len(lines) == 0 {
 		return nil
@@ -78,7 +79,7 @@ func (e *Execution) appendContainerLogs(ctx context.Context, tx pgx.Tx, host com
 		if err := database.Notify(ctx, tx, ChannelContainerLog, w.ReleaseID.String()); err != nil {
 			return err
 		}
-		if err := database.Notify(ctx, tx, database.ChannelLogs, w.WorkloadID.String()); err != nil {
+		if err := database.NotifyAll(ctx, tx, database.ChannelLogs, []string{container.String(), w.WorkloadID.String()}); err != nil {
 			return err
 		}
 	}
@@ -111,7 +112,7 @@ func (e *Execution) RequestLogs(ctx context.Context, workspace uuid.UUID, reques
 func containerLogEntries(rows []ContainerLog) []ContainerLogEntry {
 	out := make([]ContainerLogEntry, len(rows))
 	for n, row := range rows {
-		out[n] = ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt}
+		out[n] = ContainerLogEntry{ID: row.ID, Container: ContainerID(row.ContainerID), Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt}
 	}
 	return out
 }
@@ -167,40 +168,38 @@ func (e *Execution) StreamPreviewOutput(ctx context.Context, listener *database.
 			rows, err := e.queries.PreviewOutputAfter(ctx, PreviewOutputAfterParams{
 				ReleaseID: release, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
 			})
-			return outputLines(rows), err
+			return outputLines(rows, PreviewOutputAfterRow.line), err
 		},
 	}, emit)
 }
 
-// StreamContainerOutput passes what a container wrote outside attempts from
-// where query starts to emit in batches. With follow it waits for more until
-// the container has stopped and its output is drained, or ctx ends, and
+// StreamContainerOutput passes what a container printed, during attempts too,
+// from where query starts to emit in batches. With follow it waits for more
+// until the container has stopped and its output is drained, or ctx ends, and
 // emits an empty batch whenever the heartbeat passes without one.
 func (e *Execution) StreamContainerOutput(ctx context.Context, listener *database.Listener, caller Caller, workspace identity.WorkspaceID, container ContainerID, query LogQuery, emit func([]ContainerLogEntry) error) error {
 	if _, err := e.RouteFor(ctx, caller, workspace, container); err != nil {
 		return err
 	}
-	release, err := e.queries.ContainerReleaseOf(ctx, uuid.UUID(container))
-	if err != nil {
-		return fmt.Errorf("read container release: %w", err)
-	}
-	r := IDOrderedLines[ContainerLogEntry]{
-		Channel: ChannelContainerLog, Key: release, ID: containerLogID,
-		Finished: func(ctx context.Context) (bool, error) {
+	id := uuid.UUID(container)
+	return streamLines(ctx, listener, 0, query, lineReader[ContainerLogEntry]{
+		channel: database.ChannelLogs, key: id, pollFinished: time.Second,
+		finished: func(ctx context.Context) (bool, error) {
 			route, err := e.Route(ctx, container)
 			return route.State == ContainerStopped, err
 		},
-		After: func(ctx context.Context, after int64) ([]ContainerLogEntry, error) {
-			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{ContainerID: uuid.UUID(container), After: after, MaxEntries: LogPage})
-			return containerLogEntries(rows), err
+		writerOf: e.queries.OutputCursor,
+		tail: func(ctx context.Context, n int32) (logPosition, error) {
+			row, err := e.queries.ContainerOutputTail(ctx, ContainerOutputTailParams{ContainerID: id, Tail: n})
+			return logPosition{writer: row.Writer, id: row.ID}, err
 		},
-	}.reader()
-	r.pollFinished = time.Second
-	r.tail = func(ctx context.Context, n int32) (logPosition, error) {
-		first, err := e.queries.ContainerOutputTail(ctx, ContainerOutputTailParams{ContainerID: uuid.UUID(container), Tail: n})
-		return logPosition{id: first}, err
-	}
-	return streamLines(ctx, listener, 0, query, r, emit)
+		after: func(ctx context.Context, cursor logPosition) ([]storedLine[ContainerLogEntry], error) {
+			rows, err := e.queries.ContainerOutputAfter(ctx, ContainerOutputAfterParams{
+				ContainerID: id, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
+			})
+			return outputLines(rows, ContainerOutputAfterRow.line), err
+		},
+	}, emit)
 }
 
 func containerLogID(entry ContainerLogEntry) int64 { return entry.ID }

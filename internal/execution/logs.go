@@ -37,12 +37,13 @@ type LogLine struct {
 
 // LogEntry is a stored log line.
 type LogEntry struct {
-	ID      int64
-	Task    TaskID
-	Attempt int
-	Stream  LogStream
-	Data    string
-	Time    time.Time
+	ID        int64
+	Task      TaskID
+	Container ContainerID
+	Attempt   int
+	Stream    LogStream
+	Data      string
+	Time      time.Time
 }
 
 // AppendLogs stores lines in order in one statement. Lines for attempts that
@@ -203,8 +204,8 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 	}, emit)
 }
 
-// StreamWorkloadOutput passes what the workload's containers wrote outside
-// task attempts to emit in batches, in commit order, as StreamLogs does a
+// StreamWorkloadOutput passes what the workload's containers printed, during
+// attempts too, to emit in batches, in commit order, as StreamLogs does a
 // workload's task lines: each container writes its own batches, so two of
 // them commit out of id order.
 func (e *Execution) StreamWorkloadOutput(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, workload uuid.UUID, query LogQuery, emit func([]ContainerLogEntry) error) error {
@@ -216,31 +217,39 @@ func (e *Execution) StreamWorkloadOutput(ctx context.Context, listener *database
 		},
 		writerOf: e.queries.OutputCursor,
 		tail: func(ctx context.Context, n int32) (logPosition, error) {
-			row, err := e.queries.WorkloadOutputTail(ctx, WorkloadOutputTailParams{WorkloadID: &workload, Tail: n})
+			row, err := e.queries.WorkloadOutputTail(ctx, WorkloadOutputTailParams{WorkloadID: workload, Tail: n})
 			return logPosition{writer: row.Writer, id: row.ID}, err
 		},
 		after: func(ctx context.Context, cursor logPosition) ([]storedLine[ContainerLogEntry], error) {
 			rows, err := e.queries.WorkloadOutputAfter(ctx, WorkloadOutputAfterParams{
-				WorkloadID: &workload, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
+				WorkloadID: workload, AfterWriter: cursor.writer, AfterID: cursor.id, MaxEntries: LogPage,
 			})
-			lines := make([]PreviewOutputAfterRow, len(rows))
-			for n, row := range rows {
-				lines[n] = PreviewOutputAfterRow(row)
-			}
-			return outputLines(lines), err
+			return outputLines(rows, WorkloadOutputAfterRow.line), err
 		},
 	}, emit)
 }
 
-func outputLines(rows []PreviewOutputAfterRow) []storedLine[ContainerLogEntry] {
+func outputLines[R any](rows []R, line func(R) storedLine[ContainerLogEntry]) []storedLine[ContainerLogEntry] {
 	lines := make([]storedLine[ContainerLogEntry], len(rows))
 	for n, row := range rows {
-		lines[n] = storedLine[ContainerLogEntry]{
-			entry: ContainerLogEntry{ID: row.ID, Stream: LogStream(row.Stream), Data: row.Data, Time: row.LoggedAt},
-			at:    logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,
-		}
+		lines[n] = line(row)
 	}
 	return lines
+}
+
+func (r PreviewOutputAfterRow) line() storedLine[ContainerLogEntry] {
+	return storedLine[ContainerLogEntry]{
+		entry: ContainerLogEntry{ID: r.ID, Container: ContainerID(r.ContainerID), Stream: LogStream(r.Stream), Data: r.Data, Time: r.LoggedAt},
+		at:    logPosition{writer: r.Writer, id: r.ID}, settled: r.Settled,
+	}
+}
+
+func (r WorkloadOutputAfterRow) line() storedLine[ContainerLogEntry] {
+	return PreviewOutputAfterRow(r).line()
+}
+
+func (r ContainerOutputAfterRow) line() storedLine[ContainerLogEntry] {
+	return PreviewOutputAfterRow(r).line()
 }
 
 // storedLine is an entry at its position in its source's (writer, id) order.
@@ -481,7 +490,7 @@ func (e *Execution) logLines(ctx context.Context, source LogSource, cursor logPo
 	for n, row := range rows {
 		lines[n] = storedLine[LogEntry]{
 			entry: LogEntry{
-				ID: row.ID, Task: TaskID(row.TaskID), Attempt: int(row.Attempt), Stream: LogStream(row.Stream),
+				ID: row.ID, Task: TaskID(row.TaskID), Container: ContainerID(row.ContainerID), Attempt: int(row.Attempt), Stream: LogStream(row.Stream),
 				Data: row.Data, Time: row.LoggedAt,
 			},
 			at: logPosition{writer: row.Writer, id: row.ID}, settled: row.Settled,

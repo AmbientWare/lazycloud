@@ -4,7 +4,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight, Play, Square, Trash2 } from "lucide-react";
 
 import { ActionError } from "@/components/shared/ActionError";
-import { PanelErrorBoundary, RouteErrorFallback } from "@/components/shared/ErrorBoundary";
+import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
 import { LinearTab, LinearTabsList } from "@/components/shared/LinearSelect";
 import { LiveRelativeTime } from "@/components/shared/LiveTime";
 import { Notice } from "@/components/shared/Notice";
@@ -13,7 +13,7 @@ import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { PanelError } from "@/components/shared/PanelError";
 import { RowsSkeleton } from "@/components/shared/RowsSkeleton";
 import { StatusChip } from "@/components/shared/StatusChip";
-import { LogViewer } from "@/components/shared/TaskDrawer/LogViewer";
+import { LogViewer } from "@/components/shared/LogViewer";
 import { WorkspacePage } from "@/components/shared/WorkspacePage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -455,9 +455,7 @@ function DatabaseInspector({ workspace, database }: { workspace: string; databas
         <LinearTab value="backups">Backups</LinearTab>
       </LinearTabsList>
       <TabsContent value="logs" className="m-0 min-h-0 flex-1 overflow-hidden">
-        <PanelErrorBoundary key={database.id} title="Logs could not be displayed">
-          <LogViewer workspace={workspace} source={{ database: database.id }} className="h-full" />
-        </PanelErrorBoundary>
+        <LogViewer workspace={workspace} source={{ database: database.id }} className="h-full" />
       </TabsContent>
       <TabsContent value="backups" className="m-0 min-h-0 flex-1 overflow-auto">
         <ActionError error={backup.error} className="border-b border-border px-3 py-2" />

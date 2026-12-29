@@ -1,42 +1,28 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
 import { RouteErrorFallback } from "@/components/shared/ErrorBoundary";
-import { TaskDrawer } from "@/components/shared/TaskDrawer";
-import { servesRequests } from "@/lib/queries/tasks";
+import { isWorkloadKind } from "@/lib/queries/deployments";
 import { useWorkspace } from "@/lib/workspace-context";
+
+import { TaskPane } from "./-workloads/TaskPane";
 
 export const Route = createFileRoute(
   "/w/$workspace/apps/$app_/workloads/$kind/$name/tasks/$taskId",
 )({
-  component: WorkloadTaskDrawerRoute,
+  component: TaskPaneRoute,
   errorComponent: RouteErrorFallback,
 });
 
-function WorkloadTaskDrawerRoute() {
+function TaskPaneRoute() {
   const { app, kind, name, taskId } = Route.useParams();
   const { workspace } = useWorkspace();
-  const navigate = useNavigate();
-
+  if (!isWorkloadKind(kind)) return null;
   return (
-    <TaskDrawer
+    <TaskPane
+      key={taskId}
+      workspace={workspace.name}
+      workload={{ app, kind, name }}
       taskId={taskId}
-      request={servesRequests(kind)}
-      taskLink={(nextTaskId) => ({
-        to: "/w/$workspace/apps/$app/workloads/$kind/$name/tasks/$taskId",
-        params: {
-          workspace: workspace.name,
-          app,
-          kind,
-          name,
-          taskId: nextTaskId,
-        },
-      })}
-      onClose={() => {
-        void navigate({
-          to: "/w/$workspace/apps/$app/workloads/$kind/$name",
-          params: { workspace: workspace.name, app, kind, name },
-        });
-      }}
     />
   );
 }

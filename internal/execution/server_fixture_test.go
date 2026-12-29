@@ -65,7 +65,7 @@ values ($1, $2, $3, $4, $5, $6, 1000, 1 << 28, now()) returning id`,
 
 func listen(t *testing.T, pool *pgxpool.Pool) *database.Listener {
 	t.Helper()
-	return dbtest.NewListener(t, pool, database.ChannelHost, database.ChannelTask, database.ChannelTaskFinished, database.ChannelClaim)
+	return dbtest.NewListener(t, pool, database.ChannelHost, database.ChannelTask, database.ChannelTaskFinished, database.ChannelClaim, database.ChannelLogs)
 }
 
 func jsonInputs(n int) []TaskInput {

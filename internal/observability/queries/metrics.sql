@@ -99,3 +99,56 @@ from container_metric_minutes
 where container_id = @container_id and minute >= @start_at and minute < @end_at
 group by 1
 order by 1;
+
+-- name: WorkloadMetricPoints :many
+with ran as (
+    select c.id, c.cpu_millis, c.memory_bytes
+    from containers c
+    where c.workload_id = @workload_id and c.state <> 'stopped' and c.created_at < @end_at::timestamptz
+    union all
+    select c.id, c.cpu_millis, c.memory_bytes
+    from containers c
+    where c.workload_id = @workload_id and c.state = 'stopped' and c.stopped_at >= @start_at::timestamptz
+      and c.created_at < @end_at::timestamptz
+), point as (
+    select m.minute as at, ran.cpu_millis, ran.memory_bytes, m.interval_ms, m.cpu_usage_usec, m.memory_rss_bytes,
+           m.gpu_memory_used_bytes, m.gpu_memory_total_bytes
+    from container_metric_rollup r
+    cross join ran
+    join container_metric_minutes m on m.container_id = ran.id
+         and m.minute >= @start_at::timestamptz and m.minute < least(@end_at::timestamptz, r.rolled_through)
+    union all
+    select s.sampled_at, ran.cpu_millis, ran.memory_bytes, s.interval_ms, s.cpu_usage_usec, s.memory_rss_bytes,
+           s.gpu_memory_used_bytes, s.gpu_memory_total_bytes
+    from container_metric_rollup r
+    cross join ran
+    join container_metric_samples s on s.container_id = ran.id
+         and s.sampled_at >= greatest(@start_at::timestamptz, r.rolled_through) and s.sampled_at < @end_at::timestamptz
+)
+select date_bin(@step::interval, at, to_timestamp(0))::timestamptz as bucket,
+       sum(interval_ms)::float8 as container_ms,
+       sum(cpu_usage_usec)::float8 as cpu_usage_usec,
+       sum(cpu_millis::float8 * interval_ms)::float8 as cpu_total_millis_ms,
+       sum(memory_rss_bytes::float8 * interval_ms)::float8 as memory_rss_byte_ms,
+       sum(memory_bytes::float8 * interval_ms)::float8 as memory_total_byte_ms,
+       count(gpu_memory_total_bytes)::bigint as gpu_points,
+       coalesce(sum(gpu_memory_used_bytes::float8 * interval_ms), 0)::float8 as gpu_memory_used_byte_ms,
+       coalesce(sum(gpu_memory_total_bytes::float8 * interval_ms), 0)::float8 as gpu_memory_total_byte_ms
+from point
+group by 1
+order by 1;
+
+-- name: WorkloadEgress :many
+select date_bin(@step::interval, e.at, to_timestamp(0))::timestamptz as bucket, sum(e.bytes)::bigint as bytes
+from (
+    select l.started_at as at, l.egress_bytes as bytes from ledger_entries l
+    where l.source_kind = 'egress' and l.source_id = @workload_id
+      and l.started_at >= @start_at and l.started_at < @end_at
+    union all
+    select q.quarter, q.bytes from egress_quarters q
+    join apps a on a.id = q.app_id and a.workspace_id = q.workspace_id
+    join workloads w on w.app_id = a.id and w.id = q.workload_id
+    where w.id = @workload_id and q.quarter >= @start_at and q.quarter < @end_at
+) e
+group by 1
+order by 1;

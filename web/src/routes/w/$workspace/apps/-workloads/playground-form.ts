@@ -24,7 +24,7 @@ function primitiveType(value: string | undefined): PrimitiveType | null {
 export function playgroundFields(
   contract: ClientContract | null | undefined,
 ): PlaygroundField[] | null {
-  if (!contract) return null;
+  if (!contract || contract.parameters.some(({ kind }) => kind === "rest_keyword")) return null;
   const fields: PlaygroundField[] = [];
   for (const parameter of namedParameters(contract)) {
     const rawType = parameter.json_schema.type;

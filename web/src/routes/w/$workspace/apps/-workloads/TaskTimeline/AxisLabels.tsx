@@ -8,7 +8,7 @@ export function AxisLabels({ ticks, className }: { ticks: AxisTick[]; className:
     <span
       key={tick.timestampMs}
       className={cn(
-        "absolute text-2xs tabular-nums text-muted-foreground",
+        "absolute whitespace-nowrap text-2xs tabular-nums text-muted-foreground",
         className,
         index > 0 && (index === ticks.length - 1 ? "-translate-x-full" : "-translate-x-1/2"),
       )}

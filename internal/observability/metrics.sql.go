@@ -378,3 +378,149 @@ func (q *Queries) SamplePoints(ctx context.Context, arg SamplePointsParams) ([]S
 	}
 	return items, nil
 }
+
+const workloadEgress = `-- name: WorkloadEgress :many
+select date_bin($1::interval, e.at, to_timestamp(0))::timestamptz as bucket, sum(e.bytes)::bigint as bytes
+from (
+    select l.started_at as at, l.egress_bytes as bytes from ledger_entries l
+    where l.source_kind = 'egress' and l.source_id = $2
+      and l.started_at >= $3 and l.started_at < $4
+    union all
+    select q.quarter, q.bytes from egress_quarters q
+    join apps a on a.id = q.app_id and a.workspace_id = q.workspace_id
+    join workloads w on w.app_id = a.id and w.id = q.workload_id
+    where w.id = $2 and q.quarter >= $3 and q.quarter < $4
+) e
+group by 1
+order by 1
+`
+
+type WorkloadEgressParams struct {
+	Step       pgtype.Interval
+	WorkloadID uuid.UUID
+	StartAt    time.Time
+	EndAt      time.Time
+}
+
+type WorkloadEgressRow struct {
+	Bucket time.Time
+	Bytes  int64
+}
+
+func (q *Queries) WorkloadEgress(ctx context.Context, arg WorkloadEgressParams) ([]WorkloadEgressRow, error) {
+	rows, err := q.db.Query(ctx, workloadEgress,
+		arg.Step,
+		arg.WorkloadID,
+		arg.StartAt,
+		arg.EndAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkloadEgressRow
+	for rows.Next() {
+		var i WorkloadEgressRow
+		if err := rows.Scan(&i.Bucket, &i.Bytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workloadMetricPoints = `-- name: WorkloadMetricPoints :many
+with ran as (
+    select c.id, c.cpu_millis, c.memory_bytes
+    from containers c
+    where c.workload_id = $2 and c.state <> 'stopped' and c.created_at < $3::timestamptz
+    union all
+    select c.id, c.cpu_millis, c.memory_bytes
+    from containers c
+    where c.workload_id = $2 and c.state = 'stopped' and c.stopped_at >= $4::timestamptz
+      and c.created_at < $3::timestamptz
+), point as (
+    select m.minute as at, ran.cpu_millis, ran.memory_bytes, m.interval_ms, m.cpu_usage_usec, m.memory_rss_bytes,
+           m.gpu_memory_used_bytes, m.gpu_memory_total_bytes
+    from container_metric_rollup r
+    cross join ran
+    join container_metric_minutes m on m.container_id = ran.id
+         and m.minute >= $4::timestamptz and m.minute < least($3::timestamptz, r.rolled_through)
+    union all
+    select s.sampled_at, ran.cpu_millis, ran.memory_bytes, s.interval_ms, s.cpu_usage_usec, s.memory_rss_bytes,
+           s.gpu_memory_used_bytes, s.gpu_memory_total_bytes
+    from container_metric_rollup r
+    cross join ran
+    join container_metric_samples s on s.container_id = ran.id
+         and s.sampled_at >= greatest($4::timestamptz, r.rolled_through) and s.sampled_at < $3::timestamptz
+)
+select date_bin($1::interval, at, to_timestamp(0))::timestamptz as bucket,
+       sum(interval_ms)::float8 as container_ms,
+       sum(cpu_usage_usec)::float8 as cpu_usage_usec,
+       sum(cpu_millis::float8 * interval_ms)::float8 as cpu_total_millis_ms,
+       sum(memory_rss_bytes::float8 * interval_ms)::float8 as memory_rss_byte_ms,
+       sum(memory_bytes::float8 * interval_ms)::float8 as memory_total_byte_ms,
+       count(gpu_memory_total_bytes)::bigint as gpu_points,
+       coalesce(sum(gpu_memory_used_bytes::float8 * interval_ms), 0)::float8 as gpu_memory_used_byte_ms,
+       coalesce(sum(gpu_memory_total_bytes::float8 * interval_ms), 0)::float8 as gpu_memory_total_byte_ms
+from point
+group by 1
+order by 1
+`
+
+type WorkloadMetricPointsParams struct {
+	Step       pgtype.Interval
+	WorkloadID *uuid.UUID
+	EndAt      time.Time
+	StartAt    time.Time
+}
+
+type WorkloadMetricPointsRow struct {
+	Bucket               time.Time
+	ContainerMs          float64
+	CpuUsageUsec         float64
+	CpuTotalMillisMs     float64
+	MemoryRssByteMs      float64
+	MemoryTotalByteMs    float64
+	GpuPoints            int64
+	GpuMemoryUsedByteMs  float64
+	GpuMemoryTotalByteMs float64
+}
+
+func (q *Queries) WorkloadMetricPoints(ctx context.Context, arg WorkloadMetricPointsParams) ([]WorkloadMetricPointsRow, error) {
+	rows, err := q.db.Query(ctx, workloadMetricPoints,
+		arg.Step,
+		arg.WorkloadID,
+		arg.EndAt,
+		arg.StartAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkloadMetricPointsRow
+	for rows.Next() {
+		var i WorkloadMetricPointsRow
+		if err := rows.Scan(
+			&i.Bucket,
+			&i.ContainerMs,
+			&i.CpuUsageUsec,
+			&i.CpuTotalMillisMs,
+			&i.MemoryRssByteMs,
+			&i.MemoryTotalByteMs,
+			&i.GpuPoints,
+			&i.GpuMemoryUsedByteMs,
+			&i.GpuMemoryTotalByteMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -1,15 +1,12 @@
 import { expect, test } from "@playwright/test";
 
 import { workspace } from "../../src/test/fixtures";
-import { signIn, workspaceRoute } from "./fixtures/workspaces";
+import { signIn } from "./fixtures/workspaces";
 
 test("dashboard entry opens the last workspace used, and every screen size can switch it", async ({
   page,
 }) => {
   await signIn(page, [workspace("workspace-test", "acme"), workspace("workspace-second", "beta")]);
-  await page.route(workspaceRoute("changes/stream"), (route) =>
-    route.fulfill({ contentType: "text/event-stream", body: ": connected\n\n" }),
-  );
   await page.goto("/dashboard");
   await expect(page).toHaveURL(/\/w\/acme\/map\/?$/);
 

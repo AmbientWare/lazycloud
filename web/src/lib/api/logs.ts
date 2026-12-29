@@ -1,19 +1,21 @@
 import { api, notFound, ok, type Schemas } from "@/lib/api/client";
 import { readNdjson } from "@/lib/api/ndjson";
 import { taskFinished } from "@/lib/queries/tasks";
+import type { WorkloadRef } from "@/lib/queries/workspace-keys";
 
 export type LogLine = Schemas["ContainerLogEntry"];
 
 export type LogSource =
+  | { workload: WorkloadRef }
   | { task: string }
   | { container: string }
-  | { output: string }
   | { request: string }
   | { database: string };
 
 type StreamSource = Exclude<LogSource, { request: string }>;
 
 const LOG_HISTORY_LINES = 200;
+const WORKLOAD_HISTORY_LINES = 1000;
 
 const LOG_FOLLOW_IDLE_MS = 30_000;
 
@@ -27,33 +29,31 @@ function openStream(
 ) {
   const options = { parseAs: "stream" as const, signal };
   return ok(
-    "task" in source
-      ? api.GET("/v1/workspaces/{workspace}/tasks/{task}/logs", {
+    "workload" in source
+      ? api.GET("/v1/workspaces/{workspace}/apps/{app}/workloads/{kind}/{name}/output", {
           ...options,
-          params: { path: { workspace, task: source.task }, query },
+          params: { path: { workspace, ...source.workload }, query },
         })
-      : "output" in source
-        ? api.GET("/v1/workspaces/{workspace}/containers/{container}/output", {
+      : "task" in source
+        ? api.GET("/v1/workspaces/{workspace}/tasks/{task}/logs", {
             ...options,
-            params: {
-              path: { workspace, container: source.output },
-              query,
-            },
+            params: { path: { workspace, task: source.task }, query },
           })
         : "database" in source
           ? api.GET("/v1/workspaces/{workspace}/databases/{database}/logs", {
               ...options,
-              params: {
-                path: { workspace, database: source.database },
-                query,
-              },
+              params: { path: { workspace, database: source.database }, query },
             })
-          : api.GET("/v1/workspaces/{workspace}/containers/{container}/logs", {
+          : api.GET("/v1/workspaces/{workspace}/containers/{container}/output", {
               ...options,
               params: { path: { workspace, container: source.container }, query },
             }),
-    // An empty body sent with Content-Length 0 arrives without a stream.
-  ).then((body) => (body as ReadableStream<Uint8Array> | undefined) ?? new Blob().stream());
+  ).then(bodyStream);
+}
+
+function bodyStream(body: unknown): ReadableStream<Uint8Array> {
+  // An empty body sent with Content-Length 0 arrives without a stream.
+  return (body as ReadableStream<Uint8Array> | undefined) ?? new Blob().stream();
 }
 
 export async function readLogHistory(
@@ -63,15 +63,11 @@ export async function readLogHistory(
 ): Promise<LogLine[]> {
   if ("request" in source) return readRequestLogTail(workspace, source.request, signal);
   const lines: LogLine[] = [];
-  const body = await openStream(
-    workspace,
-    source,
-    { tail: LOG_HISTORY_LINES, follow: false },
-    signal,
-  );
+  const tail = "workload" in source ? WORKLOAD_HISTORY_LINES : LOG_HISTORY_LINES;
+  const body = await openStream(workspace, source, { tail, follow: false }, signal);
   await readNdjson<LogLine>(body, (line) => {
     lines.push(line);
-    if (lines.length > LOG_HISTORY_LINES) lines.shift();
+    if (lines.length > tail) lines.shift();
   });
   return lines;
 }
@@ -105,6 +101,7 @@ async function sourceFinished(
   source: StreamSource,
   signal: AbortSignal,
 ): Promise<boolean> {
+  if ("workload" in source) return false;
   if ("task" in source) {
     const task = await ok(
       api.GET("/v1/workspaces/{workspace}/tasks/{task}", {
@@ -130,9 +127,7 @@ async function sourceFinished(
   }
   const container = await ok(
     api.GET("/v1/workspaces/{workspace}/containers/{container}", {
-      params: {
-        path: { workspace, container: "output" in source ? source.output : source.container },
-      },
+      params: { path: { workspace, container: source.container } },
       signal,
     }),
   );

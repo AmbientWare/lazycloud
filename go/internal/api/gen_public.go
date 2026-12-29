@@ -88,7 +88,7 @@ var models = []model{
 	{contract: "Image", name: "ImageInfo", doc: "is an image as the platform describes it."},
 	{contract: "ImageArchitecture", name: "Architecture", bare: true, doc: "is a CPU architecture images are built for."},
 	{contract: "ImageKind", name: "ImageKind", prefix: "Image", doc: "is where an image came from: an ImageBuilt one from a definition and an ImageFilesystem one from a sandbox. ImageMirror is a copy the platform made to convert another image."},
-	{contract: "LogEntry", name: "LogEntry", doc: "is one line of a task's, container's, database's or image build's output. Only a task's has a TaskID."},
+	{contract: "LogEntry", name: "LogEntry", doc: "is one line of a task's, container's, database's or image build's output. Only a task's has a TaskID, and an image build's has no ContainerID."},
 	{contract: "LogEntryStream", name: "LogStream", prefix: "Log", doc: "is where a line of output was written. LogSystem ones are the platform's."},
 	{contract: "MultipartUpload", name: "MultipartUpload", doc: "is a started multipart upload with an address for each part."},
 	{contract: "PodRole", name: "PodRole", prefix: "Role", doc: "is whether a workload of KindPod is a pod or a devbox."},

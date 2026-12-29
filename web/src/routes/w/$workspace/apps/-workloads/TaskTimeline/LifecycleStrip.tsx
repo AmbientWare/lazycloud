@@ -8,11 +8,9 @@ import { AxisLabels } from "./AxisLabels";
 export function LifecycleStrip({
   phases,
   domain,
-  showLegend = true,
 }: {
   phases: ExecutionPhase[];
   domain: ExecutionPhaseDomain;
-  showLegend?: boolean;
 }) {
   const [activePhaseKey, setActivePhaseKey] = useState<string | null>(null);
   if (!phases.length) return null;
@@ -78,27 +76,6 @@ export function LifecycleStrip({
       <div className="relative h-5 border-b border-border/50" aria-label="Elapsed time axis">
         <AxisLabels ticks={ticks} className="top-1" />
       </div>
-
-      {showLegend && (
-        <div className="flex flex-wrap gap-x-3 gap-y-1 pt-2 pb-0.5 text-2xs text-muted-foreground">
-          {phases.map((phase) => (
-            <button
-              key={phaseKey(phase)}
-              type="button"
-              className="flex shrink-0 items-center gap-1.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-              aria-pressed={activePhaseKey === phaseKey(phase)}
-              onMouseEnter={() => setActivePhaseKey(phaseKey(phase))}
-              onMouseLeave={() => setActivePhaseKey(null)}
-              onFocus={() => setActivePhaseKey(phaseKey(phase))}
-              onClick={() => setActivePhaseKey(phaseKey(phase))}
-            >
-              <span className={cn("size-1.5", phaseClass(phase))} aria-hidden="true" />
-              <span>{phase.label}</span>
-              <span className="tabular-nums">{formatDuration(phase.durationMs)}</span>
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }

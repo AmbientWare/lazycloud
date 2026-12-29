@@ -5,6 +5,7 @@ import type { LogSource } from "@/lib/api/logs";
 
 import type { AccountActivityRange } from "./account-metrics";
 import type { CollectionKind } from "./collections";
+import type { MetricRange, TimeWindow } from "./metric-range";
 
 export type WorkloadRef = Pick<Schemas["Workload"], "app" | "kind" | "name">;
 
@@ -71,15 +72,17 @@ export const workspaceQueryKeys = {
       [...workspaceRoot(workspace), "workloads", "activity"] as const,
     activity: (workspace: string, workloadId: string) =>
       [...workspaceRoot(workspace), "workloads", "activity", workloadId] as const,
-    performance: (workspace: string, workloadId: string, windowSeconds: number) =>
+    performance: (workspace: string, workloadId: string, range: MetricRange) =>
       [
         ...workspaceRoot(workspace),
         "workloads",
         "activity",
         workloadId,
         "performance",
-        windowSeconds,
+        range,
       ] as const,
+    metrics: (workspace: string, workloadId: string, range: MetricRange) =>
+      [...workspaceRoot(workspace), "workloads", "metrics", workloadId, range] as const,
   },
   tasks: {
     root: (workspace: string) => [...workspaceRoot(workspace), "tasks"] as const,
@@ -116,8 +119,13 @@ export const workspaceQueryKeys = {
       [...workspaceRoot(workspace), "containers", "detail", containerId] as const,
     lifecycle: (workspace: string, containerId: string) =>
       [...workspaceRoot(workspace), "containers", "lifecycle", containerId] as const,
-    metrics: (workspace: string, containerId: string) =>
-      [...workspaceRoot(workspace), "containers", "metrics", containerId] as const,
+    ofWorkload: (workspace: string, workloadId: string) =>
+      [...workspaceRoot(workspace), "containers", "list", "workload", workloadId] as const,
+    metrics: (
+      workspace: string,
+      containerId: string,
+      window: TimeWindow | { range: MetricRange; stopped: string | undefined } | null,
+    ) => [...workspaceRoot(workspace), "containers", "metrics", containerId, window] as const,
     files: (workspace: string, containerId: string, path?: string) =>
       [
         ...workspaceRoot(workspace),
@@ -241,6 +249,8 @@ export const accountQueryKeys = {
     costs: (scope: AccountCostKeyParts) => [...accountRoot, "usage", "costs", scope] as const,
     series: (scope: AccountCostSeriesKeyParts) =>
       [...accountRoot, "usage", "cost-series", scope] as const,
+    workload: (workloadId: string, range: MetricRange) =>
+      [...accountRoot, "usage", "workload", workloadId, range] as const,
   },
   domains: () => [...accountRoot, "custom-domains"] as const,
   tokens: () => [...accountRoot, "tokens"] as const,

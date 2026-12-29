@@ -1,7 +1,7 @@
 import type { Schemas } from "@/lib/api/client";
 import { durationBetween } from "@/lib/format";
 
-export function podInstancePlacement(container: Schemas["Container"]): string {
+export function containerPlacement(container: Schemas["Container"]): string {
   if (container.machine) return `Machine ${container.machine}`;
   return container.state === "pending" ? "Scheduling" : "Not reported";
 }

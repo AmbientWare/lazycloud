@@ -193,7 +193,15 @@ COMMANDS = [
         ("workload", "logs", "web", "-n", "10"),
         "GET",
         f"{WEB}/output",
-        ndjson({"id": 7, "stream": "stdout", "data": "serving", "time": NOW}),
+        ndjson(
+            {
+                "id": 7,
+                "container_id": CONTAINER_ID,
+                "stream": "stdout",
+                "data": "serving",
+                "time": NOW,
+            }
+        ),
         query={"tail": ["10"]},
         reads={f"{TEAM}/workloads": {"workloads": [WEB_POD]}},
     ),
@@ -201,7 +209,15 @@ COMMANDS = [
         ("container", "logs", CONTAINER_ID, "-n", "10"),
         "GET",
         f"{BOX}/output",
-        ndjson({"id": 7, "stream": "stdout", "data": "serving", "time": NOW}),
+        ndjson(
+            {
+                "id": 7,
+                "container_id": CONTAINER_ID,
+                "stream": "stdout",
+                "data": "serving",
+                "time": NOW,
+            }
+        ),
         query={"tail": ["10"]},
         reads={BOX: container_record(CONTAINER_ID, RELEASE_ID, "ready", kind="pod")},
     ),
@@ -518,7 +534,19 @@ def test_a_workload_command_takes_the_app_when_several_apps_share_the_name(
 
     fake_api.route("DELETE", WEB)(lambda _: json_reply(WEB_POD))
     fake_api.route("GET", f"{WEB}/output")(
-        lambda _: (200, {}, ndjson({"id": 7, "stream": "stdout", "data": "serving", "time": NOW}))
+        lambda _: (
+            200,
+            {},
+            ndjson(
+                {
+                    "id": 7,
+                    "container_id": CONTAINER_ID,
+                    "stream": "stdout",
+                    "data": "serving",
+                    "time": NOW,
+                }
+            ),
+        )
     )
 
     ambiguous = invoke_cli("--json", *command)
@@ -662,7 +690,13 @@ def test_container_attach_follows_the_container_and_exits_with_its_outcome(
         extra = stopped if state == "stopped" else {"kind": stopped.get("kind", "function")}
         return json_reply(container_record(CONTAINER_ID, RELEASE_ID, state, **extra))
 
-    line: dict[str, object] = {"id": 1, "stream": "stdout", "data": "serving", "time": NOW}
+    line: dict[str, object] = {
+        "id": 1,
+        "container_id": CONTAINER_ID,
+        "stream": "stdout",
+        "data": "serving",
+        "time": NOW,
+    }
     fake_api.route("GET", f"{BOX}/output")(
         lambda _: (
             200,

@@ -424,7 +424,7 @@
     "file_match": {"fields": ["path", "line", "column", "text"]},
     "file_matches": {"fields": ["matches", "truncated"]},
     "image_info": {"fields": ["id", "kind", "python_version", "architecture", "ready", "created_at", "ready_at"]},
-    "log_entry": {"fields": ["id", "task_id", "attempt", "stream", "data", "time"]},
+    "log_entry": {"fields": ["id", "task_id", "container_id", "attempt", "stream", "data", "time"]},
     "multipart_upload": {"fields": ["upload_id", "path", "part_size_bytes", "parts", "expires_at"]},
     "presigned_url": {"fields": ["url", "expires_at"]},
     "process_info": {

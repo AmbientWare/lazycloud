@@ -3749,16 +3749,13 @@ type ContainerFileList struct {
 
 // ContainerLifecycle defines model for ContainerLifecycle.
 type ContainerLifecycle struct {
-	App         *AppName   `json:"app,omitempty"`
-	AssignedAt  *time.Time `json:"assigned_at,omitempty"`
-	ContainerID string     `json:"container_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExitMessage *string    `json:"exit_message,omitempty"`
-
-	// Machine The name of the machine the container was placed on.
-	Machine *string       `json:"machine,omitempty"`
-	Name    *WorkloadName `json:"name,omitempty"`
-	ReadyAt *time.Time    `json:"ready_at,omitempty"`
+	App         *AppName      `json:"app,omitempty"`
+	AssignedAt  *time.Time    `json:"assigned_at,omitempty"`
+	ContainerID string        `json:"container_id"`
+	CreatedAt   time.Time     `json:"created_at"`
+	ExitMessage *string       `json:"exit_message,omitempty"`
+	Name        *WorkloadName `json:"name,omitempty"`
+	ReadyAt     *time.Time    `json:"ready_at,omitempty"`
 
 	// Stages In the order they began.
 	Stages []LifecycleStage `json:"stages"`
@@ -3781,6 +3778,8 @@ type ContainerLifecyclesRequest struct {
 
 // ContainerLogEntry defines model for ContainerLogEntry.
 type ContainerLogEntry struct {
+	ContainerID string `json:"container_id"`
+
 	// Data One line of output without its trailing newline.
 	Data   string                  `json:"data"`
 	ID     int64                   `json:"id"`
@@ -5225,7 +5224,8 @@ type LiveAppState string
 
 // LogEntry defines model for LogEntry.
 type LogEntry struct {
-	Attempt int `json:"attempt"`
+	Attempt     int    `json:"attempt"`
+	ContainerID string `json:"container_id"`
 
 	// Data One line of output without its trailing newline.
 	Data   string         `json:"data"`
@@ -5460,10 +5460,7 @@ type Payload struct {
 
 // PerformanceBucket defines model for PerformanceBucket.
 type PerformanceBucket struct {
-	ColdStarts int `json:"cold_starts"`
-
-	// Count Finished tasks with a run time.
-	Count        int              `json:"count"`
+	ColdStarts   int              `json:"cold_starts"`
 	P50Ms        *float64         `json:"p50_ms,omitempty"`
 	P95Ms        *float64         `json:"p95_ms,omitempty"`
 	StatusCounts TaskStatusCounts `json:"status_counts"`
@@ -6805,8 +6802,50 @@ type WorkloadDetail struct {
 	Workload Workload `json:"workload"`
 }
 
+// WorkloadEgress The bytes the workload sent out of the platform, the ones its bill counts. They are counted per quarter of an hour, so step_seconds is a multiple of 900.
+type WorkloadEgress struct {
+	Points      []WorkloadEgressPoint `json:"points"`
+	StepSeconds int                   `json:"step_seconds"`
+}
+
+// WorkloadEgressPoint defines model for WorkloadEgressPoint.
+type WorkloadEgressPoint struct {
+	Bytes     int64     `json:"bytes"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
 // WorkloadKind A function runs tasks; an endpoint or web app serves HTTP, and a realtime app is a web app. A pod runs a command, and a devbox is a pod; a sandbox runs instances its owner creates.
 type WorkloadKind string
+
+// WorkloadMetricPoint The average over the step that starts at timestamp, added up across containers. A step in which none ran holds zeros.
+type WorkloadMetricPoint struct {
+	// Containers How many containers ran.
+	Containers float64 `json:"containers"`
+	CPUMillis  float64 `json:"cpu_millis"`
+
+	// CPUTotalMillis The CPU the running containers reserved.
+	CPUTotalMillis      float64 `json:"cpu_total_millis"`
+	GPUMemoryTotalBytes *int64  `json:"gpu_memory_total_bytes,omitempty"`
+
+	// GPUMemoryUsedBytes Absent when no container with a GPU ran.
+	GPUMemoryUsedBytes *int64 `json:"gpu_memory_used_bytes,omitempty"`
+	MemoryRssBytes     int64  `json:"memory_rss_bytes"`
+
+	// MemoryTotalBytes The memory the running containers reserved.
+	MemoryTotalBytes int64     `json:"memory_total_bytes"`
+	Timestamp        time.Time `json:"timestamp"`
+}
+
+// WorkloadMetrics defines model for WorkloadMetrics.
+type WorkloadMetrics struct {
+	// Egress The bytes the workload sent out of the platform, the ones its bill counts. They are counted per quarter of an hour, so step_seconds is a multiple of 900.
+	Egress      WorkloadEgress        `json:"egress"`
+	End         time.Time             `json:"end"`
+	Points      []WorkloadMetricPoint `json:"points"`
+	Start       time.Time             `json:"start"`
+	StepSeconds int                   `json:"step_seconds"`
+	WorkloadID  string                `json:"workload_id"`
+}
 
 // WorkloadName defines model for WorkloadName.
 type WorkloadName = string
@@ -7257,6 +7296,18 @@ type StreamWorkloadLogsParams struct {
 	// Tail Start with only the last this many stored entries.
 	Tail   *LogTail `form:"tail,omitempty" json:"tail,omitempty"`
 	Follow *bool    `form:"follow,omitempty" json:"follow,omitempty"`
+}
+
+// GetWorkloadMetricsParams defines parameters for GetWorkloadMetrics.
+type GetWorkloadMetricsParams struct {
+	// StepSeconds Seconds per bucket. A range holds at most 500 buckets and 31 days.
+	StepSeconds *StepSeconds `form:"step_seconds,omitempty" json:"step_seconds,omitempty"`
+
+	// Start The start of the range, inclusive.
+	Start *RangeStart `form:"start,omitempty" json:"start,omitempty"`
+
+	// End The end of the range, exclusive; defaults to now.
+	End *RangeEnd `form:"end,omitempty" json:"end,omitempty"`
 }
 
 // StreamWorkloadOutputParams defines parameters for StreamWorkloadOutput.

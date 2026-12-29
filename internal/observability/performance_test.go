@@ -70,12 +70,12 @@ func TestWorkloadPerformanceBucketsLatencyAndColdStarts(t *testing.T) {
 		t.Fatalf("buckets %+v", perf)
 	}
 	a, b := perf.Buckets[0], perf.Buckets[1]
-	if !a.Timestamp.Equal(hour.Add(-2*time.Hour)) || a.Count != 4 || a.ColdStarts != 2 ||
+	if !a.Timestamp.Equal(hour.Add(-2*time.Hour)) || a.ColdStarts != 2 ||
 		math.Abs(*a.P50Ms-250) > 0.01 || math.Abs(*a.P95Ms-895) > 0.01 ||
 		a.StatusCounts.Succeeded != 3 || a.StatusCounts.Failed != 1 {
 		t.Fatalf("first bucket %+v p50 %v p95 %v", a, *a.P50Ms, *a.P95Ms)
 	}
-	if b.Count != 0 || b.P50Ms != nil || b.ColdStarts != 0 || b.StatusCounts.Queued != 1 || b.StatusCounts.Running != 1 {
+	if b.P50Ms != nil || b.ColdStarts != 0 || b.StatusCounts.Queued != 1 || b.StatusCounts.Running != 1 {
 		t.Fatalf("second bucket %+v", b)
 	}
 	otherWS, _, _, _ := f.addFunction("other", "reports", "summarize", `{}`)
@@ -101,7 +101,7 @@ values (uuidv7($5::timestamptz - now()), $1, $2, $3, 'POST', '/', $4, $5, $6, 0,
 	if len(perf.Buckets) != 1 {
 		t.Fatalf("request buckets %+v", perf)
 	}
-	if r := perf.Buckets[0]; r.Count != 4 || r.P50Ms == nil || math.Abs(*r.P50Ms-75) > 0.01 ||
+	if r := perf.Buckets[0]; r.P50Ms == nil || math.Abs(*r.P50Ms-75) > 0.01 ||
 		r.StatusCounts.Succeeded != 2 || r.StatusCounts.Failed != 1 || r.StatusCounts.Cancelled != 1 {
 		t.Fatalf("request bucket %+v", r)
 	}

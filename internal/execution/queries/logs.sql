@@ -16,7 +16,7 @@ select state from containers where id = @id and workspace_id = @workspace_id;
 select writer::text::bigint as writer from task_logs where id = @id;
 
 -- name: TaskLogsAfter :many
-select id, task_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
+select id, task_id, container_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from task_logs
 where task_id = @key and (writer, id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
@@ -24,7 +24,7 @@ order by writer, id
 limit @max_entries;
 
 -- name: WorkloadLogsAfter :many
-select id, task_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
+select id, task_id, container_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from task_logs
 where workload_id = @key and (writer, id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)
@@ -32,7 +32,7 @@ order by writer, id
 limit @max_entries;
 
 -- name: ContainerLogsAfter :many
-select id, task_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
+select id, task_id, container_id, attempt, stream, data, logged_at, writer::text::bigint as writer,
        (writer < pg_snapshot_xmin(pg_current_snapshot()))::bool as settled
 from task_logs
 where container_id = @key and (writer, id) > ((@after_writer::bigint)::text::xid8, @after_id::bigint)

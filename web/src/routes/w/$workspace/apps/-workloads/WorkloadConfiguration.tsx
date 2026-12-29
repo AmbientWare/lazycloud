@@ -47,12 +47,12 @@ export function WorkloadConfiguration({ spec }: { spec: Schemas["WorkloadSpec"] 
   );
 }
 
-export function cpuAllocation(resources: Schemas["Resources"]): string {
+function cpuAllocation(resources: Schemas["Resources"]): string {
   const limit = resources.cpu_limit_millis;
   return resourceAllocation(resources.cpu_millis / 1000, limit ? limit / 1000 : null, "CPU");
 }
 
-export function memoryAllocation(resources: Schemas["Resources"]): string {
+function memoryAllocation(resources: Schemas["Resources"]): string {
   return resourceAllocation(resources.memory_mib, resources.memory_limit_mib, "MiB");
 }
 

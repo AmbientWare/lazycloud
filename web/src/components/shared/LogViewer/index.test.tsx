@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LogViewer } from "./index";
 
 function line(id: number, data: string): string {
-  return `${JSON.stringify({ id, task_id: "task-1", attempt: 1, stream: "stdout", time: "2026-09-07T00:00:01Z", data })}\n`;
+  return `${JSON.stringify({ id, task_id: "task-1", container_id: "container-1", attempt: 1, stream: "stdout", time: "2026-09-07T00:00:01Z", data })}\n`;
 }
 
 const openBody = () => openStreamResponse("application/x-ndjson");
@@ -65,7 +65,7 @@ describe("log viewer", () => {
     status = "succeeded";
     bodies[1].write(line(6, "after the restart"));
     bodies[1].close();
-    await advanceUntil(() => screen.queryByText("Closed") !== null);
+    await advanceUntil(() => screen.queryByTitle("Pause new lines") === null);
     await act(() => vi.runOnlyPendingTimersAsync());
     expect(followCalls(fetchMock)).toHaveLength(2);
     expect(screen.getByText("after the restart")).toBeVisible();

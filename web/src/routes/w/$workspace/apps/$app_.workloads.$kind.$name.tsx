@@ -1,5 +1,11 @@
 import { useState } from "react";
-import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  Outlet,
+  retainSearchParams,
+  useParams,
+} from "@tanstack/react-router";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 
@@ -17,20 +23,24 @@ import { countLabel, workloadKindLabel } from "@/lib/format";
 import { containersQueryOptions, selectContainerList } from "@/lib/queries/containers";
 import { isWorkloadKind, workloadQueryOptions, workloadRunning } from "@/lib/queries/deployments";
 import type { WorkloadRef } from "@/lib/queries/workspace-keys";
+import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
 import { CallMethods } from "./-workloads/CallMethods";
 import { DevboxActions, DevboxConnect, DevboxWorkspace } from "./-workloads/DevboxDetail";
+import { metricSearch } from "./-workloads/metric-search";
 import { Playground } from "./-workloads/Playground";
 import { PodActions } from "./-workloads/PodActions";
 import { PLAYGROUND_KINDS } from "./-workloads/playground-form";
 import { PodInstances, type PodInstanceStatusFilter } from "./-workloads/PodInstances";
 import { VersionHistory } from "./-workloads/VersionHistory";
-import { WorkloadActivity } from "./-workloads/WorkloadActivity";
 import { WorkloadConfiguration } from "./-workloads/WorkloadConfiguration";
 import { WorkloadOperation } from "./-workloads/WorkloadOperation";
+import { WorkloadRuns } from "./-workloads/WorkloadRuns";
 
 export const Route = createFileRoute("/w/$workspace/apps/$app_/workloads/$kind/$name")({
+  validateSearch: metricSearch,
+  search: { middlewares: [retainSearchParams(["range"])] },
   component: WorkloadDetailRoute,
   errorComponent: RouteErrorFallback,
 });
@@ -38,18 +48,25 @@ export const Route = createFileRoute("/w/$workspace/apps/$app_/workloads/$kind/$
 const CALLABLE_KINDS = new Set<Schemas["WorkloadKind"]>(["function", "endpoint", "web"]);
 
 function WorkloadDetailRoute() {
-  return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      <WorkloadDetailPage />
-      <Outlet />
-    </div>
-  );
-}
-
-function WorkloadDetailPage() {
   const { app, kind, name } = Route.useParams();
   if (!isWorkloadKind(kind)) return <WorkloadNotFound name={name} />;
   return <WorkloadDetail address={{ app, kind, name }} />;
+}
+
+function useHasSelection(): boolean {
+  const { taskId, containerId } = useParams({ strict: false });
+  return Boolean(taskId ?? containerId);
+}
+
+function Activity() {
+  return (
+    <section
+      aria-label="Activity"
+      className="flex min-w-0 flex-col gap-3 xl:h-full xl:min-h-0 xl:overflow-y-auto"
+    >
+      <Outlet />
+    </section>
+  );
 }
 
 function WorkloadNotFound({ name }: { name: string }) {
@@ -61,6 +78,7 @@ function WorkloadNotFound({ name }: { name: string }) {
 function WorkloadDetail({ address }: { address: WorkloadRef }) {
   const { app, name } = address;
   const { workspace } = useWorkspace();
+  const selected = useHasSelection();
   const [podInstanceStatus, setPodInstanceStatus] = useState<PodInstanceStatusFilter>("active");
   const query = useQuery(workloadQueryOptions(workspace.name, address));
   const loaded = query.data?.workload;
@@ -76,7 +94,19 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
   );
 
   if (query.isPending) return <WorkloadSkeleton />;
-  if (notFound(query.error)) return <WorkloadNotFound name={name} />;
+  if (notFound(query.error)) {
+    return selected ? (
+      <WorkspacePage
+        title={<span className="font-mono">{name}</span>}
+        description="No longer deployed"
+        contentClassName="overflow-y-auto"
+      >
+        <Activity />
+      </WorkspacePage>
+    ) : (
+      <WorkloadNotFound name={name} />
+    );
+  }
   if (query.isError) return <PanelError message={query.error.message} />;
 
   const detail = query.data;
@@ -164,75 +194,81 @@ function WorkloadDetail({ address }: { address: WorkloadRef }) {
         )
       }
       headerDetails={<WorkloadOperation workspace={workspace.name} detail={detail} />}
-      contentClassName={
-        isPod
-          ? "flex flex-col overflow-y-auto lg:overflow-hidden"
-          : "flex flex-col gap-3 overflow-y-auto xl:grid xl:grid-cols-[minmax(20rem,2fr)_minmax(0,3fr)] xl:overflow-hidden"
-      }
+      contentClassName="flex flex-col gap-3 overflow-y-auto xl:grid xl:grid-cols-[minmax(20rem,2fr)_minmax(0,3fr)] xl:overflow-hidden"
     >
-      <Tabs
-        key={JSON.stringify([app, workload.kind, workload.name])}
-        defaultValue={defaultInspectorTab(detail, showsInvoke)}
-        className={`panel flex flex-col overflow-hidden rounded-md ${isPod ? "min-h-0 flex-1" : "shrink-0 xl:min-h-0"}`}
-      >
-        <LinearTabsList
-          ariaLabel="Workload inspector views"
-          className="min-h-11 shrink-0 bg-card px-2"
+      <div className={cn("flex flex-col gap-3 xl:min-h-0", selected && "max-xl:hidden")}>
+        <Tabs
+          key={JSON.stringify([app, workload.kind, workload.name])}
+          defaultValue={defaultInspectorTab(detail, showsInvoke)}
+          className="panel flex shrink-0 flex-col overflow-hidden rounded-md xl:min-h-0 xl:flex-1"
         >
-          {showsInvoke ? <LinearTab value="invoke">Invoke</LinearTab> : null}
-          {isPod ? <LinearTab value="containers">Containers</LinearTab> : null}
-          <LinearTab value="versions">Versions</LinearTab>
-          <LinearTab value="configuration">Configuration</LinearTab>
-          {showsCall ? <LinearTab value="call">Call</LinearTab> : null}
-        </LinearTabsList>
+          <LinearTabsList
+            ariaLabel="Workload inspector views"
+            className="min-h-11 shrink-0 bg-card px-2"
+          >
+            {showsInvoke ? <LinearTab value="invoke">Invoke</LinearTab> : null}
+            {isPod ? <LinearTab value="containers">Containers</LinearTab> : null}
+            <LinearTab value="versions">Versions</LinearTab>
+            <LinearTab value="configuration">Configuration</LinearTab>
+            {showsCall ? <LinearTab value="call">Call</LinearTab> : null}
+          </LinearTabsList>
 
-        {showsInvoke ? (
-          <TabsContent value="invoke" className="m-0 min-h-0 flex-1 overflow-hidden">
-            <PanelErrorBoundary title="Invoke could not be displayed">
-              <Playground workspace={workspace.name} detail={detail} />
-            </PanelErrorBoundary>
+          {showsInvoke ? (
+            <TabsContent value="invoke" className="m-0 min-h-0 flex-1 overflow-hidden">
+              <PanelErrorBoundary title="Invoke could not be displayed">
+                <Playground workspace={workspace.name} detail={detail} />
+              </PanelErrorBoundary>
+            </TabsContent>
+          ) : null}
+
+          {isPod ? (
+            <TabsContent value="containers" className="m-0 min-h-0 flex-1 overflow-hidden">
+              <PodInstances
+                workspace={workspace.name}
+                workload={workload}
+                statusFilter={podInstanceStatus}
+                onStatusFilterChange={setPodInstanceStatus}
+                containers={containerList.items}
+                loading={containers.isPending}
+                error={containers.isFetchNextPageError ? null : containers.error}
+                nextCursor={containerList.nextCursor}
+                query={containers}
+              />
+            </TabsContent>
+          ) : null}
+
+          <TabsContent
+            value="versions"
+            className="m-0 min-h-0 flex-1 overflow-auto max-xl:flex-none"
+          >
+            <VersionHistory workspace={workspace.name} workload={workload} />
           </TabsContent>
-        ) : null}
 
-        {isPod ? (
-          <TabsContent value="containers" className="m-0 min-h-0 flex-1 overflow-hidden">
-            <PodInstances
-              workspace={workspace.name}
-              workload={workload}
-              statusFilter={podInstanceStatus}
-              onStatusFilterChange={setPodInstanceStatus}
-              containers={containerList.items}
-              loading={containers.isPending}
-              error={containers.isFetchNextPageError ? null : containers.error}
-              nextCursor={containerList.nextCursor}
-              query={containers}
-            />
+          <TabsContent
+            value="configuration"
+            className="m-0 min-h-0 flex-1 overflow-auto max-xl:flex-none"
+          >
+            <WorkloadConfiguration spec={release.spec} />
           </TabsContent>
+          {showsCall ? (
+            <TabsContent value="call" className="m-0 min-h-0 flex-1 overflow-auto max-xl:flex-none">
+              <PanelErrorBoundary title="Call methods could not be displayed">
+                <CallMethods workspace={workspace.name} detail={detail} />
+              </PanelErrorBoundary>
+            </TabsContent>
+          ) : null}
+        </Tabs>
+
+        {!isPod ? (
+          <WorkloadRuns
+            workspace={workspace.name}
+            workload={workload}
+            className="max-xl:h-96 shrink-0 xl:min-h-0 xl:flex-1"
+          />
         ) : null}
+      </div>
 
-        <TabsContent
-          value="versions"
-          className={`m-0 min-h-0 flex-1 overflow-auto ${isPod ? "" : "max-xl:flex-none"}`}
-        >
-          <VersionHistory workspace={workspace.name} workload={workload} />
-        </TabsContent>
-
-        <TabsContent
-          value="configuration"
-          className={`m-0 min-h-0 flex-1 overflow-auto ${isPod ? "" : "max-xl:flex-none"}`}
-        >
-          <WorkloadConfiguration spec={release.spec} />
-        </TabsContent>
-        {showsCall ? (
-          <TabsContent value="call" className="m-0 min-h-0 flex-1 overflow-auto max-xl:flex-none">
-            <PanelErrorBoundary title="Call methods could not be displayed">
-              <CallMethods workspace={workspace.name} detail={detail} />
-            </PanelErrorBoundary>
-          </TabsContent>
-        ) : null}
-      </Tabs>
-
-      {!isPod ? <WorkloadActivity workspace={workspace.name} workload={workload} /> : null}
+      <Activity />
     </WorkspacePage>
   );
 }

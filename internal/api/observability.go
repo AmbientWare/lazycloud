@@ -196,6 +196,19 @@ func (s *server) GetWorkloadPerformance(ctx context.Context, req GetWorkloadPerf
 	return GetWorkloadPerformance200JSONResponse(perf), nil
 }
 
+func (s *server) GetWorkloadMetrics(ctx context.Context, req GetWorkloadMetricsRequestObject) (GetWorkloadMetricsResponseObject, error) {
+	ws, id, err := s.findWorkload(ctx, req.App, req.Kind, req.Name)
+	if err != nil {
+		return nil, err
+	}
+	metrics, err := s.owners.Observability.WorkloadMetrics(ctx, ws.ID, uuid.UUID(id),
+		rangeQuery(req.Params.Start, req.Params.End, req.Params.StepSeconds))
+	if err != nil {
+		return nil, err
+	}
+	return GetWorkloadMetrics200JSONResponse(metrics), nil
+}
+
 func (s *server) GetTaskMetrics(ctx context.Context, req GetTaskMetricsRequestObject) (GetTaskMetricsResponseObject, error) {
 	ws := workspaceFrom(ctx)
 	if req.Params.Function != nil && req.Params.App == nil {

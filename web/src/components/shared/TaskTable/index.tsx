@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Link, type LinkProps } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 
 import { PanelEmpty } from "@/components/shared/PanelEmpty";
 import { ContentTransition } from "@/components/shared/ContentTransition";
@@ -16,24 +16,20 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { startupBetween } from "@/lib/format";
+import { shortId, startupBetween } from "@/lib/format";
 import { isRequest, rowFacts, type TaskRow } from "@/lib/queries/tasks";
+import { taskLink } from "@/lib/task-link";
+import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
 export function TaskTable({
   tasks,
-  taskLink,
-  showApp = true,
-  showWorkload = true,
-  compact = false,
+  ofWorkload = false,
   emptyMessage = "No tasks",
   continuation,
 }: {
   tasks: readonly TaskRow[] | undefined;
-  taskLink: (taskId: string) => Pick<LinkProps, "to" | "params" | "search">;
-  showApp?: boolean;
-  showWorkload?: boolean;
-  compact?: boolean;
+  ofWorkload?: boolean;
   emptyMessage?: string;
   continuation?: ReactNode;
 }) {
@@ -52,35 +48,45 @@ export function TaskTable({
         <PanelEmpty message={emptyMessage} className="h-40" />
       ) : (
         <>
-          <Table className={compact ? "table-fixed" : "min-w-[820px]"}>
+          <Table className={ofWorkload ? "table-fixed" : "min-w-[820px]"}>
             <TableHeader className="sticky top-0 z-10 bg-card">
               <TableRow className="border-b border-border hover:bg-transparent">
-                <TableHead className={compact ? "w-[38%]" : undefined}>Task</TableHead>
-                {showWorkload ? <TableHead>Workload</TableHead> : null}
-                {showApp ? <TableHead>App</TableHead> : null}
-                <TableHead className={compact ? "w-[22%]" : undefined}>Status</TableHead>
-                <TableHead className={compact ? "w-[24%]" : undefined}>Requested</TableHead>
-                {!compact ? <TableHead>Started</TableHead> : null}
-                {!compact ? <TableHead>Startup</TableHead> : null}
-                <TableHead className={compact ? "w-[16%]" : undefined}>Duration</TableHead>
+                <TableHead>
+                  {rows[0] && isRequest(rows[0]) && ofWorkload ? "Request" : "Task"}
+                </TableHead>
+                {!ofWorkload ? <TableHead>Workload</TableHead> : null}
+                {!ofWorkload ? <TableHead>App</TableHead> : null}
+                <TableHead className={ofWorkload ? "w-26" : undefined}>Status</TableHead>
+                <TableHead className={ofWorkload ? "w-30 max-sm:hidden" : undefined}>
+                  Requested
+                </TableHead>
+                {!ofWorkload ? <TableHead>Started</TableHead> : null}
+                {!ofWorkload ? <TableHead>Startup</TableHead> : null}
+                <TableHead className={ofWorkload ? "w-22" : undefined}>Duration</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.map((row) => {
                 const facts = rowFacts(row);
                 return (
-                  <TableRow key={row.id}>
+                  <TableRow
+                    key={row.id}
+                    className="has-[[aria-current=page]]:bg-accent has-[[aria-current=page]]:hover:bg-accent"
+                  >
                     <TableCell className="max-w-[280px]">
                       <Link
-                        {...taskLink(row.id)}
+                        {...taskLink(workspace.name, { id: row.id, app: row.app, ...facts })}
                         className="interactive-link flex min-w-0 items-center gap-2 font-medium text-foreground"
                       >
-                        <span className="truncate" title={row.id}>
-                          {facts.name}
+                        <span
+                          className={cn("truncate", ofWorkload && "font-mono text-xs")}
+                          title={ofWorkload ? `${rowTitle(row)} (${row.id})` : row.id}
+                        >
+                          {ofWorkload ? rowTitle(row) : facts.name}
                         </span>
                       </Link>
                     </TableCell>
-                    {showWorkload ? (
+                    {!ofWorkload ? (
                       <TableCell className="max-w-[220px]">
                         <span className="flex min-w-0 items-center gap-2">
                           <StubKindIcon kind={facts.kind} className="size-3 shrink-0" />
@@ -103,7 +109,7 @@ export function TaskTable({
                         </span>
                       </TableCell>
                     ) : null}
-                    {showApp ? (
+                    {!ofWorkload ? (
                       <TableCell className="max-w-[160px] truncate text-xs text-muted-foreground">
                         <Link
                           to="/w/$workspace/apps/$app"
@@ -118,15 +124,17 @@ export function TaskTable({
                       <StatusChip status={facts.status} live={facts.status === "running"} />
                       {isRequest(row) ? null : <TaskPendingNotice task={row} compact />}
                     </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
+                    <TableCell
+                      className={cn("text-xs text-muted-foreground", ofWorkload && "max-sm:hidden")}
+                    >
                       <LiveRelativeTime value={facts.createdAt} />
                     </TableCell>
-                    {!compact ? (
+                    {!ofWorkload ? (
                       <TableCell className="text-xs text-muted-foreground">
                         {facts.startedAt ? <LiveRelativeTime value={facts.startedAt} /> : "—"}
                       </TableCell>
                     ) : null}
-                    {!compact ? (
+                    {!ofWorkload ? (
                       <TableCell className="text-xs tabular-nums text-muted-foreground">
                         {startupBetween(facts.createdAt, facts.startedAt) ?? "—"}
                       </TableCell>
@@ -144,4 +152,8 @@ export function TaskTable({
       )}
     </ContentTransition>
   );
+}
+
+function rowTitle(row: TaskRow): string {
+  return isRequest(row) ? `${row.method} ${row.path}` : shortId(row.id);
 }
