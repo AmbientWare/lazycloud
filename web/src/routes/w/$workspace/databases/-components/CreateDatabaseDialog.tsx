@@ -110,7 +110,7 @@ function DatabaseForm({
   const { min_gib: minGib, max_gib: maxGib, default_gib: defaultGib } = options.disk;
   const [engine, setEngine] = useState(options.engines[0]?.engine);
   const [name, setName] = useState("");
-  const [size, setSize] = useState(options.sizes[0]?.name);
+  const [size, setSize] = useState(options.default_size);
   const [cacheChosen, setCacheChosen] = useState(false);
   const [diskGib, setDiskGib] = useState(backup ? "" : String(defaultGib));
   const [highAvailability, setHighAvailability] = useState(false);

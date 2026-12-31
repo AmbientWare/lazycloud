@@ -414,6 +414,7 @@ if [ "${#recovery[@]}" -eq 0 ]; then
 	setup "$data" ` + platformDatabase + ` "the database's passwords could not be set" <<SQL
 ALTER ROLE ` + engineUser + ` PASSWORD '$password';
 ALTER ROLE ` + replicationUser + ` PASSWORD '$replication';
+GRANT pg_use_reserved_connections TO ` + replicationUser + `;
 ALTER ROLE postgres PASSWORD '$owner';
 ALTER SYSTEM SET synchronous_standby_names = '$names';
 SQL
@@ -432,7 +433,7 @@ if [ "$work" -lt 4 ]; then work=4; fi
 connections=200
 superuser=3
 reserved=$(( connections - superuser - mb / 10 ))
-if [ "$reserved" -lt 0 ]; then reserved=0; fi
+if [ "$reserved" -lt 3 ]; then reserved=3; fi
 keep=$(( $(df -Pk "$mount" | awk 'NR == 2 { print $2 }') / 1024 / 4 ))
 
 exec gosu engine postgres -D "$data" \

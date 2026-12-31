@@ -4203,9 +4203,12 @@ type DatabaseNodeRole string
 // DatabaseOptions defines model for DatabaseOptions.
 type DatabaseOptions struct {
 	// Available Whether the workspace can create a database.
-	Available bool                   `json:"available"`
-	Disk      DatabaseDiskOptions    `json:"disk"`
-	Engines   []DatabaseEngineOption `json:"engines"`
+	Available bool `json:"available"`
+
+	// DefaultSize The size to use when none is chosen.
+	DefaultSize string                 `json:"default_size"`
+	Disk        DatabaseDiskOptions    `json:"disk"`
+	Engines     []DatabaseEngineOption `json:"engines"`
 
 	// Sizes Smallest first.
 	Sizes []DatabaseSize `json:"sizes"`

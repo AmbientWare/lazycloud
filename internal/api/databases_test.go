@@ -116,6 +116,9 @@ func TestDatabaseOptionsSayWhetherAndWhatAWorkspaceCanCreate(t *testing.T) {
 			if len(options.Engines) == 0 || v.MinGib <= 0 || v.DefaultGib < v.MinGib || v.MaxGib < v.DefaultGib {
 				t.Fatalf("options %+v, want engines and a volume range that holds its default", options)
 			}
+			if !slices.ContainsFunc(options.Sizes, func(s apitypes.DatabaseSize) bool { return s.Name == options.DefaultSize }) {
+				t.Errorf("the default size %q is not one of the sizes offered", options.DefaultSize)
+			}
 			for _, engine := range options.Engines {
 				if engine.MajorVersion == 0 || engine.Port == 0 {
 					t.Errorf("engine option %+v, want its version and port", engine)

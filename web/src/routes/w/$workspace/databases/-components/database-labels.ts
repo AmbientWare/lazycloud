@@ -1,6 +1,6 @@
 import type { Schemas } from "@/lib/api/client";
 import { formatBytes, formatShare } from "@/lib/format";
-import { formatWholeDollars } from "@/lib/money";
+import { formatMonthlyNanos } from "@/lib/money";
 
 const ENGINE_LABELS: Record<Schemas["DatabaseEngine"], string> = {
   postgres: "Postgres",
@@ -53,13 +53,13 @@ type SizePrices = Pick<
 >;
 
 export function monthlyPrice(size: SizePrices, highAvailability: boolean): string {
-  return formatWholeDollars(
+  return formatMonthlyNanos(
     highAvailability ? size.high_availability_monthly_nanos : size.monthly_nanos,
   );
 }
 
 export function standbyMonthlyPrice(size: SizePrices): string {
-  return formatWholeDollars(size.high_availability_monthly_nanos - size.monthly_nanos);
+  return formatMonthlyNanos(size.high_availability_monthly_nanos - size.monthly_nanos);
 }
 
 export function standbyRateShare(size: SizePrices): string {

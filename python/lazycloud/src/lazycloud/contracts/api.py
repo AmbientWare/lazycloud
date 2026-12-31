@@ -3632,6 +3632,7 @@ class DatabaseOptions(APIModel):
         str | None, Field(description="The reason in words, for people.")
     ] = None
     sizes: Annotated[list[DatabaseSize], Field(description="Smallest first.")]
+    default_size: Annotated[str, Field(description="The size to use when none is chosen.")]
     engines: list[DatabaseEngineOption]
     disk: DatabaseDiskOptions
 

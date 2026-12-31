@@ -20,6 +20,7 @@ CREDENTIALS = f"{DATABASES}/[0-9a-f-]{{36}}/credentials"
 OPTIONS = contract.DatabaseOptions(
     available=True,
     sizes=[],
+    default_size="small",
     engines=[],
     disk=contract.DatabaseDiskOptions(
         min_gib=10,

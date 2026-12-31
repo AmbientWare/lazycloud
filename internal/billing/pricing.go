@@ -87,6 +87,8 @@ type DatabaseSize struct {
 	MemoryBytes int64
 }
 
+const DefaultDatabaseSize = "small"
+
 func DatabaseSizes() []DatabaseSize {
 	return []DatabaseSize{
 		{Name: "nano", CPUMillis: 125, MemoryBytes: bytesPerGiB / 2},

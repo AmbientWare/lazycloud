@@ -402,7 +402,9 @@ func poolOffer(p Policy, now time.Time, d databaseDemand, size billing.DatabaseS
 	backingOff := func(o FleetOffer) bool { return now.Before(retryAt(o)) }
 	ranked := func(in OfferInputs) []FleetOffer {
 		offers := slices.DeleteFunc(RankOffers(p, need, false, in), func(o FleetOffer) bool {
-			return limits.reclaimed[poolKeyOf(o)] || !d.at.admits(o.Region, o.Zone, o.ZoneID) || !poolRoomOf(o.Usable).fits(size, d.volume.slots(uuid.Nil))
+			room, slots := poolRoomOf(o.Usable), d.volume.slots(uuid.Nil)
+			return limits.reclaimed[poolKeyOf(o)] || !d.at.admits(o.Region, o.Zone, o.ZoneID) || !room.fits(size, slots) ||
+				o.Type.SharedOnly && !room.less(size, slots).fits(size, slots)
 		})
 		slices.SortStableFunc(offers, func(a, b FleetOffer) int {
 			return cmp.Or(cmp.Compare(a.Type.VCPUs(), b.Type.VCPUs()), boolOrder(a.Market != MarketSpot, b.Market != MarketSpot))

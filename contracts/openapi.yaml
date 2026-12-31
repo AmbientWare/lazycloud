@@ -6948,7 +6948,7 @@ components:
 
     DatabaseOptions:
       type: object
-      required: [available, sizes, engines, disk]
+      required: [available, sizes, default_size, engines, disk]
       properties:
         available:
           description: Whether the workspace can create a database.
@@ -6963,6 +6963,9 @@ components:
           description: Smallest first.
           type: array
           items: { $ref: "#/components/schemas/DatabaseSize" }
+        default_size:
+          description: The size to use when none is chosen.
+          type: string
         engines:
           type: array
           items: { $ref: "#/components/schemas/DatabaseEngineOption" }

@@ -32,6 +32,12 @@ export function formatCompactCostNanos(nanos: number, currency = "USD"): string 
   return formatCostNanos(Math.round(nanos / twoDigits) * twoDigits, currency);
 }
 
+const WHOLE_DOLLARS_FROM_NANOS = 10 * NANOS_PER_DOLLAR;
+
+export function formatMonthlyNanos(nanos: number): string {
+  return nanos < WHOLE_DOLLARS_FROM_NANOS ? formatCostNanos(nanos) : formatWholeDollars(nanos);
+}
+
 export function formatWholeDollars(nanos: number): string {
   return formatCostNanos(nanos, undefined, 0);
 }
