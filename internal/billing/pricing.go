@@ -89,6 +89,7 @@ type DatabaseSize struct {
 
 func DatabaseSizes() []DatabaseSize {
 	return []DatabaseSize{
+		{Name: "nano", CPUMillis: 125, MemoryBytes: bytesPerGiB / 2},
 		{Name: "xsmall", CPUMillis: 250, MemoryBytes: 2 * bytesPerGiB},
 		{Name: "small", CPUMillis: 500, MemoryBytes: 4 * bytesPerGiB},
 		{Name: "medium", CPUMillis: 1000, MemoryBytes: 8 * bytesPerGiB},

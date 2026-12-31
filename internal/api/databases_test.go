@@ -162,7 +162,7 @@ func TestADatabaseSizesMonthlyPricesAreItsNodesPublishedRatesOverTheMonth(t *tes
 			month := func(rate apitypes.DatabaseRate, size apitypes.DatabaseSize) int64 {
 				for _, shape := range rate.ShapeRates {
 					if shape.BillingOwner == c.owner {
-						hour := int64(size.CpuMillis)*shape.NanosPerCpuHour/1000 + size.MemoryBytes/(1<<30)*shape.NanosPerMemoryGibHour
+						hour := int64(size.CpuMillis)*shape.NanosPerCpuHour/1000 + size.MemoryBytes*shape.NanosPerMemoryGibHour/(1<<30)
 						return hour * int64(rate.MonthHours)
 					}
 				}

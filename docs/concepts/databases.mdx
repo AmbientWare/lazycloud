@@ -203,7 +203,8 @@ this version.
 
 Each container opens its own connections. With an
 [autoscaler](/concepts/scaling#more-containers), a small pool in each
-container keeps the total under the database's limit.
+container keeps the total under the database's limit. A `nano` Postgres takes
+about 50 connections at once, and every other size about 200.
 
 ## High availability
 
@@ -462,6 +463,7 @@ Before turning it on, it helps to know what it exposes:
 
 | Size | CPU | Memory |
 | --- | --- | --- |
+| `nano` | 0.125 | 512 MiB |
 | `xsmall` | 0.25 | 2 GiB |
 | `small` | 0.5 | 4 GiB |
 | `medium` | 1 | 8 GiB |

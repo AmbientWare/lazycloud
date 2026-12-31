@@ -238,6 +238,7 @@ func FleetCatalog() []CatalogType {
 		}
 	}
 	return []CatalogType{
+		pool("r7g.medium", 1, 8, IOLimit{IOPS: 2500, BytesPerSecond: 39_375_000}, [4]int64{53600, 0, 53600, 53600}),
 		pool("r7g.large", 2, 16, IOLimit{IOPS: 3600, BytesPerSecond: 78_750_000}, [4]int64{107100, 0, 107100, 107100}),
 		pool("r7g.xlarge", 4, 32, IOLimit{IOPS: 6000, BytesPerSecond: 156_250_000}, [4]int64{214200, 0, 214200, 214200}),
 		pool("r7g.2xlarge", 8, 64, IOLimit{IOPS: 12000, BytesPerSecond: 312_500_000}, [4]int64{428400, 0, 428400, 428400}),

@@ -51,6 +51,7 @@ type engineBox struct {
 type engineNode struct {
 	b                *engineBox
 	name, volume     string
+	memory           string
 	role             string
 	epoch            int
 	primary          *engineNode
@@ -131,7 +132,7 @@ func (b *engineBox) dropCredential(name string) {
 }
 
 func (b *engineBox) node(suffix string) *engineNode {
-	n := &engineNode{b: b, name: b.prefix + "-" + suffix, volume: b.prefix + "-" + suffix, durable: true}
+	n := &engineNode{b: b, name: b.prefix + "-" + suffix, volume: b.prefix + "-" + suffix, memory: "1g", durable: true}
 	testkit.MustDocker(b.t, "volume", "create", n.volume)
 	b.t.Cleanup(func() {
 		_, _ = testkit.Docker(b.t, "rm", "-f", n.name+"-fwd", n.name)
@@ -189,7 +190,7 @@ func (n *engineNode) run() {
 	n.stop()
 	command := n.b.e.start(n.durable)
 	declared := testkit.MustDocker(n.b.t, "image", "inspect", "-f", "{{range $path, $_ := .Config.Volumes}}{{$path}} {{end}}", n.b.e.image)
-	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", "1g",
+	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", n.memory,
 		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro",
 		"-v", filepath.Join(n.b.dir, "tools") + ":" + toolsDir + ":ro",
 		"--read-only", "--tmpfs", fmt.Sprintf("/tmp:size=%d,mode=1777", hostproto.DatabaseTmpBytes),
@@ -566,7 +567,8 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		}
 	})
 
-	phase(t, "a standby copies and streams from its primary", func() {
+	phase(t, "a standby with less memory copies and streams from its primary", func() {
+		second.memory = "512m"
 		second.direct("standby", 1, first, false)
 		second.run()
 		second.mustApply()
