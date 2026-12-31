@@ -41,7 +41,7 @@ returning workspace_id, id`, release, automatic, string(state), available, strin
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		e.t.Fatalf("upload the snapshot archive: %v %v", resp, err)
 	}
@@ -59,7 +59,7 @@ func (e *env) snapshotArchiveStatus(s storedSnapshot) int {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		e.t.Fatal(err)
 	}

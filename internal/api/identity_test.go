@@ -228,7 +228,7 @@ func TestResendWebhook(t *testing.T) {
 		req.Header.Set("svix-id", "msg_1")
 		req.Header.Set("svix-timestamp", ts)
 		req.Header.Set("svix-signature", "v1,old v1,"+signature)
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
