@@ -7,7 +7,7 @@
 # fixes file and image timestamps, so one commit builds the same bytes and
 # host binaries stay the same across releases that do not change them.
 
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS source
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS source
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
 COPY go.mod go.sum ./
@@ -53,7 +53,7 @@ FROM --platform=linux/arm64 quay.io/pypa/manylinux2014_aarch64@sha256:0cc97fd7dd
 COPY deploy/agent/volume-cache/volume_cache.c /src/volume_cache.c
 RUN gcc -shared -fPIC -O2 -Wall -Wextra -Werror -fvisibility=hidden -o /out-volume-cache.so /src/volume_cache.c -ldl
 
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS geesefs
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS geesefs
 WORKDIR /src
 COPY deploy/local/fetch-geesefs.sh deploy/local/fetch-geesefs.sh
 RUN deploy/local/fetch-geesefs.sh amd64 && deploy/local/fetch-geesefs.sh arm64
@@ -78,7 +78,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
       deploy/local/build-runtime.sh --arch $arch /out/runtimes/$arch ${PYTHON_VERSIONS} || exit 1; \
     done
 
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS agent-archive
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS agent-archive
 ARG VERSION=dev
 ARG SOURCE_DATE_EPOCH=0
 COPY --from=host-amd64 /out /stage/amd64
@@ -99,7 +99,7 @@ RUN mkdir -p /out/${VERSION} && \
         gzip -n -9 >/out/${VERSION}/lazycloud-agent-linux-$arch.tar.gz || exit 1; \
     done
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:e2e927ec666bae08560abb3c55d0659eceabb657f56b6782ab500a9fc7f555e3 AS server
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS server
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="lazycloud-server" org.opencontainers.image.version="${VERSION}"
 COPY --from=go /out/server /usr/local/bin/server
@@ -110,7 +110,7 @@ EXPOSE 8080 8081 8090
 ENTRYPOINT ["/usr/local/bin/server"]
 CMD ["serve"]
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:e2e927ec666bae08560abb3c55d0659eceabb657f56b6782ab500a9fc7f555e3 AS scheduler
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS scheduler
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="lazycloud-scheduler" org.opencontainers.image.version="${VERSION}"
 COPY --from=go /out/scheduler /usr/local/bin/scheduler
@@ -127,7 +127,7 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lock
 COPY web ./
 RUN bun run build
 
-FROM docker.io/nginxinc/nginx-unprivileged:1.30-alpine@sha256:ed04ec1ff34502c339ee5c3ae3f855442398edc1d05591e2b98981dcbbd20b1e AS web
+FROM docker.io/nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03 AS web
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="lazycloud-web" org.opencontainers.image.version="${VERSION}"
 COPY deploy/images/web.conf /etc/nginx/conf.d/default.conf
@@ -138,7 +138,7 @@ EXPOSE 8080
 # needs root and the host's Docker socket, and it passes these paths to
 # Docker, so a containerized agent must see them at the same paths as the
 # host.
-FROM gcr.io/distroless/static-debian13@sha256:58133991db06659feaabe0f4e97a35cebf15ef4ea08f8a4c6d2ee5f75e4aa6a0 AS agent
+FROM gcr.io/distroless/static-debian13@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a AS agent
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="lazycloud-agent" org.opencontainers.image.version="${VERSION}"
 COPY --from=host-amd64 /out/lazycloud-agent /opt/lazycloud/bin/agent

@@ -8,6 +8,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 )
 
 type redacting struct{ sdktrace.SpanExporter }
@@ -45,7 +46,10 @@ func (s redactedSpan) Events() []sdktrace.Event {
 func redactAttrs(attrs []attribute.KeyValue) []attribute.KeyValue {
 	out := make([]attribute.KeyValue, len(attrs))
 	for n, a := range attrs {
-		if a.Value.Type() == attribute.STRING {
+		switch {
+		case a.Key == semconv.URLQueryKey:
+			a.Value = attribute.StringValue(redactedQuery)
+		case a.Value.Type() == attribute.STRING:
 			a.Value = attribute.StringValue(redact(a.Value.AsString()))
 		}
 		out[n] = a
@@ -53,12 +57,14 @@ func redactAttrs(attrs []attribute.KeyValue) []attribute.KeyValue {
 	return out
 }
 
+const redactedQuery = "<redacted>"
+
 var urlQuery = regexp.MustCompile(`(https?://[^\s?"]*)\?[^\s"]*`)
 
 // redact removes the query of every URL in message: an S3 presigned URL
 // carries its signature there.
 func redact(message string) string {
-	return urlQuery.ReplaceAllString(message, "$1?<redacted>")
+	return urlQuery.ReplaceAllString(message, "$1?"+redactedQuery)
 }
 
 // RedactURL is err with the query of the URL it names removed when it is a

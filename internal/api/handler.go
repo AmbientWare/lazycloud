@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -201,6 +202,10 @@ func (s *server) admitThenValidate(router routers.Router, holds schemeHolder, ne
 			next.ServeHTTP(w, r)
 		case errors.As(err, &invalid) && invalid.Reason == "reading failed":
 			s.writeError(w, r, unreadBody(err))
+		case errors.As(err, &invalid) && invalid.RequestBody != nil && !invalid.RequestBody.Required && errors.Is(err, io.EOF):
+			// kin-openapi decodes an optional body that is empty when the
+			// request names its content type. It checks the body last.
+			next.ServeHTTP(w, r)
 		case errors.As(err, &invalid):
 			// kin-openapi puts the useful sentence on the first line.
 			message, _, _ := strings.Cut(err.Error(), "\n")

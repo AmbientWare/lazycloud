@@ -99,7 +99,7 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 	defer server.Close()
 	traceID := "4bf92f3577b34da6a3ce929d0e0e4736"
 	for _, call := range []struct{ method, path string }{
-		{"POST", "/v1/workspaces/acme/tasks"}, {"GET", "/v1/workspaces/acme/tasks/x"}, {"POST", "/v1/workspaces/acme/tasks/wait"},
+		{"POST", "/v1/workspaces/acme/tasks?code=one-time-code"}, {"GET", "/v1/workspaces/acme/tasks/x"}, {"POST", "/v1/workspaces/acme/tasks/wait"},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), call.method, server.URL+call.path, nil)
 		if err != nil {
@@ -122,6 +122,9 @@ func TestRequestsExportSpansAndMetrics(t *testing.T) {
 	if len(spans) != 1 || spans[0].GetName() != "tasks" || hex.EncodeToString(spans[0].GetTraceId()) == traceID ||
 		len(spans[0].GetLinks()) != 1 || hex.EncodeToString(spans[0].GetLinks()[0].GetTraceId()) != traceID {
 		t.Fatalf("exported spans %v", spans)
+	}
+	if exported := spans[0].String(); strings.Contains(exported, "one-time-code") {
+		t.Fatalf("the exported span holds the request's query: %s", exported)
 	}
 
 	families, err := tel.Registry.Gather()

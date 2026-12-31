@@ -13,7 +13,7 @@ import (
 
 const (
 	// Builder runs image builds.
-	Builder = "docker.io/moby/buildkit:v0.33.1-rootless@sha256:f8a833b2de9d68e27f0815e4a737abdfaf8a2e4c615650557df11025101557b4"
+	Builder = "docker.io/moby/buildkit:v0.35.2-rootless@sha256:0d706fe3ed5604c894881c3c2b15a15f786f90520c3e40d3954b93c03db52585"
 	// Mount runs volume mount containers, network holders and network
 	// policy helpers; GeeseFS needs only sh, cat, mkdir and umount beside
 	// it.
@@ -24,7 +24,7 @@ const (
 	BuildBase  = "docker.io/library/buildpack-deps:trixie-curl@sha256:0ef1f7985094f84de459839374fcab108f9d03dd4b324b68bdc6daf7a7905f4c"
 
 	Postgres = "public.ecr.aws/docker/library/postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e"
-	Valkey   = "ghcr.io/valkey-io/valkey:9.2.1@sha256:1b0f8bddc9e92cfb06880738844dcfab84133c7b6a4825f5379cfcd7b8d53c70"
+	Valkey   = "ghcr.io/valkey-io/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d"
 )
 
 // All is every platform image an agent runs on its own.

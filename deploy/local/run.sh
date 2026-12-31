@@ -6,7 +6,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 state=.lazycloud
-export GOTOOLCHAIN=go1.27.4
+GOTOOLCHAIN=$(sed -n 's/^toolchain //p' go.mod)
+export GOTOOLCHAIN
 export LAZYCLOUD_HTTP_ADDR=127.0.0.1:8080 LAZYCLOUD_GRPC_ADDR=127.0.0.1:8081
 export LAZYCLOUD_DATABASE_URL="postgres://lazycloud:lazycloud@127.0.0.1:25432/lazycloud?sslmode=disable"
 # Presigned URLs name this endpoint, and workload containers send artifact and

@@ -31,16 +31,16 @@ var (
 	githubWebhookSecret = lazycloud.Secret{Name: "GITHUB_WEBHOOK_SECRET"}
 )
 
-const goImage = "golang:1.27.4-trixie"
+const goImage = "golang:1.27.5-trixie"
 
 // agentImage is where agents work as the unprivileged agent user, with Claude
 // Code on a checksum-verified Node.js and Go for Go repositories.
 var agentImage = &lazycloud.Image{Base: goImage, Commands: []string{
 	"apt-get update && apt-get install -y --no-install-recommends xz-utils && rm -rf /var/lib/apt/lists/*",
-	"curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/v22.23.3/node-v22.23.3-linux-x64.tar.xz " +
-		"&& echo 'df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de  /tmp/node.tar.xz' | sha256sum --check " +
+	"curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz " +
+		"&& echo 'd97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2  /tmp/node.tar.xz' | sha256sum --check " +
 		"&& tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && rm /tmp/node.tar.xz",
-	"npm install --global --no-audit --no-fund @anthropic-ai/claude-code@2.1.282 && npm cache clean --force",
+	"npm install --global --no-audit --no-fund @anthropic-ai/claude-code@2.1.358 && npm cache clean --force",
 	"useradd --create-home --shell /bin/bash agent",
 }}
 

@@ -28,7 +28,7 @@ mkdir -p "$out/$version"
 out="$(cd "$out" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.4}"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-$(sed -n 's/^toolchain //p' "$root/go.mod")}"
 
 IFS=, read -r -a arch_list <<<"$arches"
 for arch in "${arch_list[@]}"; do
