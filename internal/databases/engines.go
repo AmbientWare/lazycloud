@@ -37,6 +37,7 @@ const (
 	postgresAccepted = stateDir + "/postgres-accepted"
 	postgresStandby  = stateDir + "/postgres-standby"
 	postgresSeeding  = stateDir + "/postgres-seeding"
+	postgresClosed   = "public.closed_databases"
 	postgresBarrier  = stateDir + "/postgres-barrier"
 	valkeyAnswered   = stateDir + "/valkey-answered"
 	valkeyStandby    = stateDir + "/valkey-standby"
@@ -48,6 +49,8 @@ const (
 
 	PlatformUID uint32 = 1 << 20
 )
+
+const unconvertedExit = 76
 
 const readStdin = `{ IFS= read -r password; IFS= read -r replication; credentials=$(cat); } || :
 exec < /dev/null
@@ -106,8 +109,14 @@ const postgresStart = `set -euo pipefail
 mount=@MOUNT@
 data=$mount/data
 init=$mount/init
+next=$mount/next
 seed=$mount/seed
 marker=$mount/platform/node
+programs=$mount/platform/programs
+converted=$mount/platform/converted
+attempted=$mount/platform/attempted
+major=@MAJOR@
+bin=
 options='` + postgresOptions + `'
 silent=10
 keep_idle=4
@@ -169,7 +178,7 @@ matched() {
 }
 
 control() {
-	matched "$(LC_ALL=C pg_controldata "$data" | sed -n "s/^$1: *//p")" "$2" "$1"
+	matched "$(LC_ALL=C "${bin}pg_controldata" "$data" | sed -n "s/^$1: *//p")" "$2" "$1"
 }
 
 lsn() {
@@ -190,12 +199,12 @@ primary_sql() {
 single() {
 	local dir=$1 db=$2
 	shift 2
-	gosu engine postgres --single -D "$dir" -c synchronous_standby_names= \
+	gosu engine "${bin}postgres" --single -D "$dir" -c synchronous_standby_names= \
 		-c password_encryption=scram-sha-256 -c log_statement=none -c log_min_duration_statement=-1 \
 		-c log_min_duration_sample=-1 -c log_min_error_statement=panic -c logging_collector=off -c log_destination=stderr \
 		-c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
 		-c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries= \
-		-c dynamic_library_path='$libdir' "$@" "$db" 2>&1
+		-c search_path=pg_catalog,pg_temp -c dynamic_library_path='$libdir' "$@" "$db" 2>&1
 }
 
 setup() {
@@ -315,6 +324,124 @@ rewind() {
 	echo "lazycloud: rewound the data directory in $(( SECONDS - began )) s" >&2
 }
 
+create_cluster() {
+	local pwfile
+	rm -rf "$1"
+	install -d -m 0700 -o engine -g engine "$1"
+	pwfile=$(mktemp)
+	printf '%s\n' "$password" > "$pwfile"
+	chown engine "$pwfile"
+	gosu engine initdb -D "$1" --username=` + engineUser + ` --pwfile="$pwfile" --auth=scram-sha-256 \
+		--data-checksums --encoding=UTF8 --locale=C.UTF-8 > /dev/null || return 1
+	rm -f "$pwfile"
+}
+
+written() {
+	matched "$(head -c 8 "$data/PG_VERSION")" "$number" version
+}
+
+unconvert() {
+	if [ -e "$data/global/pg_control.old" ]; then
+		mv -fT "$data/global/pg_control.old" "$data/global/pg_control"
+		sync -f "$data"
+	fi
+	rm -rf "$next"
+}
+
+unconverted() {
+	trap - EXIT
+	unconvert
+	exit @UNCONVERTED@
+}
+
+adopt() {
+	if [ -d "$next" ]; then
+		rm -rf "$data"
+		mv -T "$next" "$data"
+	fi
+	sync -f "$data"
+	rm -f "$converted"
+	sync "${converted%/*}"
+}
+
+convert() {
+	local from=$1 began=$SECONDS old=$programs/usr/lib/postgresql/$1/bin work server name names
+	trap unconverted EXIT
+	unconvert
+	[ "$(cat "$attempted" 2> /dev/null)" != "$epoch" ] || fail "an earlier conversion to Postgres $major did not finish"
+	printf '%s\n' "$epoch" > "$attempted"
+	sync "$attempted" "${attempted%/*}"
+	[ -x "$old/postgres" ] || fail "the disk does not hold the programs of Postgres $from"
+	echo "lazycloud: converting the database from Postgres $from to $major" >&2
+	bin=$old/
+	setup "$data" ` + platformDatabase + ` "the database could not be prepared for Postgres $major" <<'SQL'
+create table if not exists ` + postgresClosed + ` (name name primary key);
+insert into ` + postgresClosed + ` select datname from pg_database where not datallowconn and datname <> 'template0' on conflict do nothing;
+update pg_database set datallowconn = true where datname in (select name from ` + postgresClosed + `);
+SQL
+	shut_down || fail "the database was not shut down on Postgres $from"
+	bin=
+	create_cluster "$next" || fail "a Postgres $major data directory could not be made"
+	setup "$next" template0 "the Postgres $major data directory could not be prepared" <<'SQL'
+` + postgresHold + `
+SQL
+	work=$(mktemp -d)
+	echo 'local all ` + engineUser + ` trust' > "$work/pg_hba.conf"
+	chown -R engine:engine "$work"
+	server="-c hba_file=$work/pg_hba.conf -c ident_file=$conf/pg_ident.conf -c synchronous_standby_names="
+	server="$server -c max_locks_per_transaction=2048 -c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries="
+	if ! (cd "$work" && gosu engine env PGOPTIONS="$options" pg_upgrade --link --jobs=2 --username=` + engineUser + ` \
+		--old-bindir="$old" --new-bindir="/usr/lib/postgresql/$major/bin" --old-datadir="$data" --new-datadir="$next" \
+		--socketdir="$work" --old-options="$server" --new-options="$server") > "$work/log" 2>&1; then
+		tail -n 40 "$work/log" >&2
+		gosu engine find "$next/pg_upgrade_output.d" -type f -name '*.txt' -exec cat {} + >&2 2> /dev/null || true
+		gosu engine find "$next/pg_upgrade_output.d" -type f -name 'pg_upgrade_dump_*.log' \
+			-exec grep -hE '(from TOC entry|error:|ERROR:|DETAIL:|HINT:)' {} + >&2 2> /dev/null || true
+		fail "Postgres $major does not take the database as it is"
+	fi
+	names=$(single "$next" ` + platformDatabase + ` <<< 'select datname from pg_database' | sed -n 's/^.* 1: datname = "\(.*\)"\t(typeid = .*$/\1/p')
+	while IFS= read -r name; do
+		setup "$next" "$name" "the converted database $name could not be released" <<'SQL'
+` + postgresRelease + `
+SQL
+	done <<< "$names"
+	sync -f "$next"
+	trap - EXIT
+	: > "$converted"
+	sync "$converted" "${converted%/*}"
+	rm -rf "$work"
+	echo "lazycloud: converted the database in $(( SECONDS - began )) s" >&2
+}
+
+# pg_upgrade runs the old version's programs too, which the new version's
+# image does not have.
+keep_programs() {
+	local free
+	free=$(( $(df -Pk "$mount" | awk 'NR == 2 { print $4 }') / 1024 ))
+	[ "$free" -ge 300 ] || fail "an upgrade needs 300 MiB free on the disk and it has $free"
+	rm -rf "$programs"
+	install -d -m 0755 "$programs"
+	cp -a --parents "/usr/lib/postgresql/$major" "/usr/share/postgresql/$major" /usr/share/postgresql/postgresql.conf.sample "$programs"
+	sync -f "$programs"
+}
+
+if [ -e "$converted" ]; then
+	adopt
+fi
+if [ "$role" = primary ] && [ -s "$data/PG_VERSION" ]; then
+	from=$(written) || fail "the data directory names no version"
+	if [ "$from" -gt "$major" ]; then
+		fail "the data directory is of Postgres $from, which Postgres $major cannot read"
+	elif [ "$from" -lt "$major" ]; then
+		: > ` + postgresSeeding + `
+		convert "$from"
+		adopt
+	else
+		unconvert
+	fi
+	rm -rf "$programs" "$attempted"
+fi
+
 recovery=()
 if [ "$role" = standby ]; then
 	: > ` + postgresStandby + `
@@ -330,6 +457,8 @@ if [ "$role" = standby ]; then
 		verdict="copy an earlier copy did not finish"
 	elif [ "$last" = rewinding ]; then
 		verdict="copy an earlier rewind did not finish"
+	elif [ "$(written)" != "$major" ]; then
+		verdict="copy the data directory is of another version"
 	elif [ "$last" = standby ] && [ -e "$data/standby.signal" ]; then
 		judged 2> /dev/null || verdict=
 	else
@@ -374,7 +503,6 @@ if [ "$role" = standby ]; then
 		sync -f "$data"
 	fi
 	mark standby
-	rm -f ` + postgresSeeding + `
 	recovery=(-c "primary_conninfo=$upstream application_name=` + standbyApplicationName + `" -c primary_slot_name=` + standbySlot + `)
 elif [ "$last" = seeding ] || [ "$last" = rewinding ]; then
 	fail "the volume holds an unfinished copy or rewind of the primary"
@@ -383,14 +511,7 @@ elif [ -e "$data/standby.signal" ]; then
 	recovery=(-c primary_conninfo=)
 elif [ ! -s "$data/PG_VERSION" ]; then
 	[ -z "$last" ] || fail "the data directory is empty and last ran as a $last"
-	rm -rf "$init"
-	install -d -m 0700 -o engine -g engine "$init"
-	pwfile=$(mktemp)
-	printf '%s\n' "$password" > "$pwfile"
-	chown engine "$pwfile"
-	gosu engine initdb -D "$init" --username=` + engineUser + ` --pwfile="$pwfile" --auth=scram-sha-256 \
-		--data-checksums --encoding=UTF8 --locale=C.UTF-8 > /dev/null
-	rm -f "$pwfile"
+	create_cluster "$init"
 	setup "$init" postgres "the database could not be set up" <<'SQL'
 ` + postgresSetup + `
 SQL
@@ -404,6 +525,11 @@ if [ "$(stat -c %U:%G "$data")" != engine:engine ]; then
 	chown -hR engine:engine "$data"
 fi
 chmod 0700 "$data"
+if [ "$role" = primary ] && [ "@UPGRADES@" = 1 ]; then
+	trap unconverted EXIT
+	keep_programs
+	trap - EXIT
+fi
 
 if [ "${#recovery[@]}" -eq 0 ]; then
 	mark primary
@@ -417,8 +543,10 @@ ALTER ROLE ` + replicationUser + ` PASSWORD '$replication';
 GRANT pg_use_reserved_connections TO ` + replicationUser + `;
 ALTER ROLE postgres PASSWORD '$owner';
 ALTER SYSTEM SET synchronous_standby_names = '$names';
+do \$\$ begin if to_regclass('` + postgresClosed + `') is not null then update pg_database set datallowconn = false where datname in (select name from ` + postgresClosed + `); drop table ` + postgresClosed + `; end if; end \$\$;
 SQL
 fi
+rm -f ` + postgresSeeding + `
 
 limit=$(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo max)
 if [ "$limit" = max ]; then
@@ -458,6 +586,29 @@ CREATE ROLE ` + replicationUser + ` LOGIN REPLICATION;
 GRANT pg_monitor TO ` + replicationUser + `;
 GRANT CONNECT ON DATABASE ` + platformDatabase + ` TO ` + replicationUser + `;
 CREATE ROLE ` + managedRole + ` NOLOGIN;`
+
+// pg_upgrade restores the schema as the engine's superuser, and Postgres
+// evaluates a function called with constants, and a domain's checks, where a
+// restored statement names them. Until the restore is over every function a
+// tenant could have written carries a setting Postgres does not know, which
+// fails its call before its body runs, and a domain's checks are of a kind
+// Postgres passes over.
+const (
+	postgresHeldCall  = `a function cannot run while its database is converted=1`
+	postgresHeldCheck = `-`
+
+	postgresHold = `CREATE FUNCTION pg_catalog.lazycloud_hold() RETURNS event_trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$ begin ` +
+		`update pg_proc f set proconfig = array_append(f.proconfig, '` + postgresHeldCall + `') from pg_event_trigger_ddl_commands() made, pg_language l ` +
+		`where made.classid = 'pg_proc'::regclass and f.oid = made.objid and l.oid = f.prolang and l.lanname not in ('internal', 'c'); ` +
+		`update pg_constraint k set contype = '` + postgresHeldCheck + `' from pg_event_trigger_ddl_commands() made ` +
+		`where made.classid = 'pg_type'::regclass and k.contypid = made.objid and k.contype = 'c'; end $$;
+CREATE EVENT TRIGGER lazycloud_hold ON ddl_command_end WHEN TAG IN ('CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE DOMAIN', 'ALTER DOMAIN') EXECUTE FUNCTION pg_catalog.lazycloud_hold();`
+
+	postgresRelease = `DROP EVENT TRIGGER lazycloud_hold;
+DROP FUNCTION pg_catalog.lazycloud_hold();
+UPDATE pg_proc SET proconfig = nullif(array_remove(proconfig, '` + postgresHeldCall + `'), '{}') WHERE '` + postgresHeldCall + `' = ANY (proconfig);
+UPDATE pg_constraint SET contype = 'c' WHERE contype = '` + postgresHeldCheck + `';`
+)
 
 const postgresRewindGrants = `GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_dir(text, boolean, boolean), pg_catalog.pg_stat_file(text, boolean), ` +
 	`pg_catalog.pg_read_binary_file(text), pg_catalog.pg_read_binary_file(text, bigint, bigint, boolean) TO ` + replicationUser + `;`
@@ -823,9 +974,10 @@ const valkeyCLI = `cli() {
 }
 `
 
-const valkeyStatus = valkeyCLI + `cli info replication | tr -d '\r' |
+const valkeyStatus = valkeyCLI + `cli info replication memory | tr -d '\r' |
 	awk -F: -v directed="${LAZYCLOUD_DATABASE_ROLE:-}" '
 $1 == "role" { role = $2 == "master" ? "primary" : "standby" }
+$1 == "used_memory" { used = $2 }
 $1 == "master_link_status" { connected = $2 == "up" }
 $1 == "master_repl_offset" { written = $2 }
 $1 ~ /^slave[0-9]+$/ && /state=online/ {
@@ -838,7 +990,7 @@ $1 ~ /^slave[0-9]+$/ && /state=online/ {
 END {
 	if (role == "") exit 1
 	lag = role == "primary" && connected && written > replicated ? written - replicated : 0
-	printf "role=%s\npeer_connected=%d\npeer_sync=0\nlag_bytes=%d\napply=%d\n", role, connected, lag, role != directed
+	printf "role=%s\npeer_connected=%d\npeer_sync=0\nlag_bytes=%d\napply=%d\nmemory_used_bytes=%.0f\n", role, connected, lag, role != directed, used
 }'
 `
 
@@ -900,29 +1052,38 @@ const valkeyPermissions = `permissions() {
 }`
 
 type engine struct {
-	name       apitypes.DatabaseEngine
-	port       int
-	images     []string
-	major      int32
-	image      string
-	stopSignal string
-	probe      string
-	shell      string
-	status     string
-	apply      string
-	owner      string
+	name          apitypes.DatabaseEngine
+	port          int
+	major         int32
+	image         string
+	stopSignal    string
+	probe         string
+	shell         string
+	status        string
+	apply         string
+	owner         string
+	keepsPrograms bool
+}
+
+type EngineImages map[apitypes.DatabaseEngine][]string
+
+func pinnedImages() EngineImages {
+	return EngineImages{
+		apitypes.Postgres: platformimages.PostgresImages(),
+		apitypes.Valkey:   platformimages.ValkeyImages(),
+	}
 }
 
 func engineNames() []apitypes.DatabaseEngine {
 	return []apitypes.DatabaseEngine{apitypes.Postgres, apitypes.Valkey}
 }
 
-func engineOf(name apitypes.DatabaseEngine) (engine, error) {
+func (images EngineImages) newest(name apitypes.DatabaseEngine) (engine, error) {
 	e, err := engineNamed(name)
 	if err != nil {
 		return engine{}, err
 	}
-	e.image, e.major = e.images[0], platformimages.Major(e.images[0])
+	e.image, e.major = images[name][0], platformimages.Major(images[name][0])
 	return e, nil
 }
 
@@ -930,12 +1091,12 @@ func engineOf(name apitypes.DatabaseEngine) (engine, error) {
 // of the engine, so a database of it cannot start.
 var ErrNoEngineImage = errors.New("the platform runs no image of that version of the engine")
 
-func engineAt(name apitypes.DatabaseEngine, major int32) (engine, error) {
+func (images EngineImages) at(name apitypes.DatabaseEngine, major int32) (engine, error) {
 	e, err := engineNamed(name)
 	if err != nil {
 		return engine{}, err
 	}
-	for _, image := range e.images {
+	for _, image := range images[name] {
 		if platformimages.Major(image) == major {
 			e.image, e.major = image, major
 			return e, nil
@@ -948,7 +1109,7 @@ func engineNamed(name apitypes.DatabaseEngine) (engine, error) {
 	switch name {
 	case apitypes.Postgres:
 		return engine{
-			name: name, port: postgresPort, images: platformimages.PostgresImages(), stopSignal: "INT",
+			name: name, port: postgresPort, stopSignal: "INT",
 			shell: "bash", status: postgresStatus, apply: postgresApply, owner: "postgres",
 			probe: `
 pg_isready -q -h 127.0.0.1 -p @PORT@
@@ -961,7 +1122,7 @@ esac`,
 		}, nil
 	case apitypes.Valkey:
 		return engine{
-			name: name, port: valkeyPort, images: platformimages.ValkeyImages(), stopSignal: "TERM",
+			name: name, port: valkeyPort, stopSignal: "TERM",
 			shell: "sh", status: valkeyStatus, apply: valkeyApply, owner: "default",
 			probe: `
 case "$(VALKEYCLI_AUTH=` + probeUser + ` valkey-cli --user ` + probeUser + ` -h 127.0.0.1 -p @PORT@ ping 2> /dev/null)" in
@@ -985,10 +1146,14 @@ type Runtime struct {
 }
 
 func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID uint32) (Runtime, error) {
-	e, err := engineAt(name, major)
+	e, err := pinnedImages().at(name, major)
 	if err != nil {
 		return Runtime{}, err
 	}
+	return e.runtime(port, engineUID), nil
+}
+
+func (e engine) runtime(port int, engineUID uint32) Runtime {
 	replace := strings.NewReplacer("@PORT@", strconv.Itoa(port), "@MOUNT@", VolumeMount)
 	command := func(shell, script string) []string {
 		return []string{shell, "-c", readStdin + replace.Replace(script)}
@@ -997,11 +1162,14 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 		Image: e.image, StopSignal: e.stopSignal,
 		Probe: command("sh", e.probe), Status: command(e.shell, e.status), Apply: command(e.shell, e.apply),
 		EngineUID: engineUID, PlatformUID: PlatformUID,
-	}, nil
+	}
 }
 
 func (e engine) start(durable bool) []string {
-	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port)}
+	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port), "@MAJOR@", strconv.Itoa(int(e.major)), "@UNCONVERTED@", strconv.Itoa(unconvertedExit), "@UPGRADES@", "0"}
+	if e.keepsPrograms {
+		replace[len(replace)-1] = "1"
+	}
 	if e.name == apitypes.Postgres {
 		return []string{e.shell, "-c", readStdin + strings.NewReplacer(replace...).Replace(postgresStart)}
 	}

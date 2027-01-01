@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -206,7 +207,8 @@ func (d database[E]) Info(ctx context.Context) (DatabaseInfo, error) {
 }
 
 // Wait returns the database once it serves. The error is a
-// DatabaseNotReadyError when it fails or stops instead.
+// DatabaseNotReadyError when it fails or stops instead. After an upgrade that
+// went back it serves the version it had and UpgradeFailure is set.
 func (d database[E]) Wait(ctx context.Context) (DatabaseInfo, error) {
 	c, found, err := d.use().locate(ctx)
 	if err != nil && ctx.Err() != nil {
@@ -265,6 +267,13 @@ type DatabaseChange struct {
 	DiskLimit        *string
 	HighAvailability *bool
 	Public           *bool
+	// MajorVersion upgrades the engine, on its own. The database stops, a
+	// backup is taken and its data is converted, then it starts; a cache
+	// starts empty. The addresses and passwords stay. After a failure
+	// DatabaseInfo.UpgradeFailure says why and what to do, and the database
+	// serves the version it had or, when the new version does not start, is
+	// stopped.
+	MajorVersion *int
 }
 
 // Update changes a running database.
@@ -274,6 +283,12 @@ func (d database[E]) Update(ctx context.Context, change DatabaseChange) (Databas
 	}
 	request := api.UpdateDatabaseRequest{
 		Size: change.Size, HighAvailability: change.HighAvailability, Public: change.Public,
+	}
+	if version := change.MajorVersion; version != nil {
+		if *version < 1 || *version > math.MaxInt32 {
+			return DatabaseInfo{}, fmt.Errorf("%d is not a major version of an engine", *version)
+		}
+		request.MajorVersion = new(int32(*version))
 	}
 	if change.Disk != nil {
 		size, err := databaseDiskGiB(*change.Disk)

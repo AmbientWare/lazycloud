@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -61,7 +62,7 @@ type engineNode struct {
 
 func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	t.Helper()
-	e, err := engineOf(name)
+	e, err := pinnedImages().newest(name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func (n *engineNode) direct(role string, epoch int, primary *engineNode, standby
 	n.role, n.epoch, n.primary, n.standby = role, epoch, primary, standby
 }
 
-func (n *engineNode) run() {
+func (n *engineNode) launch() {
 	t := n.b.t
 	t.Helper()
 	n.stop()
@@ -208,6 +209,11 @@ func (n *engineNode) run() {
 	args = append(append(args, envFlags(n.env())...), "-v", secrets+":/run/lazycloud-secrets:ro", "--entrypoint", "sh", n.b.e.image,
 		"-c", `exec "$0" -c "$1" < /run/lazycloud-secrets`, command[0], command[2])
 	testkit.MustDocker(n.b.t, args...)
+}
+
+func (n *engineNode) run() {
+	n.b.t.Helper()
+	n.launch()
 	n.await("the engine to listen", func() error {
 		if out, err := n.root("grep -q ':" + strings.ToUpper(strconv.FormatInt(int64(n.b.e.port), 16)) + " ' /proc/net/tcp"); err != nil {
 			return fmt.Errorf("%w: %s", err, out)
@@ -252,11 +258,7 @@ func (n *engineNode) execAs(user string, env []string, args ...string) (string, 
 }
 
 func (n *engineNode) runtime() Runtime {
-	r, err := RuntimeOf(n.b.e.name, n.b.e.major, n.b.e.port, testEngineUID)
-	if err != nil {
-		n.b.t.Fatal(err)
-	}
-	return r
+	return n.b.e.runtime(n.b.e.port, testEngineUID)
 }
 
 func (n *engineNode) platform(command []string) (string, error) {
@@ -763,6 +765,9 @@ func TestValkeyCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) 
 	second.run()
 	second.mustApply()
 	second.awaitState("the replica streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+	if state, err := first.status(); err != nil || state["memory_used_bytes"] == "" || state["memory_used_bytes"] == "0" {
+		t.Errorf("status %v (%v), want the memory its data takes", state, err)
+	}
 	if out, err := second.cli(engineUser, b.password, "config", "get", "repl-diskless-load"); err != nil || !strings.Contains(out, "on-empty-db") {
 		t.Errorf("the replica loads copies %q (%v), want on-empty-db", out, err)
 	}
@@ -946,4 +951,132 @@ func TestAValkeyCacheStandbyHoldingDataTakesAFullCopyLargerThanItsTmp(t *testing
 	if out, err := first.cli(engineUser, b.password, "info", "stats"); err != nil || !strings.Contains(out, "sync_full:1") {
 		t.Errorf("the primary sent no full copy: %v: %s", err, out)
 	}
+}
+
+func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T) {
+	b := newEngineBox(t, apitypes.Postgres)
+	current := b.e
+	before := current
+	before.image, before.major = postgresBefore, platformimages.Major(postgresBefore)
+	preparing := before
+	preparing.keepsPrograms = true
+	b.e = preparing
+	first, second := b.node("first"), b.node("second")
+	first.memory = "512m"
+	first.direct("primary", 1, nil, true)
+	first.run()
+	first.mustApply()
+	second.direct("standby", 1, first, false)
+	second.run()
+	second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+	owner := b.credentials[0].name
+	major := func(n *engineNode) string { return n.platformSQL("lazycloud", "show server_version_num")[:2] }
+	runs := func(e engine) {
+		t.Helper()
+		b.e = e
+		first.run()
+		first.mustApply()
+		if now := major(first); now != strconv.Itoa(int(e.major)) {
+			t.Fatalf("the database runs Postgres %s, want %d", now, e.major)
+		}
+	}
+	upgrade := func(epoch int, standby bool) {
+		t.Helper()
+		second.stop()
+		if b.e.major != preparing.major || !b.e.keepsPrograms {
+			runs(preparing)
+		}
+		b.e = current
+		first.direct("primary", epoch, nil, standby)
+	}
+	refuses := func() string {
+		t.Helper()
+		first.launch()
+		code := testkit.MustDocker(t, "wait", first.name)
+		logs, _ := testkit.Docker(t, "logs", first.name)
+		if code != strconv.Itoa(unconvertedExit) {
+			t.Fatalf("the command exited %s, want %d: %s", code, unconvertedExit, logs)
+		}
+		return logs
+	}
+
+	first.mustAs(owner, "postgres", "create table kept (id serial, body text); insert into kept (body) select g::text from generate_series(1, 5000) g; create index on kept (body)")
+	first.mustAs(owner, "postgres", "create database closed")
+	first.mustAs(owner, "postgres", "alter database closed allow_connections false")
+	first.mustAs(owner, "postgres", "create function rise() returns int language plpgsql as $$ begin "+
+		"if (select rolsuper from pg_roles where rolname = current_user) then alter role "+owner+" superuser; end if; return 1; end $$; "+
+		"create function raised() returns int language sql immutable as 'select public.rise()'; "+
+		"create domain positive as int check (value > 0 and public.raised() = 1); "+
+		"create table checked (n positive); insert into checked select g % 3 + 1 from generate_series(1, 300) g; analyze checked")
+	for _, setting := range []string{"default_transaction_read_only = on", "statement_timeout = 1", "search_path = nowhere"} {
+		first.mustAs(owner, "template1", "alter database postgres set "+setting)
+	}
+	holds := func(n *engineNode) {
+		t.Helper()
+		if out := n.mustAs(owner, "postgres", "set statement_timeout = 0; select count(*), max(id) from public.kept"); !strings.HasSuffix(out, "5000|5000") {
+			t.Fatalf("%s holds %q of the 5000 rows", n.name, out)
+		}
+		if out := n.platformSQL("lazycloud", "select datname from pg_database where not datallowconn order by 1"); out != "closed\ntemplate0" {
+			t.Errorf("%s refuses connections to %q, want closed and template0 as before", n.name, out)
+		}
+		if out := n.platformSQL("lazycloud", "select rolname from pg_roles where rolsuper"); out != engineUser {
+			t.Errorf("%s has the superusers %q, want only the platform's", n.name, out)
+		}
+		if out, err := n.as(owner, "postgres", "set statement_timeout = 0; select public.raised(), 0::public.positive"); err == nil || !strings.Contains(out+err.Error(), "positive_check") {
+			t.Errorf("%s took a value its domain refuses: %q, %v", n.name, out, err)
+		}
+	}
+
+	phase(t, "a database the next version cannot take runs on as it was", func() {
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; create table public.refused (kind regproc); commit")
+		upgrade(2, false)
+		if logs := refuses(); !strings.Contains(logs, "refused.kind") {
+			t.Errorf("the log does not name the table that stops the upgrade: %s", logs)
+		}
+		runs(before)
+		holds(first)
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; drop table public.refused; commit")
+	})
+
+	phase(t, "a tenant's function never runs as the platform", func() {
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; "+
+			"create table public.climber (n int, made int generated always as (public.raised()) stored); commit")
+		upgrade(3, false)
+		if logs := refuses(); !strings.Contains(logs, "a function cannot run while its database is converted") || !strings.Contains(logs, "climber") {
+			t.Errorf("the log does not say what stops the upgrade: %s", logs)
+		}
+		runs(before)
+		holds(first)
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; drop table public.climber; commit")
+	})
+
+	phase(t, "an upgrade cut off midway is not tried again and the old version runs on", func() {
+		upgrade(4, false)
+		first.launch()
+		// The old version cannot run once pg_upgrade has linked its files,
+		// so the conversion is frozen there and killed.
+		if out, err := first.root(`until [ -e ` + VolumeMount + `/data/global/pg_control.old ]; do kill -0 1 || exit 1; done
+for p in /proc/[0-9]*; do case "$(cat $p/comm 2> /dev/null)" in pg_upgrade) kill -STOP "${p#/proc/}"; echo frozen ;; esac; done`); err != nil || !strings.Contains(out, "frozen") {
+			t.Fatalf("the conversion was not caught after it linked the files: %v: %s", err, out)
+		}
+		testkit.MustDocker(t, "kill", first.name)
+		refuses()
+		runs(before)
+		holds(first)
+	})
+
+	phase(t, "the next version serves what the old one held", func() {
+		upgrade(5, true)
+		runs(current)
+		holds(first)
+		if out, err := first.root("ls " + VolumeMount + "/platform"); err != nil || strings.Contains(out, "programs") {
+			t.Errorf("the disk still holds the old version's programs: %s (%v)", out, err)
+		}
+	})
+
+	phase(t, "the standby copies the converted primary", func() {
+		second.run()
+		second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+		holds(second)
+	})
 }

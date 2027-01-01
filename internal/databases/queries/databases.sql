@@ -6,22 +6,22 @@ select id from databases where workspace_id = @workspace_id and name = @name and
 
 -- name: InsertDatabase :one
 insert into databases (id, workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, restored_from,
-                       primary_id, sync_state)
+                       primary_id, sync_state, cluster_epoch)
 select fresh.id, @workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), @engine, @major_version, @mode,
-       sqlc.narg(restored_from), fresh.id, sqlc.narg(sync_state)
+       sqlc.narg(restored_from), fresh.id, sqlc.narg(sync_state), @first_epoch
 from (select uuidv7() as id) fresh
 returning id;
 
 -- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id, d.upgrade_failure
 from databases d
 where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
 for update;
 
 -- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id, d.upgrade_failure
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = @workspace_id and d.deleted_at is null and d.replica_of is null
@@ -33,7 +33,7 @@ for update of d;
 update databases set deleted_at = now() where id = @id;
 
 -- name: DatabaseFacts :one
-select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id,
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, d.upgrade_failure, pub.public_id, ro.public_id as public_read_id,
        d.volume_auto_grow_limit_gib,
        coalesce((select max(rep.volume_used_bytes) from database_facts n
                  join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
@@ -77,16 +77,14 @@ where d.id = @id and d.replica_of is null and d.deleted_at is null and d.primary
   and d.cluster_epoch = @epoch and d.sync_state is not null and d.sync_state <> @sync_state::text
 returning d.cluster_epoch;
 
--- name: DatabaseRelease :one
-select w.active_release_id::uuid
+-- name: DatabasePrimaryWorkload :one
+select p.workload_id
 from databases d
 join databases p on p.id = d.primary_id
-join workloads w on w.id = p.workload_id
-where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
-  and w.active_release_id is not null;
+where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null;
 
 -- name: WorkspaceDatabaseFacts :many
-select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id,
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, d.upgrade_failure, pub.public_id, ro.public_id as public_read_id,
        d.volume_auto_grow_limit_gib,
        coalesce((select max(rep.volume_used_bytes) from database_facts n
                  join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
@@ -122,7 +120,7 @@ select root.id, root.workspace_id
 from databases root
 join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where root.replica_of is null and root.deleted_at is null and f.container_state = 'ready'
+where root.replica_of is null and root.deleted_at is null and root.upgrade_to is null and f.container_state = 'ready'
   and v.ec2_volume_id is not null and v.formatted_at is not null and v.delete_requested_at is null
   and v.state not in ('creating', 'deleting', 'lost')
   and root.id > @after and (sqlc.narg(only_id)::uuid is null or root.id = sqlc.narg(only_id)::uuid)
@@ -169,7 +167,7 @@ cross join lateral (
     from databases n
     join block_volumes v on v.id = n.block_volume_id
     where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null) volumes
-where d.replica_of is null and d.deleted_at is null and d.id > @after
+where d.replica_of is null and d.deleted_at is null and d.upgrade_to is null and d.id > @after
   and (sqlc.narg(database_id)::uuid is null or d.id = sqlc.narg(database_id)::uuid)
   and volumes.settled and volumes.target_gib < d.volume_auto_grow_limit_gib
   and (d.volume_grown_at is null or d.volume_grown_at <= now() - make_interval(secs => @wait_seconds::float8))

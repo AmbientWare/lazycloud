@@ -98,6 +98,7 @@ def database_update_request(
     disk_limit: str | None = None,
     high_availability: bool | None = None,
     public: bool | None = None,
+    major_version: int | None = None,
 ) -> api.UpdateDatabaseRequest:
     from lazycloud.contracts.api import UpdateDatabaseRequest
 
@@ -106,6 +107,7 @@ def database_update_request(
         "disk_gib": None if disk is None else database_disk_gib(disk),
         "high_availability": high_availability,
         "public": public,
+        "major_version": major_version,
     }
     if disk_limit is not None:
         fields["disk_auto_grow"] = bool(disk_limit)
@@ -114,7 +116,8 @@ def database_update_request(
     changes = {name: value for name, value in fields.items() if value is not None}
     if not changes:
         raise ValueError(
-            "a database update names a size, disk, disk_limit, high_availability or public"
+            "a database update names a size, disk, disk_limit, high_availability, public "
+            "or major_version"
         )
     return valid_request(UpdateDatabaseRequest.model_validate, changes)
 
@@ -244,7 +247,8 @@ class _ManagedDatabase:
         """Wait until the database serves and return it.
 
         Raises `DatabaseNotReadyError` when it fails or stops instead, and
-        `TimeoutError` when `timeout` seconds pass first.
+        `TimeoutError` when `timeout` seconds pass first. After an upgrade that
+        went back it serves the version it had and `upgrade_failure` is set.
         """
         from lazycloud.terminal import Terminal
 
@@ -269,12 +273,19 @@ class _ManagedDatabase:
         disk_limit: str | None = None,
         high_availability: bool | None = None,
         public: bool | None = None,
+        major_version: int | None = None,
     ) -> DatabaseInfo:
         """Change what is given and keep the rest.
 
         Another `size` restarts the engine. `disk` grows the disk while the
         database runs; a disk never shrinks. ``disk_limit="200Gi"`` lets the disk
         grow by itself as it fills, never past that size, and ``""`` stops that.
+
+        `major_version` upgrades the engine, on its own. The database stops, a
+        backup is taken and its data is converted, then it starts; a cache starts
+        empty. The addresses and passwords stay. After a failure
+        `info().upgrade_failure` says why and what to do, and the database serves
+        the version it had or, when the new version does not start, is stopped.
         """
         request = database_update_request(
             size=size,
@@ -282,6 +293,7 @@ class _ManagedDatabase:
             disk_limit=disk_limit,
             high_availability=high_availability,
             public=public,
+            major_version=major_version,
         )
         client, found = self._found()
         return client.update_database(found.id, request)

@@ -43,6 +43,7 @@ def database_record(
     engine: contract.DatabaseEngine = contract.DatabaseEngine.postgres,
     high_availability: bool = False,
     status: contract.DatabaseStatus | None = None,
+    upgrade_failure: str | None = None,
 ) -> dict[str, object]:
     return wire(
         contract.Database(
@@ -55,6 +56,7 @@ def database_record(
             cpu_millis=1000,
             memory_bytes=8 * 1024**3,
             status=status or contract.DatabaseStatus(phase=contract.DatabasePhase.ready),
+            upgrade_failure=upgrade_failure,
             high_availability=high_availability,
             workload_id=record_id(900),
             created_at=datetime.fromisoformat(NOW),

@@ -20,48 +20,41 @@ const logSourceCheck = 15 * time.Second
 type LogSource struct {
 	workspace identity.WorkspaceID
 	id        ID
-	release   uuid.UUID
+	workload  uuid.UUID
 }
 
 func (d *Databases) LogSource(ctx context.Context, workspace identity.WorkspaceID, id ID) (LogSource, error) {
-	release, err := d.queries.DatabaseRelease(ctx, DatabaseReleaseParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
+	workload, err := d.queries.DatabasePrimaryWorkload(ctx, DatabasePrimaryWorkloadParams{WorkspaceID: uuid.UUID(workspace), ID: uuid.UUID(id)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return LogSource{}, ErrNotFound
 	}
 	if err != nil {
-		return LogSource{}, fmt.Errorf("read database release: %w", err)
+		return LogSource{}, fmt.Errorf("read the database's primary: %w", err)
 	}
-	return LogSource{workspace: workspace, id: id, release: release}, nil
+	return LogSource{workspace: workspace, id: id, workload: workload}, nil
 }
 
-// StreamLogs reads the containers of the release the database ran when
-// source was taken, from the later of after and the start of the last tail
-// lines. A followed stream ends within logSourceCheck of the database
-// changing size or being deleted. The listener must listen on
-// execution.ChannelContainerLog.
+// StreamLogs reads the containers of the node that was primary when source
+// was taken. A followed stream ends within logSourceCheck of the database
+// getting another primary or being deleted. The listener must listen on
+// database.ChannelLogs.
 func (d *Databases) StreamLogs(ctx context.Context, listener *database.Listener, source LogSource, query execution.LogQuery, emit func([]execution.ContainerLogEntry) error) error {
-	after := query.After
-	if query.Tail > 0 {
-		tail, err := d.execution.ReleaseLogTail(ctx, source.release, query.Tail)
-		if err != nil {
-			return err
-		}
-		after = max(after, tail)
-	}
 	var checked time.Time
+	var gone bool
 	done := func(ctx context.Context) (bool, error) {
-		if time.Since(checked) < logSourceCheck {
-			return false, nil
+		if gone || time.Since(checked) < logSourceCheck {
+			return gone, nil
 		}
 		now, err := d.LogSource(ctx, source.workspace, source.id)
 		checked = time.Now()
-		if errors.Is(err, ErrNotFound) {
-			return true, nil
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return false, err
 		}
-		return now.release != source.release, err
+		gone = now.workload != source.workload
+		return gone, nil
 	}
 	streams := postgresStreams{}
-	return d.execution.StreamReleaseLogs(ctx, listener, source.release, after, query.Follow, query.Heartbeat, done,
+	return d.execution.StreamWorkloadOutputUntil(ctx, listener, source.workload, query, done,
 		func(entries []execution.ContainerLogEntry) error {
 			for i := range entries {
 				entries[i].Stream = streams.of(entries[i])

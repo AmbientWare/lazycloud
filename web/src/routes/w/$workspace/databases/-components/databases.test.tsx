@@ -257,6 +257,13 @@ it("a database page reads, follows and changes the database by its id", async ()
   );
 });
 
+it("a database page says why its upgrade did not happen", async () => {
+  serve(options(), undefined, database({ upgrade_failure: "its data was not converted" }));
+  await renderDatabases(`/w/dev/databases/${databaseId}`);
+
+  expect(await screen.findByText("its data was not converted")).toBeVisible();
+});
+
 it("a credential's secret stays masked until it is revealed", async () => {
   serve(options(), undefined, database(), [reporting]);
   await renderDatabases(`/w/dev/databases/${databaseId}`);
@@ -342,6 +349,12 @@ it.each([
     shown: replicated,
     action: "Make private",
     body: { public: false },
+  },
+  {
+    name: "upgrades to the newest version offered for its engine",
+    shown: () => database({ major_version: 16 }),
+    action: "Upgrade",
+    body: { major_version: 17 },
   },
 ])("a database page $name once confirmed", async ({ shown, action, body }) => {
   const { writes } = serve(options(), () => Response.json(shown()), shown());

@@ -421,6 +421,14 @@ COMMANDS = [
         reads=ORDERS_LISTED,
     ),
     Command(
+        ("database", "update", "orders", "--major-version", "19"),
+        "PATCH",
+        ORDERS_PATH,
+        ORDERS,
+        body={"major_version": 19},
+        reads=ORDERS_LISTED,
+    ),
+    Command(
         ("database", "delete", "orders", "--yes"),
         "DELETE",
         ORDERS_PATH,

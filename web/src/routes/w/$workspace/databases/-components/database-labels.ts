@@ -33,6 +33,8 @@ export function statusReasonLabel(reason: Schemas["DatabaseStatusReason"]): stri
       return "Resizing";
     case "engine_unsupported":
       return "Engine version no longer run";
+    case "upgrading":
+      return "Upgrading";
     default: {
       const _exhaustive: never = reason;
       return _exhaustive;
@@ -45,6 +47,14 @@ export function engineLabel({
   major_version,
 }: Pick<Schemas["Database"], "engine" | "major_version">): string {
   return `${ENGINE_LABELS[engine]} ${major_version}`;
+}
+
+export function newerVersion(
+  database: Pick<Schemas["Database"], "engine" | "major_version">,
+  offered: Schemas["DatabaseEngineOption"][],
+): number | undefined {
+  const newest = offered.find(({ engine }) => engine === database.engine);
+  return newest && newest.major_version > database.major_version ? newest.major_version : undefined;
 }
 
 type SizePrices = Pick<

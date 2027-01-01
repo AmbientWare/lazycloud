@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ComponentProps } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Square, Trash2 } from "lucide-react";
 
@@ -16,7 +16,7 @@ import {
 } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
-import { standbyMonthlyPrice } from "./database-labels";
+import { engineLabel, standbyMonthlyPrice } from "./database-labels";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 
 type Database = Schemas["Database"];
@@ -76,7 +76,7 @@ export function DeleteDatabaseDialog({
               }
             >
               {finalBackup
-                ? "The final backup replaces all earlier backups. You can restore it to a new database."
+                ? "The final backup replaces earlier backups, except one from before an unfinished upgrade. You can restore it to a new database."
                 : "Every backup of this database is deleted with it. The data cannot be recovered."}
             </span>
           </label>
@@ -267,76 +267,108 @@ export function ConfigureDiskDialog({
   );
 }
 
+function ConfirmUpdateDialog({
+  body,
+  workspace,
+  database,
+  onClose,
+  ...text
+}: DialogProps &
+  Pick<
+    ComponentProps<typeof ConfirmDialog>,
+    "title" | "description" | "confirmLabel" | "destructive" | "icon"
+  > & { body: Schemas["UpdateDatabaseRequest"] }) {
+  const update = useUpdate({ workspace, database, onClose });
+
+  return (
+    <ConfirmDialog
+      {...text}
+      open
+      onCancel={onClose}
+      pending={update.isPending}
+      error={update.error}
+      onConfirm={() => update.mutate(body)}
+    />
+  );
+}
+
 export function HighAvailabilityOnDialog({
   size,
   ...props
 }: DialogProps & { size: Schemas["DatabaseSize"] | undefined }) {
-  const { database, onClose } = props;
-  const update = useUpdate(props);
+  const { database } = props;
   const cost = size
     ? `about ${standbyMonthlyPrice(size)} a month for the standby`
     : "the standby's compute";
 
   return (
-    <ConfirmDialog
-      open
-      onCancel={onClose}
+    <ConfirmUpdateDialog
+      {...props}
       title={`Turn on high availability for ${database.name}`}
       description={`A standby in another availability zone copies the primary while the database runs, then takes over when the primary fails and serves reads. It adds ${cost}, and a second disk. Connections stay open.`}
       confirmLabel="Turn on"
       destructive={false}
-      pending={update.isPending}
-      error={update.error}
-      onConfirm={() => update.mutate({ high_availability: true })}
+      body={{ high_availability: true }}
     />
   );
 }
 
 export function HighAvailabilityOffDialog(props: DialogProps) {
-  const { database, onClose } = props;
-  const update = useUpdate(props);
+  const { database } = props;
 
   return (
-    <ConfirmDialog
-      open
-      onCancel={onClose}
+    <ConfirmUpdateDialog
+      {...props}
       title={`Turn off high availability for ${database.name}?`}
       description={`This deletes the standby and its disk. ${database.name} keeps running on the primary, and nothing takes over if that machine fails. Move workloads off the read address first.`}
       confirmLabel="Turn off"
       icon={<Trash2 />}
-      pending={update.isPending}
-      error={update.error}
-      onConfirm={() => update.mutate({ high_availability: false })}
+      body={{ high_availability: false }}
+    />
+  );
+}
+
+export function UpgradeDatabaseDialog({ version, ...props }: DialogProps & { version: number }) {
+  const { database } = props;
+  const target = engineLabel({ engine: database.engine, major_version: version });
+
+  return (
+    <ConfirmUpdateDialog
+      {...props}
+      title={`Upgrade ${database.name} to ${target}?`}
+      description={
+        !database.disk
+          ? `The cache restarts on ${target} and its data is lost. Its addresses and passwords stay the same.`
+          : database.engine === "postgres"
+            ? `The database stops, a backup is taken and its data is converted, then it starts, so connections fail until it is ready again. Its addresses and passwords stay the same. If the data cannot be converted, it goes back to ${engineLabel(database)}. Once it runs ${target} it cannot go back.`
+            : `The database stops, a backup is taken and it starts on ${target}, so connections fail until it is ready again. Its addresses and passwords stay the same. Once it starts on ${target} it cannot go back.`
+      }
+      confirmLabel="Upgrade"
+      destructive={false}
+      body={{ major_version: version }}
     />
   );
 }
 
 export function PublicAddressDialog(props: DialogProps) {
-  const { database, onClose } = props;
-  const update = useUpdate(props);
+  const { database } = props;
 
   return database.public ? (
-    <ConfirmDialog
-      open
-      onCancel={onClose}
+    <ConfirmUpdateDialog
+      {...props}
       title={`Close the public address of ${database.name}?`}
       description="Connections from outside the workspace stop working. Workloads in the workspace keep their address."
       confirmLabel="Make private"
-      pending={update.isPending}
-      error={update.error}
-      onConfirm={() => update.mutate({ public: false })}
+      body={{ public: false }}
     />
   ) : (
-    <ConfirmDialog
-      open
-      onCancel={onClose}
+    <ConfirmUpdateDialog
+      {...props}
       title={`Give ${database.name} a public address?`}
       description="Anyone on the internet who has the password can then connect, over TLS only. There is no IP allow list. Workloads in the workspace keep their address."
       confirmLabel="Make public"
       destructive={false}
-      pending={update.isPending}
-      error={update.error}
-      onConfirm={() => update.mutate({ public: true })}
+      body={{ public: true }}
     />
   );
 }

@@ -130,8 +130,8 @@ with line as (
     order by line.ord
     returning container_id
 )
-select distinct c.release_id::uuid as release_id, c.workload_id::uuid as workload_id
-from inserted join containers c on c.id = inserted.container_id where c.release_id is not null
+select distinct c.workload_id::uuid as workload_id
+from inserted join containers c on c.id = inserted.container_id where c.workload_id is not null
 `
 
 type InsertContainerLogsParams struct {
@@ -143,12 +143,7 @@ type InsertContainerLogsParams struct {
 	HostID      *uuid.UUID
 }
 
-type InsertContainerLogsRow struct {
-	ReleaseID  uuid.UUID
-	WorkloadID uuid.UUID
-}
-
-func (q *Queries) InsertContainerLogs(ctx context.Context, arg InsertContainerLogsParams) ([]InsertContainerLogsRow, error) {
+func (q *Queries) InsertContainerLogs(ctx context.Context, arg InsertContainerLogsParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, insertContainerLogs,
 		arg.Streams,
 		arg.Data,
@@ -161,13 +156,13 @@ func (q *Queries) InsertContainerLogs(ctx context.Context, arg InsertContainerLo
 		return nil, err
 	}
 	defer rows.Close()
-	var items []InsertContainerLogsRow
+	var items []uuid.UUID
 	for rows.Next() {
-		var i InsertContainerLogsRow
-		if err := rows.Scan(&i.ReleaseID, &i.WorkloadID); err != nil {
+		var workload_id uuid.UUID
+		if err := rows.Scan(&workload_id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, workload_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -337,74 +332,6 @@ func (q *Queries) ReleaseContainer(ctx context.Context, releaseID uuid.UUID) (Re
 	var i ReleaseContainerRow
 	err := row.Scan(&i.ID, &i.State, &i.ChangesDue)
 	return i, err
-}
-
-const releaseLogTail = `-- name: ReleaseLogTail :one
-select coalesce(min(t.id), 0)::bigint as first
-from (
-    select l.id from containers c
-    join container_logs l on l.container_id = c.id
-    where c.release_id = $1::uuid
-    order by l.id desc
-    limit $2
-) t
-`
-
-type ReleaseLogTailParams struct {
-	ReleaseID uuid.UUID
-	Tail      int32
-}
-
-func (q *Queries) ReleaseLogTail(ctx context.Context, arg ReleaseLogTailParams) (int64, error) {
-	row := q.db.QueryRow(ctx, releaseLogTail, arg.ReleaseID, arg.Tail)
-	var first int64
-	err := row.Scan(&first)
-	return first, err
-}
-
-const releaseLogsAfter = `-- name: ReleaseLogsAfter :many
-select l.id, l.container_id, l.stream, l.data, l.logged_at, l.request_id, l.workspace_id, l.workload_id, l.writer
-from containers c
-join container_logs l on l.container_id = c.id
-where c.release_id = $1::uuid and l.id > $2
-order by l.id
-limit $3
-`
-
-type ReleaseLogsAfterParams struct {
-	ReleaseID  uuid.UUID
-	After      int64
-	MaxEntries int32
-}
-
-func (q *Queries) ReleaseLogsAfter(ctx context.Context, arg ReleaseLogsAfterParams) ([]ContainerLog, error) {
-	rows, err := q.db.Query(ctx, releaseLogsAfter, arg.ReleaseID, arg.After, arg.MaxEntries)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ContainerLog
-	for rows.Next() {
-		var i ContainerLog
-		if err := rows.Scan(
-			&i.ID,
-			&i.ContainerID,
-			&i.Stream,
-			&i.Data,
-			&i.LoggedAt,
-			&i.RequestID,
-			&i.WorkspaceID,
-			&i.WorkloadID,
-			&i.Writer,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const requestExists = `-- name: RequestExists :one

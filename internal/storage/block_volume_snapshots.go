@@ -28,8 +28,13 @@ type BlockVolumeSnapshotKind string
 const (
 	BlockVolumeSnapshotScheduled BlockVolumeSnapshotKind = "scheduled"
 	BlockVolumeSnapshotManual    BlockVolumeSnapshotKind = "manual"
+	BlockVolumeSnapshotUpgrade   BlockVolumeSnapshotKind = "upgrade"
 	BlockVolumeSnapshotFinal     BlockVolumeSnapshotKind = "final"
 )
+
+func (k BlockVolumeSnapshotKind) needsFreeVolume() bool {
+	return k == BlockVolumeSnapshotUpgrade || k == BlockVolumeSnapshotFinal
+}
 
 type BlockVolumeSnapshotState string
 
@@ -94,6 +99,47 @@ func (s *Storage) RequestBlockVolumeSnapshot(ctx context.Context, tx pgx.Tx, req
 		return uuid.Nil, err
 	}
 	return id, nil
+}
+
+// EC2 fixes what a snapshot holds when it starts it, so the volume may
+// change before the snapshot is ready.
+func (s *Storage) BlockVolumeSnapshotTaken(ctx context.Context, tx pgx.Tx, id uuid.UUID, limit time.Duration) (taken, ok bool, err error) {
+	row, err := s.queries.WithTx(tx).BlockVolumeSnapshotProgress(ctx, BlockVolumeSnapshotProgressParams{ID: id, LimitSeconds: limit.Seconds()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("read block volume snapshot %s: %w", id, err)
+	}
+	state := BlockVolumeSnapshotState(row.State)
+	return row.Taken, state != BlockVolumeSnapshotFailed && state != BlockVolumeSnapshotDeleting && (row.Taken || !row.Overdue), nil
+}
+
+func (s *Storage) DropUntakenDatabaseBackups(ctx context.Context, tx pgx.Tx, db uuid.UUID, only *uuid.UUID) error {
+	dropped, err := s.queries.WithTx(tx).DropUntakenDatabaseBackups(ctx, DropUntakenDatabaseBackupsParams{DatabaseID: db, ID: only})
+	if err != nil {
+		return fmt.Errorf("drop backups of database %s: %w", db, err)
+	}
+	for _, id := range dropped {
+		if err := wakeBlockVolumes(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Storage) MakeDatabaseBackupFinal(ctx context.Context, tx pgx.Tx, id uuid.UUID) (ok bool, err error) {
+	row, err := s.queries.WithTx(tx).MakeBlockVolumeSnapshotFinal(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("make backup %s final: %w", id, err)
+	}
+	if BlockVolumeSnapshotState(row.State) != BlockVolumeSnapshotReady {
+		return true, nil
+	}
+	return true, s.ExpireDatabaseBackups(ctx, tx, row.DatabaseID)
 }
 
 func snapshotOut(row ListBlockVolumeSnapshotsRow) BlockVolumeSnapshot {
@@ -314,8 +360,19 @@ func (p *snapshotPass) observe(ctx context.Context, rows []ActiveBlockVolumeSnap
 	return nil
 }
 
+func (p *snapshotPass) recordAndAnnounce(ctx context.Context, r ActiveBlockVolumeSnapshotsRow, change func(*Queries) error) error {
+	return pgx.BeginFunc(ctx, p.db, func(tx pgx.Tx) error {
+		if err := change(p.q.WithTx(tx)); err != nil || r.DatabaseID == nil {
+			return err
+		}
+		return database.Notify(ctx, tx, database.ChannelDatabase, r.DatabaseID.String())
+	})
+}
+
 func (p *snapshotPass) finish(ctx context.Context, r ActiveBlockVolumeSnapshotsRow, state BlockVolumeSnapshotState, bytes, dataBytes *int64) error {
-	if err := p.q.FinishBlockVolumeSnapshot(ctx, FinishBlockVolumeSnapshotParams{ID: r.ID, ToState: string(state), Bytes: bytes, DataBytes: dataBytes}); err != nil {
+	if err := p.recordAndAnnounce(ctx, r, func(q *Queries) error {
+		return q.FinishBlockVolumeSnapshot(ctx, FinishBlockVolumeSnapshotParams{ID: r.ID, ToState: string(state), Bytes: bytes, DataBytes: dataBytes})
+	}); err != nil {
 		return fmt.Errorf("finish block volume snapshot %s: %w", r.ID, err)
 	}
 	p.out.Moved++
@@ -382,7 +439,7 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 	case found:
 	case r.Ec2VolumeID == nil || r.VolumeState == nil || BlockVolumeState(*r.VolumeState) == BlockVolumeLost:
 		return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil, nil)
-	case BlockVolumeSnapshotKind(r.Kind) == BlockVolumeSnapshotFinal && !r.VolumeFree:
+	case !r.VolumeFree && BlockVolumeSnapshotKind(r.Kind).needsFreeVolume():
 		return nil
 	default:
 		out, err := p.client.CreateSnapshot(ctx, &ec2.CreateSnapshotInput{
@@ -398,7 +455,9 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 		}
 		created = out.SnapshotId
 	}
-	if err := p.q.RecordBlockVolumeSnapshotID(ctx, RecordBlockVolumeSnapshotIDParams{ID: r.ID, Ec2SnapshotID: created}); err != nil {
+	if err := p.recordAndAnnounce(ctx, r, func(q *Queries) error {
+		return q.RecordBlockVolumeSnapshotID(ctx, RecordBlockVolumeSnapshotIDParams{ID: r.ID, Ec2SnapshotID: created})
+	}); err != nil {
 		return fmt.Errorf("record snapshot of %s: %w", r.ID, err)
 	}
 	p.out.More = true

@@ -481,7 +481,7 @@ why not when it can't.
 
 `update` changes a database that exists. A new size restarts its engine, and with
 high availability the standby moves first and then takes over, so connections drop
-once. A larger disk grows while the database runs, and a disk never shrinks. With auto
+once. A durable Valkey can't move to a size too small for the data it holds. A larger disk grows while the database runs, and a disk never shrinks. With auto
 growth a disk grows by itself as it fills, up to a limit, which suits a database
 whose data keeps growing:
 
@@ -529,6 +529,43 @@ hand past the limit means raising the limit first. A grown disk bills at its
 new size and counts toward the plan's disk cap, and it never shrinks, with
 auto growth off too. `lazycloud database options` prints the rule, and `database show`
 shows how much of the disk is used and the limit.
+
+### Upgrade the version
+
+When `lazycloud database options` lists a newer version of the engine, a database
+moves to it as a change of its own:
+
+```bash
+lazycloud database update shop --major-version 20
+```
+
+In code it is `db.update(major_version=20)` in Python and
+`DatabaseChange{MajorVersion: new(20)}` in Go, and in the dashboard it is Upgrade on
+the database's page. The URLs, passwords and credentials stay the same.
+
+The database is down while it upgrades. It stops, a backup is taken, its data
+is converted, and it starts on the new version, also when it was stopped before.
+With high availability the standby copies the database again afterwards. A cache
+starts empty. Postgres needs 300 MiB free on the disk, and an unlogged table can
+come back empty.
+
+`database stop` ends an upgrade that waits, for example for a machine, and leaves
+the database stopped on the version it had. Stopped while its data is converted,
+it finishes the upgrade when you start it again.
+
+If the data cannot be converted, the database starts again on the version it had.
+An extension the new version doesn't have stops an upgrade, and so does a
+generated column or partition key that calls a function of yours with fixed
+arguments.
+If the data converted but the new version doesn't start, the database is stopped:
+start it to try again, give it a larger size, or restore the backup taken before
+the upgrade. `database show` says which of the two happened, and `database logs`
+has the engine's reason.
+
+Once the new version runs there is no going back in place. The backup restores
+to a new database on the old version while the platform still runs it, and
+upgrading a restored copy first is a way to try it. It counts as one of the
+database's [backups](#backups-and-restore), so later ones replace it.
 
 ## What you get
 
@@ -586,7 +623,7 @@ to it by listing it in `databases`.
 
 A database whose secrets a deployed workload receives can't be deleted; redeploy
 the workload without it first. Deleting takes a final backup first and, once it is ready, deletes the
-database's earlier backups. `backup list` shows the final one after the database is
+database's earlier backups, except the one from before an upgrade that had not ended. `backup list` shows the final one after the database is
 gone, and it stays, and bills for the data it holds, until you delete it with
 `backup delete`. `--no-final-backup` skips it, so no backup is left. In code,
 `delete` always takes the choice, as `db.delete(final_backup=True)`. A cache has

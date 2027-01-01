@@ -79,6 +79,30 @@ func (q *Queries) ActiveBlockVolumeSnapshots(ctx context.Context, arg ActiveBloc
 	return items, nil
 }
 
+const blockVolumeSnapshotProgress = `-- name: BlockVolumeSnapshotProgress :one
+select (ec2_snapshot_id is not null)::bool as taken, state,
+       (taken_at < now() - make_interval(secs => $1::float8))::bool as overdue
+from block_volume_snapshots where id = $2
+`
+
+type BlockVolumeSnapshotProgressParams struct {
+	LimitSeconds float64
+	ID           uuid.UUID
+}
+
+type BlockVolumeSnapshotProgressRow struct {
+	Taken   bool
+	State   string
+	Overdue bool
+}
+
+func (q *Queries) BlockVolumeSnapshotProgress(ctx context.Context, arg BlockVolumeSnapshotProgressParams) (BlockVolumeSnapshotProgressRow, error) {
+	row := q.db.QueryRow(ctx, blockVolumeSnapshotProgress, arg.LimitSeconds, arg.ID)
+	var i BlockVolumeSnapshotProgressRow
+	err := row.Scan(&i.Taken, &i.State, &i.Overdue)
+	return i, err
+}
+
 const deleteBlockVolumeSnapshotRow = `-- name: DeleteBlockVolumeSnapshotRow :exec
 delete from block_volume_snapshots where id = $1 and state = 'deleting'
 `
@@ -86,6 +110,38 @@ delete from block_volume_snapshots where id = $1 and state = 'deleting'
 func (q *Queries) DeleteBlockVolumeSnapshotRow(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteBlockVolumeSnapshotRow, id)
 	return err
+}
+
+const dropUntakenDatabaseBackups = `-- name: DropUntakenDatabaseBackups :many
+update block_volume_snapshots set state = 'deleting', expires_at = now()
+where database_id = $1 and ($2::uuid is null or id = $2::uuid)
+  and state = 'creating' and ec2_snapshot_id is null
+returning id
+`
+
+type DropUntakenDatabaseBackupsParams struct {
+	DatabaseID uuid.UUID
+	ID         *uuid.UUID
+}
+
+func (q *Queries) DropUntakenDatabaseBackups(ctx context.Context, arg DropUntakenDatabaseBackupsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, dropUntakenDatabaseBackups, arg.DatabaseID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const expireBlockVolumeSnapshots = `-- name: ExpireBlockVolumeSnapshots :exec
@@ -171,6 +227,7 @@ const expireSupersededBackups = `-- name: ExpireSupersededBackups :execrows
 update block_volume_snapshots s set expires_at = now()
 where s.database_id = any($1::uuid[])
   and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
+  and not exists (select 1 from databases d where d.upgrade_backup_id = s.id)
   and (select count(*) from block_volume_snapshots newer
        where newer.database_id = s.database_id and newer.kind <> 'final' and newer.state = 'ready'
          and newer.expires_at is null and newer.id > s.id)
@@ -360,6 +417,24 @@ func (q *Queries) LockBlockVolumeSnapshot(ctx context.Context, arg LockBlockVolu
 	return id, err
 }
 
+const makeBlockVolumeSnapshotFinal = `-- name: MakeBlockVolumeSnapshotFinal :one
+update block_volume_snapshots set kind = 'final', expires_at = null
+where id = $1 and state in ('creating', 'ready')
+returning database_id, state
+`
+
+type MakeBlockVolumeSnapshotFinalRow struct {
+	DatabaseID uuid.UUID
+	State      string
+}
+
+func (q *Queries) MakeBlockVolumeSnapshotFinal(ctx context.Context, id uuid.UUID) (MakeBlockVolumeSnapshotFinalRow, error) {
+	row := q.db.QueryRow(ctx, makeBlockVolumeSnapshotFinal, id)
+	var i MakeBlockVolumeSnapshotFinalRow
+	err := row.Scan(&i.DatabaseID, &i.State)
+	return i, err
+}
+
 const markBlockVolumeSnapshotDeleting = `-- name: MarkBlockVolumeSnapshotDeleting :execrows
 update block_volume_snapshots s
 set state = 'deleting', expires_at = least(s.expires_at, now())
@@ -421,7 +496,7 @@ func (q *Queries) NoteBlockVolumeSnapshotUnseen(ctx context.Context, arg NoteBlo
 
 const recordBlockVolumeSnapshotID = `-- name: RecordBlockVolumeSnapshotID :exec
 update block_volume_snapshots set ec2_snapshot_id = $1
-where id = $2 and state = 'creating' and ec2_snapshot_id is null
+where id = $2 and state in ('creating', 'deleting') and ec2_snapshot_id is null
 `
 
 type RecordBlockVolumeSnapshotIDParams struct {

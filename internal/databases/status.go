@@ -43,6 +43,7 @@ const (
 	ReasonContainerLimit    Reason = "container_limit"
 	ReasonResizing          Reason = "resizing"
 	ReasonEngineUnsupported Reason = "engine_unsupported"
+	ReasonUpgrading         Reason = "upgrading"
 )
 
 type Status struct {
@@ -57,21 +58,42 @@ func engineGone(engine string, major int32) string {
 	return fmt.Sprintf("the platform no longer runs %s %d, so the database cannot start", engine, major)
 }
 
-func runnableEngine(name string, major int32) (engine, error) {
-	e, err := engineAt(apitypes.DatabaseEngine(name), major)
+func (d *Databases) runnableEngine(name string, major int32) (engine, error) {
+	e, err := d.config.Images.at(apitypes.DatabaseEngine(name), major)
 	if errors.Is(err, ErrNoEngineImage) {
 		return engine{}, &apitypes.Error{Code: apitypes.Unsupported, Message: engineGone(name, major)}
 	}
 	return e, err
 }
 
-func settled(f DatabaseFact) (Status, bool) {
+func upgradeMessage(f DatabaseFact) string {
+	to := fmt.Sprintf("moving to %s %d: ", f.Engine, *f.UpgradeTo)
+	switch {
+	case Mode(f.Mode) == ModeCache:
+		return to + "the cache restarts empty"
+	case apitypes.DatabaseEngine(f.Engine) == apitypes.Valkey:
+		return to + "the database stops, a backup is taken and it starts on the new version"
+	}
+	return to + "the database stops, a backup is taken and its data is converted"
+}
+
+func (f DatabaseFact) upgradeGoesOn() bool {
+	if f.UpgradeStep == nil {
+		return false
+	}
+	step := upgradeStep(*f.UpgradeStep)
+	return step != upgradeFailed && (step != upgradeConvert || control.WorkloadState(f.DesiredState) == control.WorkloadActive)
+}
+
+func (d *Databases) settled(f DatabaseFact) (Status, bool) {
 	wanted := control.WorkloadState(f.DesiredState) == control.WorkloadActive
 	lost := storage.BlockVolumeState(f.VolumeState) == storage.BlockVolumeLost
 	ready := f.ContainerState == "ready" && !f.Superseded
-	_, err := engineAt(apitypes.DatabaseEngine(f.Engine), f.MajorVersion)
+	_, err := d.config.Images.at(apitypes.DatabaseEngine(f.Engine), f.MajorVersion)
 	unsupported := errors.Is(err, ErrNoEngineImage)
 	switch {
+	case f.upgradeGoesOn() && !lost && f.VolumeFailureCode == "":
+		return Status{Phase: PhaseStarting, Reason: ReasonUpgrading, Message: upgradeMessage(f)}, false
 	case !wanted && (f.ContainerID != nil || f.Draining):
 		return Status{Phase: PhaseStopping}, true
 	case !wanted:
@@ -101,7 +123,7 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 	var workloads []uuid.UUID
 	for n, f := range facts {
 		var done bool
-		if out[n], done = settled(f); !done {
+		if out[n], done = d.settled(f); !done {
 			starting = append(starting, n)
 			workloads = append(workloads, f.WorkloadID)
 		}
@@ -140,6 +162,7 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 				}
 			}
 			switch {
+			case f.upgradeGoesOn():
 			case f.Superseded:
 				s.Reason, s.Message = ReasonResizing, "the engine restarts at its new size"
 			case f.StartFailures > 0:
@@ -149,10 +172,16 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 			}
 			continue
 		}
-		s.Message = hold.Message
 		if !hold.Since.IsZero() {
 			s.Since = &hold.Since
 		}
+		if f.upgradeGoesOn() && hold.Kind != execution.HoldVolumeUnavailable {
+			if hold.Message != "" {
+				s.Message += "; " + hold.Message
+			}
+			continue
+		}
+		s.Message = hold.Message
 		switch hold.Kind {
 		case execution.HoldContainerLimit:
 			s.Reason = ReasonContainerLimit

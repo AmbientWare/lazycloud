@@ -851,6 +851,7 @@ class DatabaseStatusReason(StrEnum):
     container_limit = "container_limit"
     resizing = "resizing"
     engine_unsupported = "engine_unsupported"
+    upgrading = "upgrading"
 
 
 class DatabaseStatus(APIModel):
@@ -944,6 +945,12 @@ class Database(APIModel):
         str | None,
         Field(description="Present when public with high availability; the internet read address."),
     ] = None
+    upgrade_failure: Annotated[
+        str | None,
+        Field(
+            description="Why the last change of major_version has not succeeded, and what to do. The database runs the version it had, or is stopped when major_version is already the new one. Gone once the new version serves or another change starts."
+        ),
+    ] = None
     restored_from: Annotated[
         str | None, Field(description="The backup the database was created from.")
     ] = None
@@ -986,7 +993,12 @@ class UpdateDatabaseRequest(APIModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    size: Annotated[str | None, Field(description="The name of a DatabaseSize.")] = None
+    size: Annotated[
+        str | None,
+        Field(
+            description="The name of a DatabaseSize, which must hold the data of a durable Valkey."
+        ),
+    ] = None
     disk_gib: Annotated[int | None, Field(description="At least the disk's current size.")] = None
     disk_auto_grow: Annotated[
         bool | None,
@@ -1004,6 +1016,12 @@ class UpdateDatabaseRequest(APIModel):
     ] = None
     public: Annotated[
         bool | None, Field(description="Open or close the address on the internet.")
+    ] = None
+    major_version: Annotated[
+        int | None,
+        Field(
+            description="A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change, or, once its data is being converted, holds it until the next start."
+        ),
     ] = None
 
 
@@ -1038,7 +1056,9 @@ class DatabaseDeletion(APIModel):
     ] = None
     kept_backup_id: Annotated[
         str | None,
-        Field(description="The earlier backup kept because no final backup could be taken."),
+        Field(
+            description="An earlier backup that stays until you delete it. It is the one from before an upgrade that had not ended, or the latest when no final backup could be taken."
+        ),
     ] = None
 
 
@@ -1088,6 +1108,7 @@ class DatabasePage(APIModel):
 class DatabaseBackupKind(StrEnum):
     scheduled = "scheduled"
     manual = "manual"
+    upgrade = "upgrade"
     final = "final"
 
 

@@ -27,7 +27,8 @@ type Backup = Schemas["DatabaseBackup"];
 const KIND_LABELS: Record<Schemas["DatabaseBackupKind"], string> = {
   scheduled: "Daily",
   manual: "Manual",
-  final: "Taken on delete",
+  final: "Kept after delete",
+  upgrade: "Before upgrade",
 };
 
 export function DatabaseBackupTable({

@@ -15,6 +15,22 @@ returning id;
 update block_volume_snapshots set expires_at = now()
 where block_volume_id = @block_volume_id and kind <> 'final' and state = 'failed' and expires_at is null;
 
+-- name: BlockVolumeSnapshotProgress :one
+select (ec2_snapshot_id is not null)::bool as taken, state,
+       (taken_at < now() - make_interval(secs => @limit_seconds::float8))::bool as overdue
+from block_volume_snapshots where id = @id;
+
+-- name: DropUntakenDatabaseBackups :many
+update block_volume_snapshots set state = 'deleting', expires_at = now()
+where database_id = @database_id and (sqlc.narg(id)::uuid is null or id = sqlc.narg(id)::uuid)
+  and state = 'creating' and ec2_snapshot_id is null
+returning id;
+
+-- name: MakeBlockVolumeSnapshotFinal :one
+update block_volume_snapshots set kind = 'final', expires_at = null
+where id = @id and state in ('creating', 'ready')
+returning database_id, state;
+
 -- name: ListBlockVolumeSnapshots :many
 select s.id, s.block_volume_id, s.database_id, s.database_name, s.engine, s.major_version, s.kind, s.state, s.taken_at,
        s.expires_at, s.bytes, coalesce(s.data_bytes, s.bytes) as data_bytes
@@ -63,6 +79,7 @@ select l.id from latest l;
 update block_volume_snapshots s set expires_at = now()
 where s.database_id = any(@databases::uuid[])
   and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
+  and not exists (select 1 from databases d where d.upgrade_backup_id = s.id)
   and (select count(*) from block_volume_snapshots newer
        where newer.database_id = s.database_id and newer.kind <> 'final' and newer.state = 'ready'
          and newer.expires_at is null and newer.id > s.id)
@@ -101,7 +118,7 @@ limit @max_rows;
 
 -- name: RecordBlockVolumeSnapshotID :exec
 update block_volume_snapshots set ec2_snapshot_id = @ec2_snapshot_id
-where id = @id and state = 'creating' and ec2_snapshot_id is null;
+where id = @id and state in ('creating', 'deleting') and ec2_snapshot_id is null;
 
 -- name: NoteBlockVolumeSnapshotUnseen :one
 update block_volume_snapshots

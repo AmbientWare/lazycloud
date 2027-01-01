@@ -121,6 +121,7 @@ func (d *Databases) cluster(ctx context.Context, q *Queries, root LockDatabaseRo
 	rows, err := q.ClusterNodes(ctx, ClusterNodesParams{
 		ID: root.ID, ReadAlias: readAlias(root.Name), SilentSeconds: compute.SilentAfter.Seconds(),
 		HeartbeatSeconds: compute.ServerHeartbeatFresh.Seconds(), ServingSeconds: compute.HostsReconnected.Seconds(),
+		UnconvertedExit: unconvertedExit, StartFailureLimit: execution.StartFailureLimit,
 	})
 	if err != nil {
 		return cluster{}, fmt.Errorf("read the nodes of database %s: %w", root.ID, err)
@@ -146,6 +147,10 @@ func (n ClusterNodesRow) active() bool {
 
 func (n ClusterNodesRow) standing() bool {
 	return n.Serving && Role(n.ReportedRole) == RoleStandby
+}
+
+func (n ClusterNodesRow) leading() bool {
+	return n.Ready && Role(n.ReportedRole) == RolePrimary
 }
 
 func (n ClusterNodesRow) streaming() bool { return n.standing() && n.PeerConnected }
@@ -228,6 +233,9 @@ func (c cluster) resizeNext() (next *ClusterNodesRow, done bool) {
 }
 
 func (c cluster) due() bool {
+	if c.upgrading() {
+		return !c.failed() || c.primary.active()
+	}
 	if c.root.ResizeTo != nil {
 		if next, done := c.resizeNext(); next != nil || done {
 			return true
@@ -302,24 +310,38 @@ func (d *Databases) settleIfDue(ctx context.Context, root LockDatabaseRow) (wait
 	}
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
-		for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){
-			d.replaceStandby, d.placeStandby, d.leaveSpot, d.returnToSpot, d.failOver, d.resize,
-		} {
-			root, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: root.WorkspaceID, ID: root.ID})
+		locked := func() (c cluster, live bool, err error) {
+			row, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: root.WorkspaceID, ID: root.ID})
 			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
+				return cluster{}, false, nil
 			}
 			if err != nil {
-				return fmt.Errorf("lock database: %w", err)
+				return cluster{}, false, fmt.Errorf("lock database: %w", err)
 			}
-			if c, err = d.cluster(ctx, q, root); err != nil {
+			c, err = d.cluster(ctx, q, row)
+			return c, err == nil, err
+		}
+		c, live, err := locked()
+		if err != nil || !live {
+			return err
+		}
+		if c.upgrading() {
+			if settled, err = d.upgrade(ctx, tx, q, c); err != nil {
 				return err
 			}
-			did, err := step(ctx, tx, q, c)
-			if err != nil {
-				return err
+		} else {
+			for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){
+				d.replaceStandby, d.placeStandby, d.leaveSpot, d.returnToSpot, d.failOver, d.resize,
+			} {
+				if c, _, err = locked(); err != nil {
+					return err
+				}
+				did, err := step(ctx, tx, q, c)
+				if err != nil {
+					return err
+				}
+				settled = settled || did
 			}
-			settled = settled || did
 		}
 		if !settled {
 			return nil
@@ -441,12 +463,16 @@ func (d *Databases) resize(ctx context.Context, tx pgx.Tx, q *Queries, c cluster
 	return true, nil
 }
 
+func (c cluster) deploy(ctx context.Context, tx pgx.Tx, n ClusterNodesRow, e engine, size billing.DatabaseSize) (control.DatabaseRelease, error) {
+	return control.DeployDatabase(ctx, tx, c.workspace(), e.spec(n.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
+}
+
 func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow, size billing.DatabaseSize) error {
-	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
+	e, err := d.runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {
 		return err
 	}
-	release, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(n.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
+	release, err := c.deploy(ctx, tx, n, e, size)
 	if err != nil {
 		return err
 	}
@@ -543,7 +569,7 @@ func (d *Databases) replaceStandby(ctx context.Context, tx pgx.Tx, q *Queries, c
 	if !c.misplaced() {
 		return false, nil
 	}
-	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
+	e, err := d.runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {
 		return false, err
 	}

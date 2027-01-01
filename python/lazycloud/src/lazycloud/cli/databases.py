@@ -236,7 +236,9 @@ def database_show(
                     "created": timestamp(database.created_at),
                 },
                 title=f"{client.workspace}/{database.name}",
-                message=database.status.message or "",
+                message="\n".join(
+                    filter(None, (database.status.message, database.upgrade_failure))
+                ),
             ),
             _credential_table(credentials),
         ),
@@ -304,7 +306,9 @@ def database_stop(
     _changed(ctx, database, f"Stopping {database.name}")
 
 
-@database_app.command("update", help="Change a database's size, disk, availability or address.")
+@database_app.command(
+    "update", help="Change a database's size, disk, availability, address or version."
+)
 def database_update(
     ctx: typer.Context,
     name: DatabaseArgument,
@@ -335,14 +339,24 @@ def database_update(
             "--public/--no-public", help="Open or close the database's address on the internet."
         ),
     ] = None,
+    major_version: Annotated[
+        int | None,
+        typer.Option(
+            "--major-version",
+            help="Upgrade to this version from `lazycloud database options`, on its own; "
+            "the database is down while its data is backed up and converted, and a cache "
+            "starts empty.",
+        ),
+    ] = None,
     workspace: WorkspaceOption = None,
 ) -> None:
     if no_auto_grow and disk_limit is not None:
         raise typer.BadParameter("choose only one of --disk-limit or --no-auto-grow")
-    if (size, disk, disk_limit, high_availability, public) == (None,) * 5 and not no_auto_grow:
+    changed = (size, disk, disk_limit, high_availability, public, major_version)
+    if changed == (None,) * len(changed) and not no_auto_grow:
         raise typer.BadParameter(
             "nothing to change; give --size, --disk, --disk-limit, --no-auto-grow, "
-            "--high-availability or --public"
+            "--high-availability, --public or --major-version"
         )
     try:
         request = database_update_request(
@@ -351,6 +365,7 @@ def database_update(
             disk_limit="" if no_auto_grow else disk_limit,
             high_availability=high_availability,
             public=public,
+            major_version=major_version,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
@@ -372,6 +387,8 @@ def database_update(
         )
     if public is not None:
         changes.append("opening its public address" if public else "closing its public address")
+    if major_version is not None and major_version != before.major_version:
+        changes.append(f"upgrading it to {before.engine.value} {major_version}")
     _changed(ctx, database, f"Changing {database.name}: {', '.join(changes) or 'nothing to do'}")
 
 
@@ -393,7 +410,8 @@ def database_delete(
         ctx,
         subject=f"database delete `{name}`",
         consequence=(
-            "This removes the database and its secrets. A final backup replaces earlier backups. "
+            "This removes the database and its secrets. A final backup replaces earlier backups, "
+            "except one from before an unfinished upgrade. "
             "A lost disk keeps only the latest available backup. Caches have no backup."
             if final_backup
             else "This removes the database, its secrets and every backup."
@@ -402,12 +420,12 @@ def database_delete(
     )
     client = databases_client(workspace)
     deletion = client.delete_database(_named(client, name).id, final_backup=final_backup)
-    kept = deletion.final_backup_id or deletion.kept_backup_id
+    kept = [str(b) for b in (deletion.final_backup_id, deletion.kept_backup_id) if b]
     emit_deleted(
         ctx,
         name,
         key="name",
-        notice=f"Deleted {name}." + (f" Backup {kept} is kept." if kept else ""),
+        notice=f"Deleted {name}." + "".join(f" Backup {backup} is kept." for backup in kept),
         **deletion.model_dump(mode="json"),
     )
 
@@ -532,6 +550,8 @@ def backup_list(
     rows = [
         [
             item.database_name,
+            item.kind.value,
+            f"{item.engine.value} {item.major_version}",
             item.state.value,
             timestamp(item.created_at),
             "" if item.data_bytes is None else binary_size(item.data_bytes),
@@ -539,7 +559,11 @@ def backup_list(
         ]
         for item in backups
     ]
-    emit_list(ctx, backups, table("Backups", ["database", "status", "taken", "size", "id"], rows))
+    emit_list(
+        ctx,
+        backups,
+        table("Backups", ["database", "kind", "engine", "status", "taken", "size", "id"], rows),
+    )
 
 
 @backup_app.command("create", help="Take a backup of a database now.")

@@ -706,6 +706,7 @@ const (
 	DatabaseBackupKindFinal     DatabaseBackupKind = "final"
 	DatabaseBackupKindManual    DatabaseBackupKind = "manual"
 	DatabaseBackupKindScheduled DatabaseBackupKind = "scheduled"
+	DatabaseBackupKindUpgrade   DatabaseBackupKind = "upgrade"
 )
 
 // Valid indicates whether the value is a known member of the DatabaseBackupKind enum.
@@ -716,6 +717,8 @@ func (e DatabaseBackupKind) Valid() bool {
 	case DatabaseBackupKindManual:
 		return true
 	case DatabaseBackupKindScheduled:
+		return true
+	case DatabaseBackupKindUpgrade:
 		return true
 	default:
 		return false
@@ -910,6 +913,7 @@ const (
 	DatabaseStartFailed                  DatabaseStatusReason = "start_failed"
 	DatabaseWaitingForDisk               DatabaseStatusReason = "waiting_for_disk"
 	DatabaseWaitingForHost               DatabaseStatusReason = "waiting_for_host"
+	Upgrading                            DatabaseStatusReason = "upgrading"
 )
 
 // Valid indicates whether the value is a known member of the DatabaseStatusReason enum.
@@ -938,6 +942,8 @@ func (e DatabaseStatusReason) Valid() bool {
 	case DatabaseWaitingForDisk:
 		return true
 	case DatabaseWaitingForHost:
+		return true
+	case Upgrading:
 		return true
 	default:
 		return false
@@ -4013,6 +4019,9 @@ type Database struct {
 	// SyncState Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
+	// UpgradeFailure Why the last change of major_version has not succeeded, and what to do. The database runs the version it had, or is stopped when major_version is already the new one. Gone once the new version serves or another change starts.
+	UpgradeFailure *string `json:"upgrade_failure,omitempty"`
+
 	// WorkloadId The workload that runs the engine.
 	WorkloadId openapi_types.UUID `json:"workload_id"`
 }
@@ -4029,7 +4038,7 @@ type DatabaseBackup struct {
 	ExpiresAt    *time.Time         `json:"expires_at,omitempty"`
 	Id           openapi_types.UUID `json:"id"`
 
-	// Kind final: taken when its database was deleted.
+	// Kind upgrade: taken before its database changed version. final: taken when its database was deleted.
 	Kind         DatabaseBackupKind `json:"kind"`
 	MajorVersion int                `json:"major_version"`
 
@@ -4038,7 +4047,7 @@ type DatabaseBackup struct {
 	State     DatabaseBackupState `json:"state"`
 }
 
-// DatabaseBackupKind final: taken when its database was deleted.
+// DatabaseBackupKind upgrade: taken before its database changed version. final: taken when its database was deleted.
 type DatabaseBackupKind string
 
 // DatabaseBackupPage defines model for DatabaseBackupPage.
@@ -4121,7 +4130,7 @@ type DatabaseDeletion struct {
 	// FinalBackupId The backup being taken of the deleted database.
 	FinalBackupId *openapi_types.UUID `json:"final_backup_id,omitempty"`
 
-	// KeptBackupId The earlier backup kept because no final backup could be taken.
+	// KeptBackupId An earlier backup that stays until you delete it. It is the one from before an upgrade that had not ended, or the latest when no final backup could be taken.
 	KeptBackupId *openapi_types.UUID `json:"kept_backup_id,omitempty"`
 }
 
@@ -6370,10 +6379,13 @@ type UpdateDatabaseRequest struct {
 	// HighAvailability True adds a standby in another availability zone; false removes it.
 	HighAvailability *bool `json:"high_availability,omitempty"`
 
+	// MajorVersion A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change, or, once its data is being converted, holds it until the next start.
+	MajorVersion *int32 `json:"major_version,omitempty"`
+
 	// Public Open or close the address on the internet.
 	Public *bool `json:"public,omitempty"`
 
-	// Size The name of a DatabaseSize.
+	// Size The name of a DatabaseSize, which must hold the data of a durable Valkey.
 	Size *string `json:"size,omitempty"`
 }
 

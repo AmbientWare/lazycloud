@@ -40,19 +40,15 @@ type engineState struct {
 	peerConnected bool
 	peerSync      bool
 	lagBytes      int64
+	memoryUsed    *int64
 	rebuild       bool
 	credentials   int64
 	refused       []string
 }
 
-func (e engineState) withoutLag() engineState {
-	e.lagBytes = 0
-	return e
-}
-
-func (e engineState) equal(o engineState) bool {
-	return e.role == o.role && e.up == o.up && e.peerConnected == o.peerConnected && e.peerSync == o.peerSync &&
-		e.lagBytes == o.lagBytes && e.rebuild == o.rebuild && e.credentials == o.credentials && slices.Equal(e.refused, o.refused)
+func (e engineState) needsReport(sent engineState) bool {
+	return e.role != sent.role || e.up != sent.up || e.peerConnected != sent.peerConnected || e.peerSync != sent.peerSync ||
+		e.rebuild != sent.rebuild || e.credentials != sent.credentials || !slices.Equal(e.refused, sent.refused)
 }
 
 type databaseNode struct {
@@ -89,7 +85,7 @@ func (n *databaseNode) observe(state engineState, directive, applying *hostproto
 	}
 	state.credentials, state.refused = n.state.credentials, n.state.refused
 	n.state = state
-	if n.interrupt != nil && !state.withoutLag().equal(n.sent.withoutLag()) {
+	if n.interrupt != nil && state.needsReport(n.sent) {
 		n.interrupt()
 	}
 }
@@ -122,7 +118,7 @@ func (n *databaseNode) report(ctx context.Context) (directive *hostproto.Databas
 	n.sent, n.interrupt = n.state, cancel
 	report := &hostproto.DatabaseNodeReport{
 		Sequence: n.sequence, Held: n.held,
-		Role: n.sent.role, EngineUp: n.sent.up, PeerConnected: n.sent.peerConnected, PeerSync: n.sent.peerSync, LagBytes: n.sent.lagBytes,
+		Role: n.sent.role, EngineUp: n.sent.up, PeerConnected: n.sent.peerConnected, PeerSync: n.sent.peerSync, LagBytes: n.sent.lagBytes, MemoryUsedBytes: n.sent.memoryUsed,
 		Rebuild: n.sent.rebuild, CredentialsApplied: n.sent.credentials, CredentialsFailed: n.sent.refused,
 	}
 	n.mu.Unlock()
@@ -130,7 +126,7 @@ func (n *databaseNode) report(ctx context.Context) (directive *hostproto.Databas
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.interrupt = nil
-	return directive, !n.state.withoutLag().equal(n.sent.withoutLag()), err
+	return directive, n.state.needsReport(n.sent), err
 }
 
 func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {
@@ -270,6 +266,10 @@ func (n *databaseNode) status(ctx context.Context, directive *hostproto.Database
 		case "lag_bytes":
 			if lag, err := strconv.ParseInt(value, 10, 64); err == nil {
 				state.lagBytes = lag
+			}
+		case "memory_used_bytes":
+			if used, err := strconv.ParseInt(value, 10, 64); err == nil {
+				state.memoryUsed = &used
 			}
 		}
 	}

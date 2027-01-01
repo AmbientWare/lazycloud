@@ -162,6 +162,11 @@ type DatabaseInfo struct {
 	Status DatabaseStatus `json:"status"`
 	// Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
+	// Why the last change of major_version has not succeeded, and what to do.
+	// The database runs the version it had, or is stopped when major_version is
+	// already the new one. Gone once the new version serves or another change
+	// starts.
+	UpgradeFailure *string `json:"upgrade_failure,omitempty"`
 	// The workload that runs the engine.
 	WorkloadID string `json:"workload_id"`
 }
@@ -192,6 +197,7 @@ const (
 	BackupFinal     BackupKind = "final"
 	BackupManual    BackupKind = "manual"
 	BackupScheduled BackupKind = "scheduled"
+	BackupUpgrade   BackupKind = "upgrade"
 )
 
 // BackupState is whether a database backup can be restored.
@@ -274,7 +280,9 @@ const (
 type DatabaseDeletion struct {
 	// The backup being taken of the deleted database.
 	FinalBackupID *string `json:"final_backup_id,omitempty"`
-	// The earlier backup kept because no final backup could be taken.
+	// An earlier backup that stays until you delete it. It is the one from before
+	// an upgrade that had not ended, or the latest when no final backup could be
+	// taken.
 	KeptBackupID *string `json:"kept_backup_id,omitempty"`
 }
 
@@ -392,6 +400,7 @@ const (
 	ReasonResizing                     DatabaseStatusReason = "resizing"
 	ReasonRestoring                    DatabaseStatusReason = "restoring"
 	ReasonStartFailed                  DatabaseStatusReason = "start_failed"
+	ReasonUpgrading                    DatabaseStatusReason = "upgrading"
 	ReasonWaitingForDisk               DatabaseStatusReason = "waiting_for_disk"
 	ReasonWaitingForHost               DatabaseStatusReason = "waiting_for_host"
 )

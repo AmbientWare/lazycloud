@@ -1620,14 +1620,14 @@ export interface paths {
         post?: never;
         /**
          * Delete the database, its secrets and its volume
-         * @description With a final backup the volume is kept until that backup is ready, and the database's earlier backups go only then. When no final backup can be taken, because the volume was never mounted or is lost, the latest backup is kept instead. Without one, every backup of the database expires.
+         * @description With a final backup the volume is kept until that backup is ready, and the database's earlier backups go only then, except the one from before an upgrade that had not ended. When no final backup can be taken, because the volume was never mounted or is lost, the latest backup is kept instead. Without one, every backup of the database expires.
          */
         delete: operations["deleteDatabase"];
         options?: never;
         head?: never;
         /**
-         * Change the database's size, volume, high availability or public address
-         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. High availability is turned on or off, and the public address opened or closed, while the database runs. An address opened again has a new host.
+         * Change the database's size, version, volume, high availability or public address
+         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. High availability is turned on or off, and the public address opened or closed, while the database runs. An address opened again has a new host. A new version is set on its own and stops the database while its data is backed up and converted.
          */
         patch: operations["updateDatabase"];
         trace?: never;
@@ -1684,7 +1684,7 @@ export interface paths {
         };
         /**
          * What the database's engine wrote, one JSON ContainerLogEntry per line
-         * @description The lines of every container that ran the database at its current size. A followed stream ends when the database is deleted or changes size, and writes a blank line after 15 seconds without output.
+         * @description The lines of every container that ran the database's primary, at earlier sizes and versions too. A followed stream ends when the database is deleted or its standby takes over, and writes a blank line after 15 seconds without output.
          */
         get: operations["streamDatabaseLogs"];
         put?: never;
@@ -1709,7 +1709,7 @@ export interface paths {
         put?: never;
         /**
          * Take a backup of a durable database now
-         * @description Once ready it replaces the database's earlier backup. Refused with `conflict` while another backup of the database is being taken or before the volume was first mounted.
+         * @description Once ready it replaces the database's earlier backup. Refused with `conflict` while another backup of the database is being taken, while its version changes or before the volume was first mounted.
          */
         post: operations["createDatabaseBackup"];
         delete?: never;
@@ -4932,7 +4932,7 @@ export interface components {
          */
         DatabasePhase: "creating" | "starting" | "ready" | "stopping" | "stopped" | "failed";
         /** @enum {string} */
-        DatabaseStatusReason: "waiting_for_host" | "host_failed" | "waiting_for_disk" | "previous_container_not_stopping" | "disk_lost" | "disk_failed" | "start_failed" | "restoring" | "payment_required" | "container_limit" | "resizing" | "engine_unsupported";
+        DatabaseStatusReason: "waiting_for_host" | "host_failed" | "waiting_for_disk" | "previous_container_not_stopping" | "disk_lost" | "disk_failed" | "start_failed" | "restoring" | "payment_required" | "container_limit" | "resizing" | "engine_unsupported" | "upgrading";
         DatabaseStatus: {
             phase: components["schemas"]["DatabasePhase"];
             /** @description Why it is not serving, or what is wrong with a ready one's disk. */
@@ -5012,6 +5012,8 @@ export interface components {
             public_port?: number;
             /** @description Present when public with high availability; the internet read address. */
             public_read_host?: string;
+            /** @description Why the last change of major_version has not succeeded, and what to do. The database runs the version it had, or is stopped when major_version is already the new one. Gone once the new version serves or another change starts. */
+            upgrade_failure?: string;
             /**
              * Format: uuid
              * @description The backup the database was created from.
@@ -5060,7 +5062,7 @@ export interface components {
             public?: boolean;
         };
         UpdateDatabaseRequest: {
-            /** @description The name of a DatabaseSize. */
+            /** @description The name of a DatabaseSize, which must hold the data of a durable Valkey. */
             size?: string;
             /**
              * Format: int32
@@ -5078,6 +5080,11 @@ export interface components {
             high_availability?: boolean;
             /** @description Open or close the address on the internet. */
             public?: boolean;
+            /**
+             * Format: int32
+             * @description A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change, or, once its data is being converted, holds it until the next start.
+             */
+            major_version?: number;
         };
         DatabaseCredentialName: string;
         /**
@@ -5143,7 +5150,7 @@ export interface components {
             final_backup_id?: string;
             /**
              * Format: uuid
-             * @description The earlier backup kept because no final backup could be taken.
+             * @description An earlier backup that stays until you delete it. It is the one from before an upgrade that had not ended, or the latest when no final backup could be taken.
              */
             kept_backup_id?: string;
         };
@@ -5212,10 +5219,10 @@ export interface components {
             next_cursor?: string;
         };
         /**
-         * @description final: taken when its database was deleted.
+         * @description upgrade: taken before its database changed version. final: taken when its database was deleted.
          * @enum {string}
          */
-        DatabaseBackupKind: "scheduled" | "manual" | "final";
+        DatabaseBackupKind: "scheduled" | "manual" | "upgrade" | "final";
         /** @enum {string} */
         DatabaseBackupState: "creating" | "ready" | "failed";
         /** @description A backup outlives its database until it expires or is deleted. */

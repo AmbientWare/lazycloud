@@ -11,6 +11,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const beginEpoch = `-- name: BeginEpoch :exec
+update databases set cluster_epoch = cluster_epoch + 1 where id = $1 and replica_of is null
+`
+
+func (q *Queries) BeginEpoch(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, beginEpoch, id)
+	return err
+}
+
 const clusterNodes = `-- name: ClusterNodes :many
 select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, (f.id = root.primary_id)::bool as is_primary,
        f.desired_state, f.size, f.volume_state, f.volume_target_gib, f.region, f.zone,
@@ -22,15 +31,26 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        exists (select 1 from containers c
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
+       coalesce(serving.state = 'ready', false)::bool as ready,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
+       (select r.memory_used_bytes from database_node_reports r where r.database_id = f.id) as memory_used_bytes,
+       (f.start_failures >= $2::int or (
+           select count(*) from containers c
+           where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
+             and c.stop_reason in ('start_failed', 'crashed', 'out_of_memory', 'exited')) >= $2::int)::bool as gave_up,
+       exists (select 1 from block_volumes v
+               where v.id = f.block_volume_id and v.epoch > root.upgrade_volume_epoch)::bool as disk_taken,
+       exists (select 1 from containers c
+               where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
+                 and c.exit_code = $3::int)::bool as unconverted,
        coalesce(h.market = 'spot', false)::bool as on_spot,
        exists (select 1 from hosts s
                where s.id = serving.spot_host_id and s.market = 'spot' and s.state = 'online' and s.phase = 'ready')::bool as spot_ready,
-       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $2::float8)
-                and host_silence_counts_at($3::float8, $4::float8) < now(), false)::bool as host_silent,
-       coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => $2::float8),
-                                                     host_silence_counts_at($3::float8, $4::float8)) - now()), 0),
+       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $4::float8)
+                and host_silence_counts_at($5::float8, $6::float8) < now(), false)::bool as host_silent,
+       coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => $4::float8),
+                                                     host_silence_counts_at($5::float8, $6::float8)) - now()), 0),
                 0)::float8 as silent_in_seconds,
        coalesce(rep.role, '')::text as reported_role,
        coalesce(rep.peer_connected, false)::bool as peer_connected,
@@ -41,22 +61,24 @@ join database_facts f on coalesce(f.replica_of, f.id) = root.id
 join databases n on n.id = f.id
 join workloads w on w.id = f.workload_id
 left join lateral (
-    select c.id, c.host_id, c.release_id, c.spot_host_id from containers c
+    select c.id, c.host_id, c.release_id, c.spot_host_id, c.state from containers c
     where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
     order by c.id desc limit 1
 ) serving on true
 left join hosts h on h.id = serving.host_id
 left join database_node_reports rep on rep.database_id = f.id and rep.container_id = serving.id
-where root.id = $5 and root.replica_of is null and root.deleted_at is null
+where root.id = $7 and root.replica_of is null and root.deleted_at is null
 order by f.replica_of nulls first, f.id
 `
 
 type ClusterNodesParams struct {
-	ReadAlias        string
-	SilentSeconds    float64
-	HeartbeatSeconds float64
-	ServingSeconds   float64
-	ID               uuid.UUID
+	ReadAlias         string
+	StartFailureLimit int32
+	UnconvertedExit   int32
+	SilentSeconds     float64
+	HeartbeatSeconds  float64
+	ServingSeconds    float64
+	ID                uuid.UUID
 }
 
 type ClusterNodesRow struct {
@@ -77,8 +99,13 @@ type ClusterNodesRow struct {
 	ReadsHere        bool
 	Running          bool
 	Serving          bool
+	Ready            bool
 	Current          bool
 	ServingReleaseID *uuid.UUID
+	MemoryUsedBytes  *int64
+	GaveUp           bool
+	DiskTaken        bool
+	Unconverted      bool
 	OnSpot           bool
 	SpotReady        bool
 	HostSilent       bool
@@ -92,6 +119,8 @@ type ClusterNodesRow struct {
 func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]ClusterNodesRow, error) {
 	rows, err := q.db.Query(ctx, clusterNodes,
 		arg.ReadAlias,
+		arg.StartFailureLimit,
+		arg.UnconvertedExit,
 		arg.SilentSeconds,
 		arg.HeartbeatSeconds,
 		arg.ServingSeconds,
@@ -122,8 +151,13 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 			&i.ReadsHere,
 			&i.Running,
 			&i.Serving,
+			&i.Ready,
 			&i.Current,
 			&i.ServingReleaseID,
+			&i.MemoryUsedBytes,
+			&i.GaveUp,
+			&i.DiskTaken,
+			&i.Unconverted,
 			&i.OnSpot,
 			&i.SpotReady,
 			&i.HostSilent,
@@ -145,10 +179,10 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 
 const clusters = `-- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id, d.upgrade_failure
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > $1
-  and (d.high_availability or d.resize_to is not null)
+  and (d.high_availability or d.resize_to is not null or d.upgrade_to is not null)
 order by d.id
 limit $2
 `
@@ -172,6 +206,11 @@ type ClustersRow struct {
 	SyncState        *string
 	ClusterEpoch     int64
 	ResizeTo         *string
+	UpgradeFrom      *int32
+	UpgradeTo        *int32
+	UpgradeStep      *string
+	UpgradeBackupID  *uuid.UUID
+	UpgradeFailure   string
 }
 
 func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersRow, error) {
@@ -197,6 +236,11 @@ func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersR
 			&i.SyncState,
 			&i.ClusterEpoch,
 			&i.ResizeTo,
+			&i.UpgradeFrom,
+			&i.UpgradeTo,
+			&i.UpgradeStep,
+			&i.UpgradeBackupID,
+			&i.UpgradeFailure,
 		); err != nil {
 			return nil, err
 		}
@@ -258,6 +302,29 @@ func (q *Queries) ContainerNode(ctx context.Context, arg ContainerNodeParams) (C
 	return i, err
 }
 
+const convertUpgrade = `-- name: ConvertUpgrade :exec
+update databases d
+set major_version = root.upgrade_to,
+    upgrade_step = case when d.id = root.id then $1::text end,
+    upgrade_step_at = case when d.id = root.id then now() end,
+    upgrade_volume_epoch = case when d.id = root.id then v.epoch end,
+    cluster_epoch = d.cluster_epoch + case when d.id = root.id then 1 else 0 end
+from databases root
+join databases p on p.id = root.primary_id
+left join block_volumes v on v.id = p.block_volume_id
+where root.id = $2 and root.upgrade_to is not null and coalesce(d.replica_of, d.id) = root.id and d.deleted_at is null
+`
+
+type ConvertUpgradeParams struct {
+	Step string
+	ID   uuid.UUID
+}
+
+func (q *Queries) ConvertUpgrade(ctx context.Context, arg ConvertUpgradeParams) error {
+	_, err := q.db.Exec(ctx, convertUpgrade, arg.Step, arg.ID)
+	return err
+}
+
 const deleteNodeReports = `-- name: DeleteNodeReports :exec
 delete from database_node_reports r
 using databases n
@@ -266,6 +333,24 @@ where n.id = r.database_id and coalesce(n.replica_of, n.id) = $1::uuid
 
 func (q *Queries) DeleteNodeReports(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteNodeReports, id)
+	return err
+}
+
+const endUpgrade = `-- name: EndUpgrade :exec
+update databases d
+set major_version = $1, upgrade_from = null, upgrade_to = null, upgrade_step = null, upgrade_step_at = null,
+    upgrade_volume_epoch = null, upgrade_backup_id = null, upgrade_failure = case when d.replica_of is null then $2::text else '' end
+where coalesce(d.replica_of, d.id) = $3::uuid and d.deleted_at is null
+`
+
+type EndUpgradeParams struct {
+	MajorVersion int32
+	Failure      string
+	ID           uuid.UUID
+}
+
+func (q *Queries) EndUpgrade(ctx context.Context, arg EndUpgradeParams) error {
+	_, err := q.db.Exec(ctx, endUpgrade, arg.MajorVersion, arg.Failure, arg.ID)
 	return err
 }
 
@@ -283,6 +368,21 @@ type ExchangeWorkloadsParams struct {
 
 func (q *Queries) ExchangeWorkloads(ctx context.Context, arg ExchangeWorkloadsParams) error {
 	_, err := q.db.Exec(ctx, exchangeWorkloads, arg.Root, arg.Replica)
+	return err
+}
+
+const failUpgrade = `-- name: FailUpgrade :exec
+update databases set upgrade_step = $1::text, upgrade_failure = $2::text where id = $3 and upgrade_to is not null
+`
+
+type FailUpgradeParams struct {
+	Step    string
+	Failure string
+	ID      uuid.UUID
+}
+
+func (q *Queries) FailUpgrade(ctx context.Context, arg FailUpgradeParams) error {
+	_, err := q.db.Exec(ctx, failUpgrade, arg.Step, arg.Failure, arg.ID)
 	return err
 }
 
@@ -378,6 +478,22 @@ func (q *Queries) ReleaseDeletedNodeVolume(ctx context.Context, id uuid.UUID) er
 	return err
 }
 
+const retryUpgrade = `-- name: RetryUpgrade :exec
+update databases
+set upgrade_step = $1::text, upgrade_step_at = now(), upgrade_failure = ''
+where id = $2 and upgrade_to is not null
+`
+
+type RetryUpgradeParams struct {
+	Step string
+	ID   uuid.UUID
+}
+
+func (q *Queries) RetryUpgrade(ctx context.Context, arg RetryUpgradeParams) error {
+	_, err := q.db.Exec(ctx, retryUpgrade, arg.Step, arg.ID)
+	return err
+}
+
 const setHighAvailability = `-- name: SetHighAvailability :exec
 update databases set high_availability = $1 where id = $2 and replica_of is null
 `
@@ -420,17 +536,52 @@ func (q *Queries) SetResize(ctx context.Context, arg SetResizeParams) error {
 	return err
 }
 
+const setUpgradeStep = `-- name: SetUpgradeStep :exec
+update databases
+set upgrade_step = $1::text, upgrade_step_at = now(), upgrade_backup_id = $2
+where id = $3 and upgrade_to is not null
+`
+
+type SetUpgradeStepParams struct {
+	Step     string
+	BackupID *uuid.UUID
+	ID       uuid.UUID
+}
+
+func (q *Queries) SetUpgradeStep(ctx context.Context, arg SetUpgradeStepParams) error {
+	_, err := q.db.Exec(ctx, setUpgradeStep, arg.Step, arg.BackupID, arg.ID)
+	return err
+}
+
+const startUpgrade = `-- name: StartUpgrade :exec
+update databases
+set upgrade_from = major_version, upgrade_to = $1::int, upgrade_step = $2::text, upgrade_step_at = now(), upgrade_failure = ''
+where id = $3 and replica_of is null and upgrade_to is null
+`
+
+type StartUpgradeParams struct {
+	UpgradeTo int32
+	Step      string
+	ID        uuid.UUID
+}
+
+func (q *Queries) StartUpgrade(ctx context.Context, arg StartUpgradeParams) error {
+	_, err := q.db.Exec(ctx, startUpgrade, arg.UpgradeTo, arg.Step, arg.ID)
+	return err
+}
+
 const storeNodeReport = `-- name: StoreNodeReport :exec
 insert into database_node_reports as r (database_id, container_id, sequence, role, peer_connected, peer_sync, lag_bytes, streamed_from,
-                                        credentials_applied, credentials_failed, volume_used_bytes, volume_total_bytes)
+                                        credentials_applied, credentials_failed, volume_used_bytes, volume_total_bytes, memory_used_bytes)
 values ($1, $2, $3, $4, $5, $6, $7, $8,
-        $9, $10::text[], $11, $12)
+        $9, $10::text[], $11, $12, $13)
 on conflict (database_id) do update
 set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
     peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
     credentials_applied = excluded.credentials_applied, credentials_failed = excluded.credentials_failed,
     volume_used_bytes = excluded.volume_used_bytes, volume_total_bytes = excluded.volume_total_bytes,
-    streamed_from = case when r.container_id = excluded.container_id and not $13::bool
+    memory_used_bytes = coalesce(excluded.memory_used_bytes, r.memory_used_bytes),
+    streamed_from = case when r.container_id = excluded.container_id and not $14::bool
                          then coalesce(excluded.streamed_from, r.streamed_from)
                          else excluded.streamed_from end,
     reported_at = now()
@@ -449,6 +600,7 @@ type StoreNodeReportParams struct {
 	CredentialsFailed  []string
 	VolumeUsedBytes    int64
 	VolumeTotalBytes   int64
+	MemoryUsedBytes    *int64
 	Rebuilds           bool
 }
 
@@ -466,6 +618,7 @@ func (q *Queries) StoreNodeReport(ctx context.Context, arg StoreNodeReportParams
 		arg.CredentialsFailed,
 		arg.VolumeUsedBytes,
 		arg.VolumeTotalBytes,
+		arg.MemoryUsedBytes,
 		arg.Rebuilds,
 	)
 	return err

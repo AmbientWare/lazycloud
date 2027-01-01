@@ -1883,13 +1883,14 @@ paths:
       x-lazycloud-containers: refused
       x-lazycloud-sdk: true
       tags: [databases]
-      summary: Change the database's size, volume, high availability or public address
+      summary: Change the database's size, version, volume, high availability or public address
       description: >-
         A new size restarts the engine on a host of that size; a stopped
         database stays stopped. A volume grows while the database runs and
         never shrinks. High availability is turned on or off, and the public
         address opened or closed, while the database runs. An address opened again
-        has a new host.
+        has a new host. A new version is set on its own and stops the database
+        while its data is backed up and converted.
       requestBody:
         required: true
         content:
@@ -1910,7 +1911,8 @@ paths:
       summary: Delete the database, its secrets and its volume
       description: >-
         With a final backup the volume is kept until that backup is ready,
-        and the database's earlier backups go only then. When no final backup
+        and the database's earlier backups go only then, except the one from
+        before an upgrade that had not ended. When no final backup
         can be taken, because the volume was never mounted or is lost, the
         latest backup is kept instead. Without one, every backup of the
         database expires.
@@ -1974,9 +1976,10 @@ paths:
       tags: [databases]
       summary: What the database's engine wrote, one JSON ContainerLogEntry per line
       description: >-
-        The lines of every container that ran the database at its current
-        size. A followed stream ends when the database is deleted or changes
-        size, and writes a blank line after 15 seconds without output.
+        The lines of every container that ran the database's primary, at
+        earlier sizes and versions too. A followed stream ends when the
+        database is deleted or its standby takes over, and writes a blank
+        line after 15 seconds without output.
       parameters:
         - $ref: "#/components/parameters/LogAfter"
         - $ref: "#/components/parameters/LogTail"
@@ -2002,8 +2005,8 @@ paths:
       summary: Take a backup of a durable database now
       description: >-
         Once ready it replaces the database's earlier backup. Refused with
-        `conflict` while another backup of the database is being taken or
-        before the volume was first mounted.
+        `conflict` while another backup of the database is being taken, while
+        its version changes or before the volume was first mounted.
       responses:
         "201":
           description: The backup, being taken
@@ -6585,6 +6588,7 @@ components:
         - container_limit
         - resizing
         - engine_unsupported
+        - upgrading
 
     DatabaseStatus:
       type: object
@@ -6695,6 +6699,13 @@ components:
         public_read_host:
           description: Present when public with high availability; the internet read address.
           type: string
+        upgrade_failure:
+          description: >-
+            Why the last change of major_version has not succeeded, and what to
+            do. The database runs the version it had, or is stopped when
+            major_version is already the new one. Gone once the new version
+            serves or another change starts.
+          type: string
         restored_from:
           description: The backup the database was created from.
           type: string
@@ -6749,7 +6760,7 @@ components:
       additionalProperties: false
       properties:
         size:
-          description: The name of a DatabaseSize.
+          description: The name of a DatabaseSize, which must hold the data of a durable Valkey.
           type: string
         disk_gib:
           description: At least the disk's current size.
@@ -6768,6 +6779,14 @@ components:
         public:
           description: Open or close the address on the internet.
           type: boolean
+        major_version:
+          description: >-
+            A later version of the engine, set on its own. The database stops
+            for a backup and the conversion of its data, then starts, also when
+            it was stopped. A cache starts empty. Stopping it ends the change,
+            or, once its data is being converted, holds it until the next start.
+          type: integer
+          format: int32
 
     DatabaseCredentialName:
       type: string
@@ -6876,7 +6895,9 @@ components:
           type: string
           format: uuid
         kept_backup_id:
-          description: The earlier backup kept because no final backup could be taken.
+          description: >-
+            An earlier backup that stays until you delete it. It is the one from before an
+            upgrade that had not ended, or the latest when no final backup could be taken.
           type: string
           format: uuid
 
@@ -6981,9 +7002,9 @@ components:
         next_cursor: { type: string }
 
     DatabaseBackupKind:
-      description: "final: taken when its database was deleted."
+      description: "upgrade: taken before its database changed version. final: taken when its database was deleted."
       type: string
-      enum: [scheduled, manual, final]
+      enum: [scheduled, manual, upgrade, final]
 
     DatabaseBackupState:
       type: string

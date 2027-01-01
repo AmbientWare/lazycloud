@@ -212,7 +212,7 @@ func TestDeleteNeverDestroysTheLastGoodBackup(t *testing.T) {
 				f.loseVolume(db)
 			}
 			if tc.refused {
-				f.refuseSnapshots()
+				f.refuseSnapshots("IncorrectState")
 			}
 			deleted, err := f.databases.Delete(t.Context(), f.ws, db.ID, tc.final)
 			if err != nil {
@@ -360,6 +360,43 @@ func TestUpdateResizesAndGrowsWithoutStartingAStoppedDatabase(t *testing.T) {
 			}
 			if f.workload(db.Workload) != state {
 				t.Fatalf("after the update the workload is %s, want it left %s", f.workload(db.Workload), state)
+			}
+		})
+	}
+}
+
+func TestAValkeyIsNotMovedToASizeItsDataDoesNotFit(t *testing.T) {
+	t.Parallel()
+	small, large := smallest(), largest()
+	full := billing.DatabaseSizes()[0].MemoryBytes
+	for _, tc := range []struct {
+		name  string
+		mode  databases.Mode
+		holds *int64
+		want  apitypes.ErrorCode
+	}{
+		{name: "durable with more than fits", mode: databases.ModeDurable, holds: &full, want: apitypes.Conflict},
+		{name: "durable with data of an unknown size", mode: databases.ModeDurable, want: apitypes.Conflict},
+		{name: "durable with data that fits", mode: databases.ModeDurable, holds: new(full / 4)},
+		{name: "a cache with more than fits", mode: databases.ModeCache, holds: &full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			req := databases.CreateRequest{Name: "orders", Engine: apitypes.Valkey, Size: large, Mode: tc.mode}
+			if tc.mode == databases.ModeDurable {
+				req.VolumeGiB = new(int32(20))
+			}
+			db, err := f.databases.Create(t.Context(), f.ws, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := f.run(f.nodes(db.ID)[0])
+			role := databases.RolePrimary
+			n.next(databases.NodeReport{Role: &role, MemoryUsedBytes: tc.holds})
+			_, err = f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: &small})
+			if (err != nil) != (tc.want != "") || err != nil && apitypes.CodeOf(err) != tc.want {
+				t.Fatalf("resize = %v, want code %q", err, tc.want)
 			}
 		})
 	}
@@ -684,7 +721,7 @@ func TestABackupThatFailedOrIsOfAFailedDatabaseReplacesNothing(t *testing.T) {
 		run     func(t *testing.T, f *fixture, db databases.Database, earlier databases.Backup)
 	}{
 		{name: "a newer backup that failed", run: func(t *testing.T, f *fixture, db databases.Database, earlier databases.Backup) {
-			f.refuseSnapshots()
+			f.refuseSnapshots("IncorrectState")
 			if failed := f.backUp(db); failed.State != storage.BlockVolumeSnapshotFailed {
 				t.Fatalf("the refused backup is %+v, want it failed", failed)
 			}
@@ -717,7 +754,7 @@ func TestABackupThatFailedOrIsOfAFailedDatabaseReplacesNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.Passes()
-				f.refuseSnapshots()
+				f.refuseSnapshots("IncorrectState")
 				for range 3 {
 					if pass := f.takeBackups(); pass.Requested != 1 {
 						t.Fatalf("a database whose last backup failed was asked for %d, want a retry", pass.Requested)
@@ -811,6 +848,10 @@ select $1, w.active_release_id, w.id, 'pending', 1, 1000, 1 << 30 from workloads
 			size := largest()
 			f.update(db.ID, databases.UpdateRequest{Size: &size})
 		}, phase: databases.PhaseStarting, reason: databases.ReasonResizing},
+		{name: "its owner cannot pay for its upgrade", arrange: func(f *fixture, db databases.Database) { f.upgradeStarts(db); f.cannotPay() },
+			phase: databases.PhaseFailed, reason: databases.ReasonPaymentRequired},
+		{name: "its volume fails during its upgrade", arrange: func(f *fixture, db databases.Database) { f.upgradeStarts(db); f.failVolume(db, true) },
+			phase: databases.PhaseFailed, reason: databases.ReasonDiskFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

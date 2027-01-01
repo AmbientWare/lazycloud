@@ -88,3 +88,10 @@ func (e *Execution) RetryStart(ctx context.Context, release uuid.UUID) (*Failure
 	}
 	return held, nil
 }
+
+func ForgetStartFailures(ctx context.Context, tx pgx.Tx, release uuid.UUID) error {
+	if err := New(tx).ResetStartFailures(ctx, release); err != nil {
+		return fmt.Errorf("reset the start failures of release %s: %w", release, err)
+	}
+	return nil
+}
