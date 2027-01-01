@@ -155,7 +155,9 @@ where root.id = @id and root.upgrade_to is not null and coalesce(d.replica_of, d
 update databases set upgrade_step = @step::text, upgrade_failure = @failure::text where id = @id and upgrade_to is not null;
 
 -- name: RetryUpgrade :exec
-update databases set upgrade_step = @step::text, upgrade_step_at = now(), upgrade_failure = '' where id = @id and upgrade_to is not null;
+update databases
+set upgrade_step = @step::text, upgrade_step_at = now(), upgrade_failure = '', cluster_epoch = cluster_epoch + 1
+where id = @id and upgrade_to is not null;
 
 -- name: EndUpgrade :exec
 update databases d

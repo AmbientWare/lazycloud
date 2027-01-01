@@ -280,7 +280,9 @@ const (
 type DatabaseDeletion struct {
 	// The backup being taken of the deleted database.
 	FinalBackupID *string `json:"final_backup_id,omitempty"`
-	// The earlier backup kept because no final backup could be taken.
+	// An earlier backup that stays until you delete it. It is the one from before
+	// an upgrade that had not ended, or the latest when no final backup could be
+	// taken.
 	KeptBackupID *string `json:"kept_backup_id,omitempty"`
 }
 

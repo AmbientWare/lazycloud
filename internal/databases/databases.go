@@ -832,16 +832,14 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 				return Deleted{}, err
 			}
 		} else {
-			before, err := d.keepBackupFromBefore(ctx, tx, c)
-			if err != nil {
+			if out.KeptBackup, err = d.keepBackupFromBefore(ctx, tx, c); err != nil {
 				return Deleted{}, err
 			}
 			backup, err := d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{
 				Volume: *c.primary.BlockVolumeID, Kind: storage.BlockVolumeSnapshotFinal,
 			})
 			switch {
-			case errors.Is(err, storage.ErrBlockVolumeNotSnapshottable) && before != nil:
-				out.KeptBackup = before
+			case errors.Is(err, storage.ErrBlockVolumeNotSnapshottable) && out.KeptBackup != nil:
 			case errors.Is(err, storage.ErrBlockVolumeNotSnapshottable):
 				if out.KeptBackup, err = d.storage.KeepLatestDatabaseBackup(ctx, tx, row.ID); err != nil {
 					return Deleted{}, err

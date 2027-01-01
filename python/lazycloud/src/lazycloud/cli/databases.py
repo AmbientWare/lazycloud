@@ -419,12 +419,12 @@ def database_delete(
     )
     client = databases_client(workspace)
     deletion = client.delete_database(_named(client, name).id, final_backup=final_backup)
-    kept = deletion.final_backup_id or deletion.kept_backup_id
+    kept = [str(b) for b in (deletion.final_backup_id, deletion.kept_backup_id) if b]
     emit_deleted(
         ctx,
         name,
         key="name",
-        notice=f"Deleted {name}." + (f" Backup {kept} is kept." if kept else ""),
+        notice=f"Deleted {name}." + "".join(f" Backup {backup} is kept." for backup in kept),
         **deletion.model_dump(mode="json"),
     )
 

@@ -472,7 +472,9 @@ func (q *Queries) ReleaseDeletedNodeVolume(ctx context.Context, id uuid.UUID) er
 }
 
 const retryUpgrade = `-- name: RetryUpgrade :exec
-update databases set upgrade_step = $1::text, upgrade_step_at = now(), upgrade_failure = '' where id = $2 and upgrade_to is not null
+update databases
+set upgrade_step = $1::text, upgrade_step_at = now(), upgrade_failure = '', cluster_epoch = cluster_epoch + 1
+where id = $2 and upgrade_to is not null
 `
 
 type RetryUpgradeParams struct {

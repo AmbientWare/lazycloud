@@ -83,7 +83,8 @@ list the database receive its URL as a secret and reach it inside the platform.
 `start` runs the database again.
 
 `delete` deletes the database, its secrets, and its disk after a question that
-`--yes` skips. Once the final backup is ready, it replaces all earlier backups.
+`--yes` skips. Once the final backup is ready, it replaces all earlier
+backups except the one from before an upgrade that had not ended.
 If the disk is lost, LazyCloud keeps the latest available backup instead.
 `--no-final-backup` deletes every backup. A cache has no disk or backup.
 

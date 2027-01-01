@@ -1051,7 +1051,9 @@ class DatabaseDeletion(APIModel):
     ] = None
     kept_backup_id: Annotated[
         str | None,
-        Field(description="The earlier backup kept because no final backup could be taken."),
+        Field(
+            description="An earlier backup that stays until you delete it. It is the one from before an upgrade that had not ended, or the latest when no final backup could be taken."
+        ),
     ] = None
 
 

@@ -120,7 +120,7 @@ limit @max_rows;
 
 -- name: RecordBlockVolumeSnapshotID :exec
 update block_volume_snapshots set ec2_snapshot_id = @ec2_snapshot_id
-where id = @id and state = 'creating' and ec2_snapshot_id is null;
+where id = @id and state in ('creating', 'deleting') and ec2_snapshot_id is null;
 
 -- name: NoteBlockVolumeSnapshotUnseen :one
 update block_volume_snapshots

@@ -109,7 +109,10 @@ func TestAnUpgradeStopsTheDatabaseBacksItUpAndServesOnTheNewVersion(t *testing.T
 		}
 	}
 
-	f.End(p.standby.engine)
+	f.settle()
+	if f.workload(p.primary.of.Workload) != control.WorkloadActive {
+		t.Fatal("the upgrade went on before the old version had put its programs on the disk")
+	}
 	f.End(p.primary.engine)
 	old := f.run(p.primary.of)
 	old.asPrimary(false, false)
@@ -128,8 +131,17 @@ func TestAnUpgradeStopsTheDatabaseBacksItUpAndServesOnTheNewVersion(t *testing.T
 		t.Fatalf("the stopped database has %d backups, want one before it is converted", n)
 	}
 	f.settle()
+	if f.get(p.db.ID).MajorVersion != int(from) {
+		t.Fatal("the disk was given to the new version while the standby still ran the old one")
+	}
+	f.End(p.standby.engine)
+	f.settle()
 	if f.get(p.db.ID).MajorVersion != int(to) || f.workload(p.primary.of.Workload) != control.WorkloadActive || f.workload(p.standby.of.Workload) != control.WorkloadStopped {
 		t.Fatalf("backed up, the database is on %d; want its primary alone started on %d", f.get(p.db.ID).MajorVersion, to)
+	}
+
+	if f.get(p.db.ID).ClusterEpoch == got.ClusterEpoch {
+		t.Fatal("the conversion got no epoch of its own, and a disk is converted once in each")
 	}
 
 	primary := f.run(p.primary.of)
@@ -257,6 +269,11 @@ func TestADatabaseThatDoesNotStartOnItsNewVersionWaitsForItsOwner(t *testing.T) 
 			if f.workload(p.standby.of.Workload) != control.WorkloadStopped {
 				t.Fatal("the standby was started before its primary serves")
 			}
+			f.run(p.primary.of).crashes()
+			f.settle()
+			if got := f.get(p.db.ID); got.Status.Reason != databases.ReasonUpgrading {
+				t.Fatalf("started again, one failed start left the database %+v, want it tried as often as before", got.Status)
+			}
 			tc.then(f, f.run(p.primary.of))
 			f.settle()
 			got, want := f.get(p.db.ID), from
@@ -301,8 +318,9 @@ func TestADatabaseDeletedBeforeItsUpgradeEndedLeavesTheBackupFromBeforeToo(t *te
 			f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
 			f.converting(n)
 			last := tc.last(f, n)
-			if _, err := f.databases.Delete(t.Context(), f.ws, db.ID, true); err != nil {
-				t.Fatal(err)
+			deleted, err := f.databases.Delete(t.Context(), f.ws, db.ID, true)
+			if err != nil || deleted.FinalBackup == nil || deleted.KeptBackup == nil {
+				t.Fatalf("the delete names %+v, %v; want both backups it keeps", deleted, err)
 			}
 			f.End(last.engine)
 			f.Passes()
@@ -321,18 +339,34 @@ func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		at   func(f *fixture, n *node)
-		// after is the container that runs when the database is stopped.
-		after func(f *fixture, n *node)
-		stuck bool
+		// at returns the container that runs when the database is stopped.
+		at func(f *fixture, n *node) *node
+		// taken is that the new version has the disk.
+		taken, unfinished bool
 	}{
-		{name: "while it waits for a machine for the old version", at: func(f *fixture, n *node) { f.End(n.engine) }},
-		{name: "while it waits for its backup", at: func(f *fixture, n *node) {
+		{name: "while it waits for a machine for the old version", at: func(f *fixture, n *node) *node {
+			f.End(n.engine)
+			return nil
+		}},
+		{name: "while it waits for its backup", at: func(f *fixture, n *node) *node {
 			f.neverTakesSnapshots()
 			f.prepared(n)
+			return nil
 		}},
-		{name: "while it waits for a machine for the new version", at: (*fixture).converting},
-		{name: "as its data is converted", at: (*fixture).converting, stuck: true, after: func(f *fixture, n *node) { f.End(f.run(n.of).engine) }},
+		{name: "while it waits for a machine for the new version", at: func(f *fixture, n *node) *node {
+			f.converting(n)
+			return nil
+		}},
+		{name: "as its data is converted", taken: true, unfinished: true, at: func(f *fixture, n *node) *node {
+			f.converting(n)
+			return f.run(n.of)
+		}},
+		{name: "as the new version begins to serve", taken: true, at: func(f *fixture, n *node) *node {
+			f.converting(n)
+			n = f.run(n.of)
+			n.asPrimary(false, false)
+			return n
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -341,18 +375,21 @@ func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 			want, to := f.older(p.db)
 			f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
 			f.End(p.standby.engine)
-			tc.at(f, p.primary)
+			running := tc.at(f, p.primary)
 			if _, err := f.databases.Stop(t.Context(), f.ws, p.db.ID); err != nil {
 				t.Fatal(err)
 			}
-			if tc.after != nil {
-				tc.after(f, p.primary)
+			f.settle()
+			if running != nil {
+				f.End(running.engine)
+			}
+			if tc.taken {
 				want = to
 			}
 			f.settle()
 			f.Passes()
 			got := f.get(p.db.ID)
-			if got.Status.Phase != databases.PhaseStopped || got.MajorVersion != int(want) || (got.UpgradeFailure != "") != tc.stuck {
+			if got.Status.Phase != databases.PhaseStopped || got.MajorVersion != int(want) || (got.UpgradeFailure != "") != tc.unfinished {
 				t.Fatalf("the database is %+v on %d with failure %q, want it stopped on %d", got.Status, got.MajorVersion, got.UpgradeFailure, want)
 			}
 			for _, b := range f.backups() {
@@ -363,14 +400,43 @@ func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 			if _, err := f.databases.Start(t.Context(), f.ws, p.db.ID); err != nil {
 				t.Fatal(err)
 			}
-			if tc.stuck {
-				return
+			if again := f.get(p.db.ID).ClusterEpoch; tc.unfinished && again <= got.ClusterEpoch {
+				t.Fatalf("started again in epoch %d, in which the disk was already converted once and is not again", again)
 			}
 			f.run(p.primary.of).asPrimary(false, false)
-			if got := f.get(p.db.ID); got.Status.Phase != databases.PhaseReady {
-				t.Fatalf("started again, the database is %+v", got.Status)
+			f.settle()
+			if got := f.get(p.db.ID); got.Status.Phase != databases.PhaseReady || got.MajorVersion != int(want) {
+				t.Fatalf("started again, the database is %+v on %d", got.Status, got.MajorVersion)
 			}
 		})
+	}
+}
+
+func TestStoppingAnUpgradeAsAWSTakesItsBackupLeavesNoneBehind(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db := f.postgres()
+	n := f.run(f.nodes(db.ID)[0])
+	n.asPrimary(false, false)
+	_, to := f.older(db)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+		switch {
+		case call.Action == "CreateSnapshot":
+			if _, err := f.databases.Stop(t.Context(), f.ws, db.ID); err != nil {
+				t.Error(err)
+			}
+		case call.Action == "DescribeSnapshots" && strings.Contains(call.Form.Encode(), "tag%3A"):
+			// EC2 lists a new snapshot's tags late.
+			return ec2fake.OK(`<DescribeSnapshotsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><snapshotSet/></DescribeSnapshotsResponse>`), true
+		}
+		return ec2fake.Reply{}, false
+	}
+	f.prepared(n)
+	f.Passes()
+	f.Passes()
+	if left := f.ec2.Snapshots(); len(left) != 0 || len(f.backups()) != 0 {
+		t.Fatalf("EC2 holds %+v and the workspace %+v, want neither", left, f.backups())
 	}
 }
 

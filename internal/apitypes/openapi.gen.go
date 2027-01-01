@@ -4130,7 +4130,7 @@ type DatabaseDeletion struct {
 	// FinalBackupId The backup being taken of the deleted database.
 	FinalBackupId *openapi_types.UUID `json:"final_backup_id,omitempty"`
 
-	// KeptBackupId The earlier backup kept because no final backup could be taken.
+	// KeptBackupId An earlier backup that stays until you delete it. It is the one from before an upgrade that had not ended, or the latest when no final backup could be taken.
 	KeptBackupId *openapi_types.UUID `json:"kept_backup_id,omitempty"`
 }
 

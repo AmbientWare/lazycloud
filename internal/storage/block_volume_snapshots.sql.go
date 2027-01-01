@@ -502,7 +502,7 @@ func (q *Queries) NoteBlockVolumeSnapshotUnseen(ctx context.Context, arg NoteBlo
 
 const recordBlockVolumeSnapshotID = `-- name: RecordBlockVolumeSnapshotID :exec
 update block_volume_snapshots set ec2_snapshot_id = $1
-where id = $2 and state = 'creating' and ec2_snapshot_id is null
+where id = $2 and state in ('creating', 'deleting') and ec2_snapshot_id is null
 `
 
 type RecordBlockVolumeSnapshotIDParams struct {

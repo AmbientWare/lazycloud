@@ -25,7 +25,7 @@ const (
 	upgradeBackUp  upgradeStep = "back_up"
 	upgradeConvert upgradeStep = "convert"
 	// upgradeFailed is a stopped database whose disk went to the new version,
-	// which did not serve. Starting it converts again.
+	// which does not serve. Starting it goes on with the upgrade.
 	upgradeFailed upgradeStep = "failed"
 )
 
@@ -138,7 +138,9 @@ func (d *Databases) backUpForUpgrade(ctx context.Context, tx pgx.Tx, q *Queries,
 func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
 	from, to, p := *c.root.UpgradeFrom, *c.root.UpgradeTo, c.primary
 	if storage.BlockVolumeState(p.VolumeState) == storage.BlockVolumeLost {
-		return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: c.root.MajorVersion, failure: ErrVolumeLost.Error(), run: true})
+		return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{
+			version: c.root.MajorVersion, failure: ErrVolumeLost.Error(), run: p.active() || c.upgradeAt(upgradeBackUp),
+		})
 	}
 	serves := p.leading() && p.Current
 	switch step := upgradeStep(*c.root.UpgradeStep); step {
@@ -159,7 +161,7 @@ func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 		case serves && err != nil:
 			return false, err
 		case serves:
-			return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: to, run: true})
+			return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: to, run: p.active()})
 		case stopped && (p.Unconverted || !p.DiskTaken):
 			return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: from})
 		case p.active() && p.Unconverted:
@@ -170,9 +172,9 @@ func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 		case p.GaveUp && !p.DiskTaken:
 			return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf("the database could not be started on %s %d", c.root.Engine, to))
 		case stopped:
-			return true, d.failUpgrade(ctx, tx, q, c, "was stopped while it moved to")
+			return true, d.failUpgrade(ctx, tx, q, c, "was stopped while it moved to %s %d. Start it to finish")
 		case p.GaveUp:
-			return true, d.failUpgrade(ctx, tx, q, c, "does not start on")
+			return true, d.failUpgrade(ctx, tx, q, c, "does not start on %s %d; its logs say why. Start it to try again")
 		}
 	default:
 		return false, fmt.Errorf("database %s is at the unknown upgrade step %q", c.root.ID, step)
@@ -221,7 +223,7 @@ func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	return true, d.runPrimary(ctx, tx, c, e)
 }
 
-func (d *Databases) failUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, what string) error {
+func (d *Databases) failUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, format string) error {
 	if err := d.stopNodes(ctx, tx, q, c); err != nil {
 		return err
 	}
@@ -235,8 +237,8 @@ func (d *Databases) failUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cl
 			backup = fmt.Sprintf(", or restore the backup of %s %d taken before the upgrade to a new database", c.root.Engine, *c.root.UpgradeFrom)
 		}
 	}
-	err := q.FailUpgrade(ctx, FailUpgradeParams{ID: c.root.ID, Step: string(upgradeFailed), Failure: fmt.Sprintf(
-		"the database %s %s %d; its logs say why. Start it to try again%s", what, c.root.Engine, *c.root.UpgradeTo, backup)})
+	err := q.FailUpgrade(ctx, FailUpgradeParams{ID: c.root.ID, Step: string(upgradeFailed),
+		Failure: "the database " + fmt.Sprintf(format, c.root.Engine, *c.root.UpgradeTo) + backup})
 	if err != nil {
 		return fmt.Errorf("record the failed upgrade of database %s: %w", c.root.ID, err)
 	}
