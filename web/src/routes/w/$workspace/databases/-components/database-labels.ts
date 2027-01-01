@@ -54,9 +54,7 @@ export function newerVersion(
   offered: Schemas["DatabaseEngineOption"][],
 ): number | undefined {
   const newest = offered.find(({ engine }) => engine === database.engine);
-  return newest && newest.major_version > database.major_version
-    ? newest.major_version
-    : undefined;
+  return newest && newest.major_version > database.major_version ? newest.major_version : undefined;
 }
 
 type SizePrices = Pick<

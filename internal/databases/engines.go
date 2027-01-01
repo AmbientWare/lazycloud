@@ -1036,7 +1036,7 @@ type engine struct {
 	upgrades bool
 }
 
-var engineImages = map[apitypes.DatabaseEngine][]string{
+var engineImages = map[apitypes.DatabaseEngine][]string{ //nolint:gochecknoglobals // A constant table; the tests add an older version before they start.
 	apitypes.Postgres: platformimages.PostgresImages(),
 	apitypes.Valkey:   platformimages.ValkeyImages(),
 }

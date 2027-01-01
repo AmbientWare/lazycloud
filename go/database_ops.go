@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -280,8 +281,11 @@ func (d database[E]) Update(ctx context.Context, change DatabaseChange) (Databas
 	request := api.UpdateDatabaseRequest{
 		Size: change.Size, HighAvailability: change.HighAvailability, Public: change.Public,
 	}
-	if change.MajorVersion != nil {
-		request.MajorVersion = new(int32(*change.MajorVersion))
+	if version := change.MajorVersion; version != nil {
+		if *version < 1 || *version > math.MaxInt32 {
+			return DatabaseInfo{}, fmt.Errorf("%d is not a major version of an engine", *version)
+		}
+		request.MajorVersion = new(int32(*version))
 	}
 	if change.Disk != nil {
 		size, err := databaseDiskGiB(*change.Disk)

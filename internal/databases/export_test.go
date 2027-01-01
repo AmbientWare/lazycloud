@@ -1,6 +1,10 @@
 package databases
 
-import "github.com/AmbientWare/lazycloud/internal/apitypes"
+import (
+	"testing"
+
+	"github.com/AmbientWare/lazycloud/internal/apitypes"
+)
 
 const (
 	UnconvertedExit = unconvertedExit
@@ -10,8 +14,10 @@ const (
 	valkeyBefore   = "ghcr.io/valkey-io/valkey:8.1@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 )
 
-// The platform offers one version of each engine until the next is out.
-func init() {
+// The platform runs one version of each engine until the next is out, and an
+// upgrade needs two.
+func TestMain(m *testing.M) {
 	engineImages[apitypes.Postgres] = append(engineImages[apitypes.Postgres], postgresBefore)
 	engineImages[apitypes.Valkey] = append(engineImages[apitypes.Valkey], valkeyBefore)
+	m.Run()
 }
