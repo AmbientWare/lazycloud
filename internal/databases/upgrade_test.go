@@ -712,6 +712,24 @@ func TestTheBackupFromBeforeAnUnfinishedUpgradeIsNotReplaced(t *testing.T) {
 	}
 }
 
+func TestARestoredDatabaseConvertsItsDiskInAnEpochTheDiskHasNotSeen(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db, n, _, to := f.behind(apitypes.Postgres)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.converting(n)
+	f.crashesUntilGivenUp(n.of)
+	f.settle()
+	tried := f.get(db.ID).ClusterEpoch
+	restored, err := f.databases.Restore(t.Context(), f.ws, databases.RestoreRequest{Backup: f.backUp(db).ID, Name: "orders-copy", Size: smallest()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.ClusterEpoch <= tried {
+		t.Fatalf("the restored database begins at epoch %d, want one after %d, in which its disk was tried", restored.ClusterEpoch, tried)
+	}
+}
+
 func TestAStartGivesTheDiskAnotherConversion(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

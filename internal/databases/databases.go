@@ -351,6 +351,10 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 			}
 			mode, volume = ModeDurable, &created
 		}
+		var firstEpoch int64
+		if p.restore != nil {
+			firstEpoch = laterThanAnyEpochOnABackup()
+		}
 		release, err := control.DeployDatabase(ctx, tx, workspace, p.engine.spec(p.name, p.size, p.durable))
 		if err != nil {
 			return err
@@ -358,7 +362,7 @@ func (d *Databases) create(ctx context.Context, workspace identity.WorkspaceID, 
 		id, err = q.InsertDatabase(ctx, InsertDatabaseParams{
 			WorkspaceID: uuid.UUID(workspace), Name: p.name, WorkloadID: uuid.UUID(release.Workload), BlockVolumeID: volume,
 			Engine: string(p.engine.name), MajorVersion: p.engine.major, Mode: string(mode), RestoredFrom: p.restore,
-			SyncState: (*string)(aloneSync(p.engine.name)),
+			SyncState: (*string)(aloneSync(p.engine.name)), FirstEpoch: firstEpoch,
 		})
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && database.IsUniqueViolation(err) && pgErr.TableName == "databases" {
 			return nameTaken(p.name)
@@ -749,6 +753,8 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 	}
 	return d.Get(ctx, workspace, id)
 }
+
+func laterThanAnyEpochOnABackup() int64 { return time.Now().Unix() }
 
 func (d *Databases) startNodes(ctx context.Context, tx pgx.Tx, c cluster) error {
 	for _, n := range c.nodes() {

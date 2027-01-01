@@ -40,16 +40,18 @@ func (d *Databases) LogSource(ctx context.Context, workspace identity.WorkspaceI
 // database.ChannelLogs.
 func (d *Databases) StreamLogs(ctx context.Context, listener *database.Listener, source LogSource, query execution.LogQuery, emit func([]execution.ContainerLogEntry) error) error {
 	var checked time.Time
+	var gone bool
 	done := func(ctx context.Context) (bool, error) {
-		if time.Since(checked) < logSourceCheck {
-			return false, nil
+		if gone || time.Since(checked) < logSourceCheck {
+			return gone, nil
 		}
 		now, err := d.LogSource(ctx, source.workspace, source.id)
 		checked = time.Now()
-		if errors.Is(err, ErrNotFound) {
-			return true, nil
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return false, err
 		}
-		return now.workload != source.workload, err
+		gone = now.workload != source.workload
+		return gone, nil
 	}
 	streams := postgresStreams{}
 	return d.execution.StreamWorkloadOutputUntil(ctx, listener, source.workload, query, done,

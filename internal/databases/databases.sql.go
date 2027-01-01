@@ -540,9 +540,9 @@ func (q *Queries) DatabasesWithSupersededBackups(ctx context.Context, arg Databa
 
 const insertDatabase = `-- name: InsertDatabase :one
 insert into databases (id, workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, restored_from,
-                       primary_id, sync_state)
+                       primary_id, sync_state, cluster_epoch)
 select fresh.id, $1, $2, $3, $4, $5, $6, $7,
-       $8, fresh.id, $9
+       $8, fresh.id, $9, $10
 from (select uuidv7() as id) fresh
 returning id
 `
@@ -557,6 +557,7 @@ type InsertDatabaseParams struct {
 	Mode          string
 	RestoredFrom  *uuid.UUID
 	SyncState     *string
+	FirstEpoch    int64
 }
 
 func (q *Queries) InsertDatabase(ctx context.Context, arg InsertDatabaseParams) (uuid.UUID, error) {
@@ -570,6 +571,7 @@ func (q *Queries) InsertDatabase(ctx context.Context, arg InsertDatabaseParams) 
 		arg.Mode,
 		arg.RestoredFrom,
 		arg.SyncState,
+		arg.FirstEpoch,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)

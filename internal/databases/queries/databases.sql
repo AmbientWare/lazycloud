@@ -6,9 +6,9 @@ select id from databases where workspace_id = @workspace_id and name = @name and
 
 -- name: InsertDatabase :one
 insert into databases (id, workspace_id, name, workload_id, block_volume_id, engine, major_version, mode, restored_from,
-                       primary_id, sync_state)
+                       primary_id, sync_state, cluster_epoch)
 select fresh.id, @workspace_id, @name, @workload_id, sqlc.narg(block_volume_id), @engine, @major_version, @mode,
-       sqlc.narg(restored_from), fresh.id, sqlc.narg(sync_state)
+       sqlc.narg(restored_from), fresh.id, sqlc.narg(sync_state), @first_epoch
 from (select uuidv7() as id) fresh
 returning id;
 
