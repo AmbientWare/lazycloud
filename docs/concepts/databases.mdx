@@ -481,7 +481,7 @@ why not when it can't.
 
 `update` changes a database that exists. A new size restarts its engine, and with
 high availability the standby moves first and then takes over, so connections drop
-once. A larger disk grows while the database runs, and a disk never shrinks. With auto
+once. A durable Valkey can't move to a size too small for the data it holds. A larger disk grows while the database runs, and a disk never shrinks. With auto
 growth a disk grows by itself as it fills, up to a limit, which suits a database
 whose data keeps growing:
 
@@ -550,7 +550,8 @@ starts empty. Postgres needs 300 MiB free on the disk, and an unlogged table can
 come back empty.
 
 `database stop` ends an upgrade that waits, for example for a machine, and leaves
-the database stopped on the version it had.
+the database stopped on the version it had. Stopped while its data is converted,
+it finishes the upgrade when you start it again.
 
 If the data cannot be converted, the database starts again on the version it had.
 An extension the new version doesn't have stops an upgrade, and so does a
@@ -622,7 +623,7 @@ to it by listing it in `databases`.
 
 A database whose secrets a deployed workload receives can't be deleted; redeploy
 the workload without it first. Deleting takes a final backup first and, once it is ready, deletes the
-database's earlier backups. `backup list` shows the final one after the database is
+database's earlier backups, except the one from before an upgrade that had not ended. `backup list` shows the final one after the database is
 gone, and it stays, and bills for the data it holds, until you delete it with
 `backup delete`. `--no-final-backup` skips it, so no backup is left. In code,
 `delete` always takes the choice, as `db.delete(final_backup=True)`. A cache has

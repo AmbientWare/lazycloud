@@ -734,6 +734,11 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}); err != nil {
 			return err
 		}
+		if !c.primary.active() || !c.primary.Serving {
+			if err := q.BeginEpoch(ctx, row.ID); err != nil {
+				return fmt.Errorf("begin an epoch of database %s: %w", row.ID, err)
+			}
+		}
 		if c.failed() {
 			return d.retryUpgrade(ctx, tx, q, c)
 		}
@@ -761,9 +766,6 @@ func (d *Databases) startNode(ctx context.Context, tx pgx.Tx, c cluster, n Clust
 	return control.SetDatabaseWorkload(ctx, tx, c.workspace(), control.WorkloadID(n.WorkloadID), control.WorkloadActive)
 }
 
-// stopNodes leaves the database committing alone, so the primary's last
-// commits wait for no stopped standby and the standby is promoted only
-// after it has caught up again.
 func (d *Databases) stopNodes(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
 	if c.sync() {
 		if err := commitSync(ctx, q, c.root, SyncSolo); err != nil {
@@ -784,7 +786,10 @@ func (d *Databases) Stop(ctx context.Context, workspace identity.WorkspaceID, id
 		if err != nil {
 			return err
 		}
-		return d.stop(ctx, tx, q, c)
+		if c.upgradeAt(upgradePrepare, upgradeBackUp) {
+			return d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: *c.root.UpgradeFrom})
+		}
+		return d.stopNodes(ctx, tx, q, c)
 	})
 	if err != nil {
 		return Database{}, err

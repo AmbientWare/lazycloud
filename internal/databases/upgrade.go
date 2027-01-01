@@ -19,17 +19,12 @@ import (
 type upgradeStep string
 
 const (
-	// upgradePrepare runs the old version once more, which copies its
-	// programs to the disk for the conversion.
 	upgradePrepare upgradeStep = "prepare"
 	upgradeBackUp  upgradeStep = "back_up"
 	upgradeConvert upgradeStep = "convert"
-	// upgradeFailed is a stopped database whose disk went to the new version,
-	// which does not serve. Starting it goes on with the upgrade.
-	upgradeFailed upgradeStep = "failed"
+	upgradeFailed  upgradeStep = "failed"
 )
 
-// The database is down while its backup is asked for.
 const upgradeBackupLimit = 15 * time.Minute
 
 func (c cluster) upgrading() bool { return c.root.UpgradeTo != nil }
@@ -53,7 +48,7 @@ func (c cluster) notUpgrading() error {
 		return &apitypes.Error{Code: apitypes.Conflict, Message: c.root.UpgradeFailure}
 	}
 	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-		"the database is moving to %s %d; try again once it has, or stop it to end the upgrade", c.root.Engine, *c.root.UpgradeTo)}
+		"the database is moving to %s %d; try again once it has, or stop it", c.root.Engine, *c.root.UpgradeTo)}
 }
 
 func (d *Databases) startUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, to int32) error {
@@ -93,7 +88,7 @@ func (d *Databases) startUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c c
 	if !prepare {
 		return d.backUpForUpgrade(ctx, tx, q, c)
 	}
-	old.upgrades = true
+	old.keepsPrograms = true
 	return d.runPrimary(ctx, tx, c, old)
 }
 
@@ -102,7 +97,7 @@ func (d *Databases) runPrimary(ctx context.Context, tx pgx.Tx, c cluster, e engi
 	if err != nil {
 		return err
 	}
-	release, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(c.primary.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
+	release, err := c.deploy(ctx, tx, c.primary, e, size)
 	if err != nil {
 		return err
 	}
@@ -182,8 +177,6 @@ func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	return false, nil
 }
 
-// An older server may start a database it does not know is being upgraded,
-// and the backup waits for a stopped one.
 func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, to int32) (bool, error) {
 	taken := true
 	if c.primary.BlockVolumeID != nil {
@@ -200,9 +193,6 @@ func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	}
 	running := false
 	for _, n := range c.nodes() {
-		if n.active() {
-			return true, d.stopNodes(ctx, tx, q, c)
-		}
 		running = running || n.Running
 	}
 	if running || !taken {
@@ -213,7 +203,7 @@ func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 		return false, err
 	}
 	if c.primary.BlockVolumeID != nil {
-		if err := d.storage.DropUntakenBlockVolumeSnapshots(ctx, tx, *c.primary.BlockVolumeID); err != nil {
+		if err := d.storage.DropUntakenDatabaseBackups(ctx, tx, c.root.ID, nil); err != nil {
 			return false, err
 		}
 	}
@@ -270,7 +260,7 @@ type upgradeEnd struct {
 
 func (d *Databases) endUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, end upgradeEnd) error {
 	if id := c.root.UpgradeBackupID; id != nil {
-		if err := d.storage.DropUntakenBlockVolumeSnapshot(ctx, tx, *id); err != nil {
+		if err := d.storage.DropUntakenDatabaseBackups(ctx, tx, c.root.ID, id); err != nil {
 			return err
 		}
 	}
@@ -302,19 +292,6 @@ func (d *Databases) endUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c clu
 	return nil
 }
 
-// stop ends an upgrade that has not given the disk to the new version. From
-// then on a container may be converting the data, so the settle loop ends it
-// once none runs.
-func (d *Databases) stop(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
-	if c.upgradeAt(upgradePrepare, upgradeBackUp) {
-		return d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: *c.root.UpgradeFrom})
-	}
-	return d.stopNodes(ctx, tx, q, c)
-}
-
-// keepBackupFromBefore makes the upgrade's backup outlive a database deleted
-// before its new version is known to serve. The disk may be half converted,
-// or hold writes that backup does not, so the disk is backed up too.
 func (d *Databases) keepBackupFromBefore(ctx context.Context, tx pgx.Tx, c cluster) (*uuid.UUID, error) {
 	id := c.root.UpgradeBackupID
 	if id == nil || !c.upgradeAt(upgradeConvert, upgradeFailed) {

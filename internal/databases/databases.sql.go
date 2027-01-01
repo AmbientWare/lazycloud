@@ -340,25 +340,23 @@ func (q *Queries) DatabasePrimary(ctx context.Context, id uuid.UUID) (DatabasePr
 	return i, err
 }
 
-const databaseRelease = `-- name: DatabaseRelease :one
-select w.active_release_id::uuid
+const databasePrimaryWorkload = `-- name: DatabasePrimaryWorkload :one
+select p.workload_id
 from databases d
 join databases p on p.id = d.primary_id
-join workloads w on w.id = p.workload_id
 where d.workspace_id = $1 and d.id = $2 and d.deleted_at is null and d.replica_of is null
-  and w.active_release_id is not null
 `
 
-type DatabaseReleaseParams struct {
+type DatabasePrimaryWorkloadParams struct {
 	WorkspaceID uuid.UUID
 	ID          uuid.UUID
 }
 
-func (q *Queries) DatabaseRelease(ctx context.Context, arg DatabaseReleaseParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, databaseRelease, arg.WorkspaceID, arg.ID)
-	var w_active_release_id uuid.UUID
-	err := row.Scan(&w_active_release_id)
-	return w_active_release_id, err
+func (q *Queries) DatabasePrimaryWorkload(ctx context.Context, arg DatabasePrimaryWorkloadParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, databasePrimaryWorkload, arg.WorkspaceID, arg.ID)
+	var workload_id uuid.UUID
+	err := row.Scan(&workload_id)
+	return workload_id, err
 }
 
 const databasesDueForBackup = `-- name: DatabasesDueForBackup :many

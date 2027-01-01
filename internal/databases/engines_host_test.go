@@ -959,7 +959,7 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	before := current
 	before.image, before.major = postgresBefore, platformimages.Major(postgresBefore)
 	preparing := before
-	preparing.upgrades = true
+	preparing.keepsPrograms = true
 	b.e = preparing
 	first, second := b.node("first"), b.node("second")
 	first.memory = "512m"
@@ -983,7 +983,7 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	upgrade := func(epoch int, standby bool) {
 		t.Helper()
 		second.stop()
-		if b.e.major != preparing.major || !b.e.upgrades {
+		if b.e.major != preparing.major || !b.e.keepsPrograms {
 			runs(preparing)
 		}
 		b.e = current
@@ -1003,7 +1003,6 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	first.mustAs(owner, "postgres", "create table kept (id serial, body text); insert into kept (body) select g::text from generate_series(1, 5000) g; create index on kept (body)")
 	first.mustAs(owner, "postgres", "create database closed")
 	first.mustAs(owner, "postgres", "alter database closed allow_connections false")
-	// A function that makes its owner a superuser wherever one runs it.
 	first.mustAs(owner, "postgres", "create function rise() returns int language plpgsql as $$ begin "+
 		"if (select rolsuper from pg_roles where rolname = current_user) then alter role "+owner+" superuser; end if; return 1; end $$; "+
 		"create function raised() returns int language sql immutable as 'select public.rise()'; "+

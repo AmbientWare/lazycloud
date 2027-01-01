@@ -54,8 +54,6 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
        (select r.memory_used_bytes from database_node_reports r where r.database_id = f.id) as memory_used_bytes,
-       -- A container is ready while it copies or converts, so execution
-       -- counts no failed start for one that ends after that.
        (f.start_failures >= @start_failure_limit::int or (
            select count(*) from containers c
            where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
@@ -156,8 +154,11 @@ update databases set upgrade_step = @step::text, upgrade_failure = @failure::tex
 
 -- name: RetryUpgrade :exec
 update databases
-set upgrade_step = @step::text, upgrade_step_at = now(), upgrade_failure = '', cluster_epoch = cluster_epoch + 1
+set upgrade_step = @step::text, upgrade_step_at = now(), upgrade_failure = ''
 where id = @id and upgrade_to is not null;
+
+-- name: BeginEpoch :exec
+update databases set cluster_epoch = cluster_epoch + 1 where id = @id and replica_of is null;
 
 -- name: EndUpgrade :exec
 update databases d

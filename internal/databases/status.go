@@ -77,9 +77,7 @@ func upgradeMessage(f DatabaseFact) string {
 	return to + "the database stops, a backup is taken and its data is converted"
 }
 
-// upgrading is false for an upgrade its owner has to act on, and once they
-// stopped it.
-func (f DatabaseFact) upgrading() bool {
+func (f DatabaseFact) upgradeGoesOn() bool {
 	if f.UpgradeStep == nil {
 		return false
 	}
@@ -94,7 +92,7 @@ func (d *Databases) settled(f DatabaseFact) (Status, bool) {
 	_, err := d.config.Images.at(apitypes.DatabaseEngine(f.Engine), f.MajorVersion)
 	unsupported := errors.Is(err, ErrNoEngineImage)
 	switch {
-	case f.upgrading() && !lost && f.VolumeFailureCode == "":
+	case f.upgradeGoesOn() && !lost && f.VolumeFailureCode == "":
 		return Status{Phase: PhaseStarting, Reason: ReasonUpgrading, Message: upgradeMessage(f)}, false
 	case !wanted && (f.ContainerID != nil || f.Draining):
 		return Status{Phase: PhaseStopping}, true
@@ -164,7 +162,7 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 				}
 			}
 			switch {
-			case f.upgrading():
+			case f.upgradeGoesOn():
 			case f.Superseded:
 				s.Reason, s.Message = ReasonResizing, "the engine restarts at its new size"
 			case f.StartFailures > 0:
@@ -177,7 +175,7 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 		if !hold.Since.IsZero() {
 			s.Since = &hold.Since
 		}
-		if f.upgrading() && hold.Kind != execution.HoldVolumeUnavailable {
+		if f.upgradeGoesOn() && hold.Kind != execution.HoldVolumeUnavailable {
 			if hold.Message != "" {
 				s.Message += "; " + hold.Message
 			}

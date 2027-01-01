@@ -77,13 +77,11 @@ where d.id = @id and d.replica_of is null and d.deleted_at is null and d.primary
   and d.cluster_epoch = @epoch and d.sync_state is not null and d.sync_state <> @sync_state::text
 returning d.cluster_epoch;
 
--- name: DatabaseRelease :one
-select w.active_release_id::uuid
+-- name: DatabasePrimaryWorkload :one
+select p.workload_id
 from databases d
 join databases p on p.id = d.primary_id
-join workloads w on w.id = p.workload_id
-where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
-  and w.active_release_id is not null;
+where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null;
 
 -- name: WorkspaceDatabaseFacts :many
 select sqlc.embed(f), sqlc.embed(p), d.resize_to, d.upgrade_failure, pub.public_id, ro.public_id as public_read_id,

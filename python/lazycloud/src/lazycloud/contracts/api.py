@@ -993,7 +993,12 @@ class UpdateDatabaseRequest(APIModel):
     model_config = ConfigDict(
         extra="forbid",
     )
-    size: Annotated[str | None, Field(description="The name of a DatabaseSize.")] = None
+    size: Annotated[
+        str | None,
+        Field(
+            description="The name of a DatabaseSize, which must hold the data of a durable Valkey."
+        ),
+    ] = None
     disk_gib: Annotated[int | None, Field(description="At least the disk's current size.")] = None
     disk_auto_grow: Annotated[
         bool | None,
@@ -1015,7 +1020,7 @@ class UpdateDatabaseRequest(APIModel):
     major_version: Annotated[
         int | None,
         Field(
-            description="A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change."
+            description="A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change, or, once its data is being converted, holds it until the next start."
         ),
     ] = None
 

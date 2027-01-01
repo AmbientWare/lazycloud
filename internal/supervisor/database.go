@@ -46,14 +46,9 @@ type engineState struct {
 	refused       []string
 }
 
-func (e engineState) withoutUse() engineState {
-	e.lagBytes, e.memoryUsed = 0, nil
-	return e
-}
-
-func (e engineState) equal(o engineState) bool {
-	return e.role == o.role && e.up == o.up && e.peerConnected == o.peerConnected && e.peerSync == o.peerSync &&
-		e.lagBytes == o.lagBytes && e.memoryUsed == o.memoryUsed && e.rebuild == o.rebuild && e.credentials == o.credentials && slices.Equal(e.refused, o.refused)
+func (e engineState) needsReport(sent engineState) bool {
+	return e.role != sent.role || e.up != sent.up || e.peerConnected != sent.peerConnected || e.peerSync != sent.peerSync ||
+		e.rebuild != sent.rebuild || e.credentials != sent.credentials || !slices.Equal(e.refused, sent.refused)
 }
 
 type databaseNode struct {
@@ -90,7 +85,7 @@ func (n *databaseNode) observe(state engineState, directive, applying *hostproto
 	}
 	state.credentials, state.refused = n.state.credentials, n.state.refused
 	n.state = state
-	if n.interrupt != nil && !state.withoutUse().equal(n.sent.withoutUse()) {
+	if n.interrupt != nil && state.needsReport(n.sent) {
 		n.interrupt()
 	}
 }
@@ -131,7 +126,7 @@ func (n *databaseNode) report(ctx context.Context) (directive *hostproto.Databas
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.interrupt = nil
-	return directive, !n.state.withoutUse().equal(n.sent.withoutUse()), err
+	return directive, n.state.needsReport(n.sent), err
 }
 
 func (n *databaseNode) receive(directive *hostproto.DatabaseNodeDirective) {

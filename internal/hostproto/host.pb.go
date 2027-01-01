@@ -4647,10 +4647,9 @@ type DatabaseNodeReport struct {
 	CredentialsFailed  []string `protobuf:"bytes,11,rep,name=credentials_failed,json=credentialsFailed,proto3" json:"credentials_failed,omitempty"`
 	VolumeUsedBytes    int64    `protobuf:"varint,12,opt,name=volume_used_bytes,json=volumeUsedBytes,proto3" json:"volume_used_bytes,omitempty"`
 	VolumeTotalBytes   int64    `protobuf:"varint,13,opt,name=volume_total_bytes,json=volumeTotalBytes,proto3" json:"volume_total_bytes,omitempty"`
-	// What an engine that keeps its data in memory holds.
-	MemoryUsedBytes *int64 `protobuf:"varint,14,opt,name=memory_used_bytes,json=memoryUsedBytes,proto3,oneof" json:"memory_used_bytes,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	MemoryUsedBytes    *int64   `protobuf:"varint,14,opt,name=memory_used_bytes,json=memoryUsedBytes,proto3,oneof" json:"memory_used_bytes,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *DatabaseNodeReport) Reset() {

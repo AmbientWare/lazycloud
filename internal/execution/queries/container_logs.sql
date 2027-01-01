@@ -12,16 +12,8 @@ with line as (
     order by line.ord
     returning container_id
 )
-select distinct c.release_id::uuid as release_id, c.workload_id::uuid as workload_id
-from inserted join containers c on c.id = inserted.container_id where c.release_id is not null;
-
--- name: ReleaseLogsAfter :many
-select l.*
-from containers c
-join container_logs l on l.container_id = c.id
-where c.release_id = @release_id::uuid and l.id > @after
-order by l.id
-limit @max_entries;
+select distinct c.workload_id::uuid as workload_id
+from inserted join containers c on c.id = inserted.container_id where c.workload_id is not null;
 
 -- name: PreviewOutputCursor :one
 select l.writer::text::bigint as writer from container_logs l
@@ -163,13 +155,3 @@ from (
 ) l
 order by l.writer, l.id
 limit 1;
-
--- name: ReleaseLogTail :one
-select coalesce(min(t.id), 0)::bigint as first
-from (
-    select l.id from containers c
-    join container_logs l on l.container_id = c.id
-    where c.release_id = @release_id::uuid
-    order by l.id desc
-    limit @tail
-) t;

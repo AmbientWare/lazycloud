@@ -11,6 +11,15 @@ import (
 	"github.com/google/uuid"
 )
 
+const beginEpoch = `-- name: BeginEpoch :exec
+update databases set cluster_epoch = cluster_epoch + 1 where id = $1 and replica_of is null
+`
+
+func (q *Queries) BeginEpoch(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, beginEpoch, id)
+	return err
+}
+
 const clusterNodes = `-- name: ClusterNodes :many
 select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, (f.id = root.primary_id)::bool as is_primary,
        f.desired_state, f.size, f.volume_state, f.volume_target_gib, f.region, f.zone,
@@ -26,8 +35,6 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
        (select r.memory_used_bytes from database_node_reports r where r.database_id = f.id) as memory_used_bytes,
-       -- A container is ready while it copies or converts, so execution
-       -- counts no failed start for one that ends after that.
        (f.start_failures >= $2::int or (
            select count(*) from containers c
            where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
@@ -473,7 +480,7 @@ func (q *Queries) ReleaseDeletedNodeVolume(ctx context.Context, id uuid.UUID) er
 
 const retryUpgrade = `-- name: RetryUpgrade :exec
 update databases
-set upgrade_step = $1::text, upgrade_step_at = now(), upgrade_failure = '', cluster_epoch = cluster_epoch + 1
+set upgrade_step = $1::text, upgrade_step_at = now(), upgrade_failure = ''
 where id = $2 and upgrade_to is not null
 `
 

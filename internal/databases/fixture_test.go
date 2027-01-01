@@ -34,6 +34,7 @@ type fixture struct {
 	secrets   *secrets.Secrets
 	databases *databases.Databases
 	execution *execution.Execution
+	compute   *compute.Compute
 	tcp       *edge.TCPAddress
 	ec2       *ec2fake.EC2
 	logger    *slog.Logger
@@ -65,6 +66,7 @@ func newFixture(t *testing.T, options ...option) *fixture {
 	exec := execution.NewExecution(f.pool)
 	f.execution, f.tcp = exec, config.Public
 	comp := compute.NewCompute(f.pool, exec, compute.Config{Fleet: databasestest.ComputeFleet()})
+	f.compute = comp
 	f.storage = storage.NewStorage(f.pool, store, comp)
 	f.Fleet = &databasestest.Fleet{T: t, Pool: f.pool, Storage: f.storage, EC2: f.ec2}
 	f.secrets = secretstest.New(t, f.pool)
@@ -133,9 +135,9 @@ func (f *fixture) cannotPay() {
 	dbtest.Exec(f.t, f.pool, `update billing_accounts set complimentary_since = null`)
 }
 
-func (f *fixture) refuseSnapshots() {
+func (f *fixture) refuseSnapshots(code string) {
 	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
-		return ec2fake.Error(http.StatusBadRequest, "IncorrectState", "refused"), call.Action == "CreateSnapshot"
+		return ec2fake.Error(http.StatusBadRequest, code, "refused"), call.Action == "CreateSnapshot"
 	}
 }
 

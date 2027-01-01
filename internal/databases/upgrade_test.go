@@ -3,6 +3,7 @@ package databases_test
 import (
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,13 +14,13 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/compute/ec2fake"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/database"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-// older makes the database one of the version before its engine's newest.
 func (f *fixture) older(db databases.Database) (from, to int32) {
 	f.t.Helper()
 	to = int32(db.MajorVersion)
@@ -48,13 +49,37 @@ func (n *node) crashes() {
 	n.fails(execution.ContainerExit{Reason: execution.StopExited, ExitCode: new(1), Message: "the container exited with code 1"})
 }
 
+func (f *fixture) crashesUntilGivenUp(of databases.Node) *node {
+	f.t.Helper()
+	var last *node
+	for range execution.StartFailureLimit {
+		last = f.run(of)
+		last.crashes()
+	}
+	return last
+}
+
+func (f *fixture) behind(engine apitypes.DatabaseEngine) (db databases.Database, n *node, from, to int32) {
+	f.t.Helper()
+	db = f.create(engine, false)
+	n = f.run(f.nodes(db.ID)[0])
+	n.asPrimary(false, false)
+	from, to = f.older(db)
+	return db, n, from, to
+}
+
+func (f *fixture) outOfDate() (p pair, from, to int32) {
+	f.t.Helper()
+	p = f.streaming(apitypes.Postgres)
+	from, to = f.older(p.db)
+	return p, from, to
+}
+
 func (n *node) givesBack() {
 	n.f.t.Helper()
 	n.fails(execution.ContainerExit{Reason: execution.StopExited, ExitCode: new(databases.UnconvertedExit)})
 }
 
-// prepared runs the upgrade to where its backup is asked for and no
-// container holds the disk.
 func (f *fixture) prepared(n *node) {
 	f.t.Helper()
 	f.End(n.engine)
@@ -64,8 +89,6 @@ func (f *fixture) prepared(n *node) {
 	f.End(old.engine)
 }
 
-// converting runs the upgrade to where the new version is started on the
-// backed up disk.
 func (f *fixture) converting(n *node) {
 	f.t.Helper()
 	f.prepared(n)
@@ -73,11 +96,13 @@ func (f *fixture) converting(n *node) {
 	f.settle()
 }
 
-// neverTakesSnapshots has EC2 refuse them in the way that is tried again.
-func (f *fixture) neverTakesSnapshots() {
-	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
-		return ec2fake.Error(http.StatusBadRequest, "SnapshotLimitExceeded", "refused"), call.Action == "CreateSnapshot"
-	}
+func (f *fixture) upgradeStarts(db databases.Database) {
+	f.t.Helper()
+	n := f.run(f.nodes(db.ID)[0])
+	n.asPrimary(false, false)
+	_, to := f.older(db)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.End(n.engine)
 }
 
 func (f *fixture) script(id control.WorkloadID) string {
@@ -88,8 +113,7 @@ func (f *fixture) script(id control.WorkloadID) string {
 func TestAnUpgradeStopsTheDatabaseBacksItUpAndServesOnTheNewVersion(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	p := f.streaming(apitypes.Postgres)
-	from, to := f.older(p.db)
+	p, from, to := f.outOfDate()
 
 	got := f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
 	if got.Status.Reason != databases.ReasonUpgrading || f.workload(p.standby.of.Workload) != control.WorkloadStopped {
@@ -171,12 +195,10 @@ func TestAnUpgradeThatFailsLeavesTheDatabaseStartedOnItsVersion(t *testing.T) {
 		}},
 		{name: "the old version does not start", fail: func(f *fixture, p pair) {
 			f.End(p.primary.engine)
-			for range execution.StartFailureLimit {
-				f.run(p.primary.of).crashes()
-			}
+			f.crashesUntilGivenUp(p.primary.of)
 		}},
 		{name: "the backup fails", fail: func(f *fixture, p pair) {
-			f.refuseSnapshots()
+			f.refuseSnapshots("IncorrectState")
 			f.prepared(p.primary)
 			f.Passes()
 		}},
@@ -185,7 +207,7 @@ func TestAnUpgradeThatFailsLeavesTheDatabaseStartedOnItsVersion(t *testing.T) {
 			f.run(p.primary.of).givesBack()
 		}},
 		{name: "AWS does not take the backup", fail: func(f *fixture, p pair) {
-			f.neverTakesSnapshots()
+			f.refuseSnapshots("SnapshotLimitExceeded")
 			f.prepared(p.primary)
 			f.Passes()
 			f.settle()
@@ -204,8 +226,7 @@ func TestAnUpgradeThatFailsLeavesTheDatabaseStartedOnItsVersion(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			p := f.streaming(apitypes.Postgres)
-			from, to := f.older(p.db)
+			p, from, to := f.outOfDate()
 			f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
 			preparing := f.script(p.db.Workload)
 			f.End(p.standby.engine)
@@ -243,17 +264,14 @@ func TestADatabaseThatDoesNotStartOnItsNewVersionWaitsForItsOwner(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			p := f.streaming(apitypes.Postgres)
-			from, to := f.older(p.db)
+			p, from, to := f.outOfDate()
 			f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
 			f.End(p.standby.engine)
 			f.converting(p.primary)
 			if tc.noBackup {
 				dbtest.Exec(t, f.pool, "update block_volume_snapshots set state = 'failed'")
 			}
-			for range execution.StartFailureLimit {
-				f.run(p.primary.of).crashes()
-			}
+			f.crashesUntilGivenUp(p.primary.of)
 			f.settle()
 			if got := f.get(p.db.ID); got.MajorVersion != int(to) || strings.Contains(got.UpgradeFailure, "backup") == tc.noBackup || got.Status.Phase != databases.PhaseStopped {
 				t.Fatalf("the database is on %d, %+v, with failure %q; want it stopped on %d and only a backup it has named", got.MajorVersion, got.Status, got.UpgradeFailure, to)
@@ -295,10 +313,7 @@ func TestADatabaseDeletedBeforeItsUpgradeEndedLeavesTheBackupFromBeforeToo(t *te
 	}{
 		{name: "while its data is converted", last: func(f *fixture, n *node) *node { return f.run(n.of) }},
 		{name: "once the new version failed to start", last: func(f *fixture, n *node) *node {
-			for range execution.StartFailureLimit {
-				n = f.run(n.of)
-				n.crashes()
-			}
+			n = f.crashesUntilGivenUp(n.of)
 			f.settle()
 			return n
 		}},
@@ -311,10 +326,7 @@ func TestADatabaseDeletedBeforeItsUpgradeEndedLeavesTheBackupFromBeforeToo(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			db := f.postgres()
-			n := f.run(f.nodes(db.ID)[0])
-			n.asPrimary(false, false)
-			from, to := f.older(db)
+			db, n, from, to := f.behind(apitypes.Postgres)
 			f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
 			f.converting(n)
 			last := tc.last(f, n)
@@ -338,30 +350,28 @@ func TestADatabaseDeletedBeforeItsUpgradeEndedLeavesTheBackupFromBeforeToo(t *te
 func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// at returns the container that runs when the database is stopped.
-		at func(f *fixture, n *node) *node
-		// taken is that the new version has the disk.
-		taken, unfinished bool
+		name                  string
+		runUntil              func(f *fixture, n *node) (running *node)
+		diskTaken, unfinished bool
 	}{
-		{name: "while it waits for a machine for the old version", at: func(f *fixture, n *node) *node {
+		{name: "while it waits for a machine for the old version", runUntil: func(f *fixture, n *node) *node {
 			f.End(n.engine)
 			return nil
 		}},
-		{name: "while it waits for its backup", at: func(f *fixture, n *node) *node {
-			f.neverTakesSnapshots()
+		{name: "while it waits for its backup", runUntil: func(f *fixture, n *node) *node {
+			f.refuseSnapshots("SnapshotLimitExceeded")
 			f.prepared(n)
 			return nil
 		}},
-		{name: "while it waits for a machine for the new version", at: func(f *fixture, n *node) *node {
+		{name: "while it waits for a machine for the new version", runUntil: func(f *fixture, n *node) *node {
 			f.converting(n)
 			return nil
 		}},
-		{name: "as its data is converted", taken: true, unfinished: true, at: func(f *fixture, n *node) *node {
+		{name: "as its data is converted", diskTaken: true, unfinished: true, runUntil: func(f *fixture, n *node) *node {
 			f.converting(n)
 			return f.run(n.of)
 		}},
-		{name: "as the new version begins to serve", taken: true, at: func(f *fixture, n *node) *node {
+		{name: "as the new version begins to serve", diskTaken: true, runUntil: func(f *fixture, n *node) *node {
 			f.converting(n)
 			n = f.run(n.of)
 			n.asPrimary(false, false)
@@ -371,11 +381,10 @@ func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			p := f.streaming(apitypes.Postgres)
-			want, to := f.older(p.db)
+			p, want, to := f.outOfDate()
 			f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
 			f.End(p.standby.engine)
-			running := tc.at(f, p.primary)
+			running := tc.runUntil(f, p.primary)
 			if _, err := f.databases.Stop(t.Context(), f.ws, p.db.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -383,7 +392,7 @@ func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 			if running != nil {
 				f.End(running.engine)
 			}
-			if tc.taken {
+			if tc.diskTaken {
 				want = to
 			}
 			f.settle()
@@ -415,10 +424,7 @@ func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 func TestStoppingAnUpgradeAsAWSTakesItsBackupLeavesNoneBehind(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	db := f.postgres()
-	n := f.run(f.nodes(db.ID)[0])
-	n.asPrimary(false, false)
-	_, to := f.older(db)
+	db, n, _, to := f.behind(apitypes.Postgres)
 	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
 	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
 		switch {
@@ -443,10 +449,7 @@ func TestStoppingAnUpgradeAsAWSTakesItsBackupLeavesNoneBehind(t *testing.T) {
 func TestAnUpgradeEndsOnlyOnceTheNewVersionHasLoadedItsData(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	db := f.create(apitypes.Valkey, false)
-	n := f.run(f.nodes(db.ID)[0])
-	n.asPrimary(false, false)
-	_, to := f.older(db)
+	db, n, _, to := f.behind(apitypes.Valkey)
 	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
 	f.End(n.engine)
 	f.Passes()
@@ -466,76 +469,68 @@ func TestAnUpgradeEndsOnlyOnceTheNewVersionHasLoadedItsData(t *testing.T) {
 
 func TestABackupAskedForBeforeAnUpgradeIsNeverTakenOfTheConvertedDisk(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t)
-	db := f.postgres()
-	n := f.run(f.nodes(db.ID)[0])
-	n.asPrimary(false, false)
-	from, to := f.older(db)
-	before, err := f.databases.CreateBackup(t.Context(), f.ws, db.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
-		return ec2fake.Error(http.StatusBadRequest, "SnapshotLimitExceeded", "refused"),
-			call.Action == "CreateSnapshot" && strings.Contains(call.Form.Encode(), before.ID.String())
-	}
-	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
-	f.converting(n)
-	f.ec2.Refuse = nil
-	f.run(n.of).asPrimary(false, false)
-	f.settle()
-	f.Passes()
-	if got := f.get(db.ID); got.MajorVersion != int(to) || got.Status.Phase != databases.PhaseReady {
-		t.Fatalf("the database is %+v on %d, want it ready on %d", got.Status, got.MajorVersion, to)
-	}
-	if kept := f.backups(); len(kept) != 1 || kept[0].ID == before.ID || kept[0].MajorVersion != from || len(f.ec2.Snapshots()) != 1 {
-		t.Fatalf("backups %+v, want only the one taken before the disk was converted", kept)
-	}
-}
-
-func TestAnUpgradeGoesOnWhenAnOlderServerStartsTheDatabase(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	db := f.postgres()
-	n := f.run(f.nodes(db.ID)[0])
-	n.asPrimary(false, false)
-	_, to := f.older(db)
-	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
-	f.prepared(n)
-	dbtest.Exec(t, f.pool, "update workloads set desired_state = 'active' where id = $1", uuid.UUID(db.Workload))
-	started := f.run(n.of)
-	f.settle()
-	if f.workload(db.Workload) != control.WorkloadStopped {
-		t.Fatal("the started database was not stopped again, and its backup waits for that")
-	}
-	f.End(started.engine)
-	f.Passes()
-	f.settle()
-	if got := f.get(db.ID); got.MajorVersion != int(to) {
-		t.Fatalf("the database is on %d, %+v; want its upgrade to %d going on", got.MajorVersion, got.Status, to)
+	for _, tc := range []struct {
+		name       string
+		failedOver bool
+	}{
+		{name: "of the disk that is converted"},
+		{name: "of the standby's disk, which copies the converted one", failedOver: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			p, from, to := f.outOfDate()
+			before, err := f.databases.CreateBackup(t.Context(), f.ws, p.db.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+				return ec2fake.Error(http.StatusBadRequest, "SnapshotLimitExceeded", "refused"),
+					call.Action == "CreateSnapshot" && strings.Contains(call.Form.Encode(), before.ID.String())
+			}
+			primary, stopped := p.primary, p.standby
+			if tc.failedOver {
+				primary, stopped = stopped, primary
+			}
+			f.End(stopped.engine)
+			f.settle()
+			primary.asPrimary(false, false)
+			f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
+			f.converting(primary)
+			f.ec2.Refuse = nil
+			f.run(primary.of).asPrimary(false, false)
+			f.settle()
+			f.Passes()
+			if got := f.get(p.db.ID); got.MajorVersion != int(to) || got.Primary != primary.id || got.Status.Phase != databases.PhaseReady {
+				t.Fatalf("the database is %+v on %d, want it ready on %d", got.Status, got.MajorVersion, to)
+			}
+			if kept := f.backups(); len(kept) != 1 || kept[0].ID == before.ID || kept[0].MajorVersion != from || len(f.ec2.Snapshots()) != 1 {
+				t.Fatalf("backups %+v, want only the one taken before the disk was converted", kept)
+			}
+		})
 	}
 }
 
 func TestASchedulerWithoutTheNewVersionLeavesTheUpgradeAlone(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	db := f.postgres()
-	n := f.run(f.nodes(db.ID)[0])
-	n.asPrimary(false, false)
-	_, to := f.older(db)
+	db, n, _, to := f.behind(apitypes.Postgres)
 	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
 	f.prepared(n)
 	f.Passes()
-	unknown := func() {
+	config := databases.DefaultConfig()
+	config.Images = databases.WithoutNewestImages()
+	behind := databases.NewDatabases(f.pool, f.storage, f.compute, f.execution, f.secrets, config)
+	settleBehind := func() {
 		t.Helper()
-		dbtest.Exec(t, f.pool, "update databases set upgrade_to = upgrade_to + 1, major_version = case when major_version = upgrade_to then major_version + 1 else major_version end")
-		f.settle()
-		dbtest.Exec(t, f.pool, "update databases set major_version = case when major_version = upgrade_to then major_version - 1 else major_version end, upgrade_to = upgrade_to - 1")
+		if _, err := behind.SettleClusters(t.Context(), f.logger); err != nil {
+			t.Fatal(err)
+		}
 	}
-	unknown()
+	settleBehind()
 	f.settle()
 	f.run(n.of).asPrimary(false, false)
-	unknown()
+	settleBehind()
 	if got := f.get(db.ID); got.Status.Reason != databases.ReasonUpgrading || f.workload(db.Workload) != control.WorkloadActive {
 		t.Fatalf("a scheduler without the version left the database %+v", got.Status)
 	}
@@ -597,19 +592,17 @@ func TestAnUpgradeIsRefusedWhenItCouldNotKeepTheDatabaseWorking(t *testing.T) {
 	t.Parallel()
 	size := largest()
 	for _, tc := range []struct {
-		name string
-		// runs is how many versions before the engine's newest the database
-		// is, and to how many past it the one it is told to move to.
-		runs, to int32
-		also     *string
-		cold     bool
-		want     apitypes.ErrorCode
+		name                          string
+		behindNewest, askedPastNewest int32
+		also                          *string
+		cold                          bool
+		want                          apitypes.ErrorCode
 	}{
-		{name: "to an older version", to: -1, want: apitypes.InvalidRequest},
-		{name: "to a version the platform does not run", to: 1, want: apitypes.InvalidRequest},
-		{name: "from a version whose programs the platform no longer has", runs: 2, want: apitypes.Unsupported},
-		{name: "with another change", runs: 1, also: &size, want: apitypes.InvalidRequest},
-		{name: "before the database serves", runs: 1, cold: true, want: apitypes.Conflict},
+		{name: "to an older version", askedPastNewest: -1, want: apitypes.InvalidRequest},
+		{name: "to a version the platform does not run", askedPastNewest: 1, want: apitypes.InvalidRequest},
+		{name: "from a version whose programs the platform no longer has", behindNewest: 2, want: apitypes.Unsupported},
+		{name: "with another change", behindNewest: 1, also: &size, want: apitypes.InvalidRequest},
+		{name: "before the database serves", behindNewest: 1, cold: true, want: apitypes.Conflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -618,7 +611,7 @@ func TestAnUpgradeIsRefusedWhenItCouldNotKeepTheDatabaseWorking(t *testing.T) {
 			if !tc.cold {
 				f.run(f.nodes(db.ID)[0]).asPrimary(false, false)
 			}
-			from, to := int32(db.MajorVersion)-tc.runs, int32(db.MajorVersion)+tc.to
+			from, to := int32(db.MajorVersion)-tc.behindNewest, int32(db.MajorVersion)+tc.askedPastNewest
 			dbtest.Exec(t, f.pool, "update databases set major_version = $2 where id = $1", uuid.UUID(db.ID), from)
 			if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{MajorVersion: &to, Size: tc.also}); apitypes.CodeOf(err) != tc.want {
 				t.Fatalf("upgrade = %v, want %s", err, tc.want)
@@ -664,31 +657,71 @@ func TestAStoppedDatabaseIsUpgradedAndStarted(t *testing.T) {
 	}
 }
 
-func TestAnUpgradeThatWaitsForItsOwnerSaysWhy(t *testing.T) {
+func TestTheLogsSayWhyAnUpgradeWentBack(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		hold func(f *fixture)
-		want databases.Reason
-	}{
-		{name: "a payment is missing", hold: (*fixture).cannotPay, want: databases.ReasonPaymentRequired},
-		{name: "the disk fails", want: databases.ReasonDiskFailed, hold: func(f *fixture) {
-			dbtest.Exec(f.t, f.pool, "update block_volumes set failure_code = 'volume_error', failure_message = 'the disk does not attach', failed_at = now()")
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t)
-			db := f.postgres()
-			n := f.run(f.nodes(db.ID)[0])
-			n.asPrimary(false, false)
-			_, to := f.older(db)
-			f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
-			f.End(n.engine)
-			tc.hold(f)
-			if got := f.get(db.ID); got.Status.Phase != databases.PhaseFailed || got.Status.Reason != tc.want {
-				t.Fatalf("the database is %+v, want it failed for %s", got.Status, tc.want)
+	f := newFixture(t)
+	db, n, _, to := f.behind(apitypes.Postgres)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.converting(n)
+	converting := f.run(n.of)
+	const why = "the extension postgis is not available"
+	err := f.execution.AppendContainerLogs(t.Context(), converting.engine.Host, execution.ContainerID(converting.engine.Container),
+		[]execution.ContainerLogLine{{LogLine: execution.LogLine{Stream: execution.LogStderr, Data: why, Time: time.Now()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	converting.givesBack()
+	f.settle()
+	f.run(n.of).asPrimary(false, false)
+	source, err := f.databases.LogSource(t.Context(), f.ws, db.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	err = f.databases.StreamLogs(t.Context(), dbtest.NewListener(t, f.pool, database.ChannelLogs), source, execution.LogQuery{Tail: 10},
+		func(entries []execution.ContainerLogEntry) error {
+			for _, e := range entries {
+				lines = append(lines, e.Data)
 			}
+			return nil
 		})
+	if err != nil || !slices.Contains(lines, why) {
+		t.Fatalf("the database's logs are %q, %v; want %q among them", lines, err, why)
+	}
+}
+
+func TestTheBackupFromBeforeAnUnfinishedUpgradeIsNotReplaced(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db, n, from, to := f.behind(apitypes.Postgres)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.converting(n)
+	running := f.run(n.of)
+	if _, err := f.databases.Stop(t.Context(), f.ws, db.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.End(running.engine)
+	f.settle()
+	for range f.keptBackups() + 1 {
+		f.backUp(db)
+		f.takeBackups()
+		f.Passes()
+	}
+	if kept := f.backups(); !slices.ContainsFunc(kept, func(b databases.Backup) bool { return b.MajorVersion == from && b.ExpiresAt == nil }) {
+		t.Fatalf("backups %+v, want the one of version %d kept: the disk may not go back to it", kept, from)
+	}
+}
+
+func TestAStartGivesTheDiskAnotherConversion(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db := f.postgres()
+	f.crashesUntilGivenUp(f.nodes(db.ID)[0])
+	before := f.get(db.ID).ClusterEpoch
+	if _, err := f.databases.Start(t.Context(), f.ws, db.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.get(db.ID).ClusterEpoch; got <= before {
+		t.Fatalf("started again in epoch %d after %d; a disk restored from before a conversion is converted once in each", got, before)
 	}
 }

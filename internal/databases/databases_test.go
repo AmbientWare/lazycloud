@@ -212,7 +212,7 @@ func TestDeleteNeverDestroysTheLastGoodBackup(t *testing.T) {
 				f.loseVolume(db)
 			}
 			if tc.refused {
-				f.refuseSnapshots()
+				f.refuseSnapshots("IncorrectState")
 			}
 			deleted, err := f.databases.Delete(t.Context(), f.ws, db.ID, tc.final)
 			if err != nil {
@@ -721,7 +721,7 @@ func TestABackupThatFailedOrIsOfAFailedDatabaseReplacesNothing(t *testing.T) {
 		run     func(t *testing.T, f *fixture, db databases.Database, earlier databases.Backup)
 	}{
 		{name: "a newer backup that failed", run: func(t *testing.T, f *fixture, db databases.Database, earlier databases.Backup) {
-			f.refuseSnapshots()
+			f.refuseSnapshots("IncorrectState")
 			if failed := f.backUp(db); failed.State != storage.BlockVolumeSnapshotFailed {
 				t.Fatalf("the refused backup is %+v, want it failed", failed)
 			}
@@ -754,7 +754,7 @@ func TestABackupThatFailedOrIsOfAFailedDatabaseReplacesNothing(t *testing.T) {
 					t.Fatal(err)
 				}
 				f.Passes()
-				f.refuseSnapshots()
+				f.refuseSnapshots("IncorrectState")
 				for range 3 {
 					if pass := f.takeBackups(); pass.Requested != 1 {
 						t.Fatalf("a database whose last backup failed was asked for %d, want a retry", pass.Requested)
@@ -848,6 +848,10 @@ select $1, w.active_release_id, w.id, 'pending', 1, 1000, 1 << 30 from workloads
 			size := largest()
 			f.update(db.ID, databases.UpdateRequest{Size: &size})
 		}, phase: databases.PhaseStarting, reason: databases.ReasonResizing},
+		{name: "its owner cannot pay for its upgrade", arrange: func(f *fixture, db databases.Database) { f.upgradeStarts(db); f.cannotPay() },
+			phase: databases.PhaseFailed, reason: databases.ReasonPaymentRequired},
+		{name: "its volume fails during its upgrade", arrange: func(f *fixture, db databases.Database) { f.upgradeStarts(db); f.failVolume(db, true) },
+			phase: databases.PhaseFailed, reason: databases.ReasonDiskFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

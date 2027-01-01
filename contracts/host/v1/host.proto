@@ -818,7 +818,6 @@ message DatabaseNodeReport {
   repeated string credentials_failed = 11;
   int64 volume_used_bytes = 12;
   int64 volume_total_bytes = 13;
-  // What an engine that keeps its data in memory holds.
   optional int64 memory_used_bytes = 14;
 }
 

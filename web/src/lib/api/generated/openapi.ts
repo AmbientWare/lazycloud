@@ -1620,14 +1620,14 @@ export interface paths {
         post?: never;
         /**
          * Delete the database, its secrets and its volume
-         * @description With a final backup the volume is kept until that backup is ready, and the database's earlier backups go only then. When no final backup can be taken, because the volume was never mounted or is lost, the latest backup is kept instead. Without one, every backup of the database expires.
+         * @description With a final backup the volume is kept until that backup is ready, and the database's earlier backups go only then, except the one from before an upgrade that had not ended. When no final backup can be taken, because the volume was never mounted or is lost, the latest backup is kept instead. Without one, every backup of the database expires.
          */
         delete: operations["deleteDatabase"];
         options?: never;
         head?: never;
         /**
-         * Change the database's size, volume, high availability or public address
-         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. High availability is turned on or off, and the public address opened or closed, while the database runs. An address opened again has a new host.
+         * Change the database's size, version, volume, high availability or public address
+         * @description A new size restarts the engine on a host of that size; a stopped database stays stopped. A volume grows while the database runs and never shrinks. High availability is turned on or off, and the public address opened or closed, while the database runs. An address opened again has a new host. A new version is set on its own and stops the database while its data is backed up and converted.
          */
         patch: operations["updateDatabase"];
         trace?: never;
@@ -1684,7 +1684,7 @@ export interface paths {
         };
         /**
          * What the database's engine wrote, one JSON ContainerLogEntry per line
-         * @description The lines of every container that ran the database at its current size. A followed stream ends when the database is deleted or changes size, and writes a blank line after 15 seconds without output.
+         * @description The lines of every container that ran the database's primary, at earlier sizes and versions too. A followed stream ends when the database is deleted or its standby takes over, and writes a blank line after 15 seconds without output.
          */
         get: operations["streamDatabaseLogs"];
         put?: never;
@@ -1709,7 +1709,7 @@ export interface paths {
         put?: never;
         /**
          * Take a backup of a durable database now
-         * @description Once ready it replaces the database's earlier backup. Refused with `conflict` while another backup of the database is being taken or before the volume was first mounted.
+         * @description Once ready it replaces the database's earlier backup. Refused with `conflict` while another backup of the database is being taken, while its version changes or before the volume was first mounted.
          */
         post: operations["createDatabaseBackup"];
         delete?: never;
@@ -5062,7 +5062,7 @@ export interface components {
             public?: boolean;
         };
         UpdateDatabaseRequest: {
-            /** @description The name of a DatabaseSize. */
+            /** @description The name of a DatabaseSize, which must hold the data of a durable Valkey. */
             size?: string;
             /**
              * Format: int32
@@ -5082,7 +5082,7 @@ export interface components {
             public?: boolean;
             /**
              * Format: int32
-             * @description A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change.
+             * @description A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change, or, once its data is being converted, holds it until the next start.
              */
             major_version?: number;
         };

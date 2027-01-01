@@ -209,12 +209,18 @@ func (e *Execution) StreamLogs(ctx context.Context, listener *database.Listener,
 // workload's task lines: each container writes its own batches, so two of
 // them commit out of id order.
 func (e *Execution) StreamWorkloadOutput(ctx context.Context, listener *database.Listener, workspace identity.WorkspaceID, workload uuid.UUID, query LogQuery, emit func([]ContainerLogEntry) error) error {
+	return e.StreamWorkloadOutputUntil(ctx, listener, workload, query, func(ctx context.Context) (bool, error) {
+		return e.logSourceFinished(ctx, workspace, LogSource{Kind: LogsOfWorkload, ID: workload})
+	}, emit)
+}
+
+// StreamWorkloadOutputUntil leaves it to the caller's finished to check that
+// the workload is the workspace's.
+func (e *Execution) StreamWorkloadOutputUntil(ctx context.Context, listener *database.Listener, workload uuid.UUID, query LogQuery, finished func(context.Context) (bool, error), emit func([]ContainerLogEntry) error) error {
 	return streamLines(ctx, listener, e.LogSettle, query, lineReader[ContainerLogEntry]{
-		channel: database.ChannelLogs,
-		key:     workload,
-		finished: func(ctx context.Context) (bool, error) {
-			return e.logSourceFinished(ctx, workspace, LogSource{Kind: LogsOfWorkload, ID: workload})
-		},
+		channel:  database.ChannelLogs,
+		key:      workload,
+		finished: finished,
 		writerOf: e.queries.OutputCursor,
 		tail: func(ctx context.Context, n int32) (logPosition, error) {
 			row, err := e.queries.WorkloadOutputTail(ctx, WorkloadOutputTailParams{WorkloadID: workload, Tail: n})

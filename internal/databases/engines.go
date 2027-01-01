@@ -364,9 +364,6 @@ adopt() {
 	sync "${converted%/*}"
 }
 
-# A conversion is tried once: a container that finds it was tried under this
-# epoch and did not finish restores the data as it was, so the old version
-# can run on it however the first container ended.
 convert() {
 	local from=$1 began=$SECONDS old=$programs/usr/lib/postgresql/$1/bin work server name names
 	trap unconverted EXIT
@@ -417,7 +414,7 @@ SQL
 }
 
 # pg_upgrade runs the old version's programs too, which the new version's
-# image does not have. The copy and the new data directory need the space.
+# image does not have.
 keep_programs() {
 	local free
 	free=$(( $(df -Pk "$mount" | awk 'NR == 2 { print $4 }') / 1024 ))
@@ -1055,22 +1052,19 @@ const valkeyPermissions = `permissions() {
 }`
 
 type engine struct {
-	name       apitypes.DatabaseEngine
-	port       int
-	major      int32
-	image      string
-	stopSignal string
-	probe      string
-	shell      string
-	status     string
-	apply      string
-	owner      string
-	// upgrades keeps the version's programs on the volume for the next one.
-	upgrades bool
+	name          apitypes.DatabaseEngine
+	port          int
+	major         int32
+	image         string
+	stopSignal    string
+	probe         string
+	shell         string
+	status        string
+	apply         string
+	owner         string
+	keepsPrograms bool
 }
 
-// EngineImages pins each engine's images by major version, the one new
-// databases run first.
 type EngineImages map[apitypes.DatabaseEngine][]string
 
 func pinnedImages() EngineImages {
@@ -1173,7 +1167,7 @@ func (e engine) runtime(port int, engineUID uint32) Runtime {
 
 func (e engine) start(durable bool) []string {
 	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port), "@MAJOR@", strconv.Itoa(int(e.major)), "@UNCONVERTED@", strconv.Itoa(unconvertedExit), "@UPGRADES@", "0"}
-	if e.upgrades {
+	if e.keepsPrograms {
 		replace[len(replace)-1] = "1"
 	}
 	if e.name == apitypes.Postgres {

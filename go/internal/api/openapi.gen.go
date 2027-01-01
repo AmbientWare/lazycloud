@@ -6378,13 +6378,13 @@ type UpdateDatabaseRequest struct {
 	// HighAvailability True adds a standby in another availability zone; false removes it.
 	HighAvailability *bool `json:"high_availability,omitempty"`
 
-	// MajorVersion A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change.
+	// MajorVersion A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change, or, once its data is being converted, holds it until the next start.
 	MajorVersion *int32 `json:"major_version,omitempty"`
 
 	// Public Open or close the address on the internet.
 	Public *bool `json:"public,omitempty"`
 
-	// Size The name of a DatabaseSize.
+	// Size The name of a DatabaseSize, which must hold the data of a durable Valkey.
 	Size *string `json:"size,omitempty"`
 }
 

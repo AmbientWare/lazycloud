@@ -463,12 +463,16 @@ func (d *Databases) resize(ctx context.Context, tx pgx.Tx, q *Queries, c cluster
 	return true, nil
 }
 
+func (c cluster) deploy(ctx context.Context, tx pgx.Tx, n ClusterNodesRow, e engine, size billing.DatabaseSize) (control.DatabaseRelease, error) {
+	return control.DeployDatabase(ctx, tx, c.workspace(), e.spec(n.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
+}
+
 func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow, size billing.DatabaseSize) error {
 	e, err := d.runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {
 		return err
 	}
-	release, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(n.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
+	release, err := c.deploy(ctx, tx, n, e, size)
 	if err != nil {
 		return err
 	}

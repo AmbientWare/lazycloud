@@ -112,27 +112,20 @@ func (q *Queries) DeleteBlockVolumeSnapshotRow(ctx context.Context, id uuid.UUID
 	return err
 }
 
-const dropUntakenBlockVolumeSnapshot = `-- name: DropUntakenBlockVolumeSnapshot :execrows
+const dropUntakenDatabaseBackups = `-- name: DropUntakenDatabaseBackups :many
 update block_volume_snapshots set state = 'deleting', expires_at = now()
-where id = $1 and state = 'creating' and ec2_snapshot_id is null
-`
-
-func (q *Queries) DropUntakenBlockVolumeSnapshot(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, dropUntakenBlockVolumeSnapshot, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const dropUntakenBlockVolumeSnapshotsOf = `-- name: DropUntakenBlockVolumeSnapshotsOf :many
-update block_volume_snapshots set state = 'deleting', expires_at = now()
-where block_volume_id = $1 and state = 'creating' and ec2_snapshot_id is null
+where database_id = $1 and ($2::uuid is null or id = $2::uuid)
+  and state = 'creating' and ec2_snapshot_id is null
 returning id
 `
 
-func (q *Queries) DropUntakenBlockVolumeSnapshotsOf(ctx context.Context, blockVolumeID *uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, dropUntakenBlockVolumeSnapshotsOf, blockVolumeID)
+type DropUntakenDatabaseBackupsParams struct {
+	DatabaseID uuid.UUID
+	ID         *uuid.UUID
+}
+
+func (q *Queries) DropUntakenDatabaseBackups(ctx context.Context, arg DropUntakenDatabaseBackupsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, dropUntakenDatabaseBackups, arg.DatabaseID, arg.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +227,7 @@ const expireSupersededBackups = `-- name: ExpireSupersededBackups :execrows
 update block_volume_snapshots s set expires_at = now()
 where s.database_id = any($1::uuid[])
   and s.kind <> 'final' and s.state in ('ready', 'failed') and s.expires_at is null
+  and not exists (select 1 from databases d where d.upgrade_backup_id = s.id)
   and (select count(*) from block_volume_snapshots newer
        where newer.database_id = s.database_id and newer.kind <> 'final' and newer.state = 'ready'
          and newer.expires_at is null and newer.id > s.id)

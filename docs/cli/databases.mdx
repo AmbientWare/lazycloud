@@ -52,7 +52,8 @@ TLS and its password.
 
 `update` changes a database that exists:
 
-- `--size` restarts the engine at the new size.
+- `--size` restarts the engine at the new size. A durable Valkey needs one that holds
+  its data.
 - `--disk` grows the disk while the database runs. A disk never shrinks.
 - `--disk-limit 200Gi` lets the disk grow by itself as it fills, never past that size, and
   `--no-auto-grow` stops that.

@@ -81,7 +81,7 @@ type Config struct {
 func Channels() []database.Channel {
 	return []database.Channel{
 		database.ChannelTask, database.ChannelTaskFinished, database.ChannelLogs, database.ChannelClaim, database.ChannelContainerOp,
-		database.ChannelImageBuild, database.ChannelImageBuildLog, execution.ChannelContainerLog, storage.ChannelQueue,
+		database.ChannelImageBuild, database.ChannelImageBuildLog, storage.ChannelQueue,
 		identity.ChannelAccess,
 	}
 }
