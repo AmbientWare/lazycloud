@@ -121,6 +121,7 @@ func (d *Databases) cluster(ctx context.Context, q *Queries, root LockDatabaseRo
 	rows, err := q.ClusterNodes(ctx, ClusterNodesParams{
 		ID: root.ID, ReadAlias: readAlias(root.Name), SilentSeconds: compute.SilentAfter.Seconds(),
 		HeartbeatSeconds: compute.ServerHeartbeatFresh.Seconds(), ServingSeconds: compute.HostsReconnected.Seconds(),
+		UnconvertedExit: unconvertedExit,
 	})
 	if err != nil {
 		return cluster{}, fmt.Errorf("read the nodes of database %s: %w", root.ID, err)
@@ -228,6 +229,9 @@ func (c cluster) resizeNext() (next *ClusterNodesRow, done bool) {
 }
 
 func (c cluster) due() bool {
+	if c.root.UpgradeTo != nil {
+		return true
+	}
 	if c.root.ResizeTo != nil {
 		if next, done := c.resizeNext(); next != nil || done {
 			return true
@@ -302,9 +306,13 @@ func (d *Databases) settleIfDue(ctx context.Context, root LockDatabaseRow) (wait
 	}
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
-		for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){
+		steps := []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){
 			d.replaceStandby, d.placeStandby, d.leaveSpot, d.returnToSpot, d.failOver, d.resize,
-		} {
+		}
+		if root.UpgradeTo != nil {
+			steps = []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){d.upgrade}
+		}
+		for _, step := range steps {
 			root, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: root.WorkspaceID, ID: root.ID})
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil

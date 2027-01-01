@@ -705,6 +705,7 @@ const (
 	DatabaseBackupKindFinal     DatabaseBackupKind = "final"
 	DatabaseBackupKindManual    DatabaseBackupKind = "manual"
 	DatabaseBackupKindScheduled DatabaseBackupKind = "scheduled"
+	DatabaseBackupKindUpgrade   DatabaseBackupKind = "upgrade"
 )
 
 // Valid indicates whether the value is a known member of the DatabaseBackupKind enum.
@@ -715,6 +716,8 @@ func (e DatabaseBackupKind) Valid() bool {
 	case DatabaseBackupKindManual:
 		return true
 	case DatabaseBackupKindScheduled:
+		return true
+	case DatabaseBackupKindUpgrade:
 		return true
 	default:
 		return false
@@ -909,6 +912,7 @@ const (
 	DatabaseStartFailed                  DatabaseStatusReason = "start_failed"
 	DatabaseWaitingForDisk               DatabaseStatusReason = "waiting_for_disk"
 	DatabaseWaitingForHost               DatabaseStatusReason = "waiting_for_host"
+	Upgrading                            DatabaseStatusReason = "upgrading"
 )
 
 // Valid indicates whether the value is a known member of the DatabaseStatusReason enum.
@@ -937,6 +941,8 @@ func (e DatabaseStatusReason) Valid() bool {
 	case DatabaseWaitingForDisk:
 		return true
 	case DatabaseWaitingForHost:
+		return true
+	case Upgrading:
 		return true
 	default:
 		return false
@@ -4012,6 +4018,9 @@ type Database struct {
 	// SyncState Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
+	// UpgradeFailure Why the last change of major_version did not happen. Gone once another starts.
+	UpgradeFailure *string `json:"upgrade_failure,omitempty"`
+
 	// WorkloadID The workload that runs the engine.
 	WorkloadID string `json:"workload_id"`
 }
@@ -4028,7 +4037,7 @@ type DatabaseBackup struct {
 	ExpiresAt    *time.Time     `json:"expires_at,omitempty"`
 	ID           string         `json:"id"`
 
-	// Kind final: taken when its database was deleted.
+	// Kind upgrade: taken before its database changed version. final: taken when its database was deleted.
 	Kind         DatabaseBackupKind `json:"kind"`
 	MajorVersion int                `json:"major_version"`
 
@@ -4037,7 +4046,7 @@ type DatabaseBackup struct {
 	State     DatabaseBackupState `json:"state"`
 }
 
-// DatabaseBackupKind final: taken when its database was deleted.
+// DatabaseBackupKind upgrade: taken before its database changed version. final: taken when its database was deleted.
 type DatabaseBackupKind string
 
 // DatabaseBackupPage defines model for DatabaseBackupPage.
@@ -6368,6 +6377,9 @@ type UpdateDatabaseRequest struct {
 
 	// HighAvailability True adds a standby in another availability zone; false removes it.
 	HighAvailability *bool `json:"high_availability,omitempty"`
+
+	// MajorVersion A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts.
+	MajorVersion *int32 `json:"major_version,omitempty"`
 
 	// Public Open or close the address on the internet.
 	Public *bool `json:"public,omitempty"`

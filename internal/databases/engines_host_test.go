@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/hostproto"
+	"github.com/AmbientWare/lazycloud/internal/platformimages"
 	"github.com/AmbientWare/lazycloud/internal/testkit"
 )
 
@@ -184,7 +185,7 @@ func (n *engineNode) direct(role string, epoch int, primary *engineNode, standby
 	n.role, n.epoch, n.primary, n.standby = role, epoch, primary, standby
 }
 
-func (n *engineNode) run() {
+func (n *engineNode) launch() {
 	t := n.b.t
 	t.Helper()
 	n.stop()
@@ -208,6 +209,11 @@ func (n *engineNode) run() {
 	args = append(append(args, envFlags(n.env())...), "-v", secrets+":/run/lazycloud-secrets:ro", "--entrypoint", "sh", n.b.e.image,
 		"-c", `exec "$0" -c "$1" < /run/lazycloud-secrets`, command[0], command[2])
 	testkit.MustDocker(n.b.t, args...)
+}
+
+func (n *engineNode) run() {
+	n.b.t.Helper()
+	n.launch()
 	n.await("the engine to listen", func() error {
 		if out, err := n.root("grep -q ':" + strings.ToUpper(strconv.FormatInt(int64(n.b.e.port), 16)) + " ' /proc/net/tcp"); err != nil {
 			return fmt.Errorf("%w: %s", err, out)
@@ -946,4 +952,92 @@ func TestAValkeyCacheStandbyHoldingDataTakesAFullCopyLargerThanItsTmp(t *testing
 	if out, err := first.cli(engineUser, b.password, "info", "stats"); err != nil || !strings.Contains(out, "sync_full:1") {
 		t.Errorf("the primary sent no full copy: %v: %s", err, out)
 	}
+}
+
+// postgresBefore is the major version before the one the platform runs.
+const postgresBefore = "docker.io/library/postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"
+
+func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T) {
+	b := newEngineBox(t, apitypes.Postgres)
+	current := b.e
+	before := current
+	before.image, before.major = postgresBefore, platformimages.Major(postgresBefore)
+	b.e = before
+	first, second := b.node("first"), b.node("second")
+	first.memory = "512m"
+	first.direct("primary", 1, nil, true)
+	first.run()
+	first.mustApply()
+	second.direct("standby", 1, first, false)
+	second.run()
+	second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+	owner := b.credentials[0].name
+	major := func(n *engineNode) string { return n.platformSQL("lazycloud", "show server_version_num")[:2] }
+	upgrade := func(standby bool) {
+		first.stop()
+		second.stop()
+		b.e = current
+		first.direct("primary", 1, nil, standby)
+		first.launch()
+	}
+	runs := func() {
+		first.stop()
+		first.run()
+		first.mustApply()
+	}
+
+	first.mustAs(owner, "postgres", "create table kept (id serial, body text); insert into kept (body) select g::text from generate_series(1, 5000) g; create index on kept (body)")
+	first.mustAs(owner, "postgres", "create database closed")
+	first.mustAs(owner, "postgres", "alter database closed allow_connections false")
+	for _, setting := range []string{"default_transaction_read_only = on", "statement_timeout = 1", "search_path = nowhere"} {
+		first.mustAs(owner, "template1", "alter database postgres set "+setting)
+	}
+	holds := func(n *engineNode) {
+		t.Helper()
+		if out := n.mustAs(owner, "postgres", "set statement_timeout = 0; select count(*), max(id) from public.kept"); !strings.HasSuffix(out, "5000|5000") {
+			t.Fatalf("%s holds %q of the 5000 rows", n.name, out)
+		}
+		if out := n.platformSQL("lazycloud", "select datname from pg_database where not datallowconn order by 1"); out != "closed\ntemplate0" {
+			t.Errorf("%s refuses connections to %q, want closed and template0 as before", n.name, out)
+		}
+	}
+
+	phase(t, "a database the next version cannot take runs on as it was", func() {
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; create table public.refused (kind regproc); commit")
+		upgrade(false)
+		if code := testkit.MustDocker(t, "wait", first.name); code != strconv.Itoa(unconvertedExit) {
+			logs, _ := testkit.Docker(t, "logs", first.name)
+			t.Fatalf("the command exited %s, want %d: %s", code, unconvertedExit, logs)
+		}
+		if logs, _ := testkit.Docker(t, "logs", first.name); !strings.Contains(logs, "refused.kind") {
+			t.Errorf("the log does not name the table that stops the upgrade: %s", logs)
+		}
+		b.e = before
+		runs()
+		if now := major(first); now != strconv.Itoa(int(before.major)) {
+			t.Fatalf("the database runs Postgres %s, want %d", now, before.major)
+		}
+		holds(first)
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; drop table public.refused; commit")
+	})
+
+	phase(t, "an upgrade cut off midway starts over and keeps the data", func() {
+		upgrade(true)
+		first.await("the conversion under way", func() error {
+			_, err := first.root("test -s " + VolumeMount + "/next/PG_VERSION")
+			return err
+		})
+		testkit.MustDocker(t, "kill", first.name)
+		runs()
+		if now := major(first); now != strconv.Itoa(int(current.major)) {
+			t.Fatalf("the database runs Postgres %s, want %d", now, current.major)
+		}
+		holds(first)
+	})
+
+	phase(t, "the standby copies the converted primary", func() {
+		second.run()
+		second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+		holds(second)
+	})
 }

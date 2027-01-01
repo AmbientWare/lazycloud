@@ -134,6 +134,8 @@ type Database struct {
 	Public                     bool
 	PublicHost, PublicReadHost *string
 	PublicPort                 *int
+	// UpgradeFailure is why the last change of MajorVersion did not happen.
+	UpgradeFailure string
 }
 
 type Page struct {
@@ -168,6 +170,7 @@ type UpdateRequest struct {
 	VolumeAutoGrowLimitGiB *int32
 	HighAvailability       *bool
 	Public                 *bool
+	MajorVersion           *int32
 }
 
 type Deleted struct {
@@ -474,6 +477,7 @@ func (d *Databases) view(f DatabaseFactsRow, status Status) (Database, error) {
 		ID: ID(root.ID), Workspace: identity.WorkspaceID(root.WorkspaceID), Name: root.Name, Engine: e.name,
 		MajorVersion: int(root.MajorVersion), Mode: Mode(root.Mode), Size: primary.Size, Workload: control.WorkloadID(primary.WorkloadID),
 		Container: (*execution.ContainerID)(primary.ContainerID), Status: status, RestoredFrom: root.RestoredFrom, CreatedAt: root.CreatedAt,
+		UpgradeFailure: f.UpgradeFailure,
 	}
 	if f.ResizeTo != nil {
 		out.Size = *f.ResizeTo
@@ -560,6 +564,15 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	}
 	if storage.BlockVolumeState(c.primary.VolumeState) == storage.BlockVolumeLost {
 		return ErrVolumeLost
+	}
+	if err := c.notUpgrading(); err != nil {
+		return err
+	}
+	if to := req.MajorVersion; to != nil {
+		if req != (UpdateRequest{MajorVersion: to}) {
+			return apitypes.Invalid("change a database's version on its own, without another change")
+		}
+		return d.startUpgrade(ctx, tx, q, c, *to)
 	}
 	running := c.primary.Size
 	if row.ResizeTo != nil {
@@ -693,21 +706,16 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 		if err != nil {
 			return err
 		}
+		if err := c.notUpgrading(); err != nil {
+			return err
+		}
 		if storage.BlockVolumeState(c.primary.VolumeState) == storage.BlockVolumeLost {
 			return ErrVolumeLost
 		}
 		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}); err != nil {
 			return err
 		}
-		for _, n := range c.nodes() {
-			if n.Replica && !n.Placed {
-				continue
-			}
-			if err := control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(n.WorkloadID), control.WorkloadActive); err != nil {
-				return err
-			}
-		}
-		return nil
+		return d.startNodes(ctx, tx, c)
 	})
 	if err != nil {
 		return Database{}, err
@@ -715,26 +723,45 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 	return d.Get(ctx, workspace, id)
 }
 
-// Stop's transaction leaves the database committing alone, so the
-// primary's last commits wait for no stopped standby and the standby is
-// promoted only after it has caught up again.
+func (d *Databases) startNodes(ctx context.Context, tx pgx.Tx, c cluster) error {
+	for _, n := range c.nodes() {
+		if n.Replica && !n.Placed {
+			continue
+		}
+		if err := control.SetDatabaseWorkload(ctx, tx, c.workspace(), control.WorkloadID(n.WorkloadID), control.WorkloadActive); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stopNodes leaves the database committing alone, so the primary's last
+// commits wait for no stopped standby and the standby is promoted only
+// after it has caught up again.
+func (d *Databases) stopNodes(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
+	if c.sync() {
+		if err := commitSync(ctx, q, c.root, SyncSolo); err != nil {
+			return err
+		}
+	}
+	for _, n := range slices.Backward(c.nodes()) {
+		if err := control.SetDatabaseWorkload(ctx, tx, c.workspace(), control.WorkloadID(n.WorkloadID), control.WorkloadStopped); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (d *Databases) Stop(ctx context.Context, workspace identity.WorkspaceID, id ID) (Database, error) {
 	err := d.change(ctx, workspace, id, "stop", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
 		c, err := d.cluster(ctx, q, row)
 		if err != nil {
 			return err
 		}
-		if c.sync() {
-			if err := commitSync(ctx, q, row, SyncSolo); err != nil {
-				return err
-			}
+		if err := c.notUpgrading(); err != nil {
+			return err
 		}
-		for _, n := range slices.Backward(c.nodes()) {
-			if err := control.SetDatabaseWorkload(ctx, tx, workspace, control.WorkloadID(n.WorkloadID), control.WorkloadStopped); err != nil {
-				return err
-			}
-		}
-		return nil
+		return d.stopNodes(ctx, tx, q, c)
 	})
 	if err != nil {
 		return Database{}, err

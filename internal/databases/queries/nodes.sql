@@ -51,6 +51,10 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
+       f.start_failures,
+       exists (select 1 from containers c
+               where c.workload_id = f.workload_id and c.exit_code = @unconverted_exit::int
+                 and c.created_at > root.upgrade_started_at)::bool as unconverted,
        coalesce(h.market = 'spot', false)::bool as on_spot,
        exists (select 1 from hosts s
                where s.id = serving.spot_host_id and s.market = 'spot' and s.state = 'online' and s.phase = 'ready')::bool as spot_ready,
@@ -79,10 +83,10 @@ order by f.replica_of nulls first, f.id;
 
 -- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > @after
-  and (d.high_availability or d.resize_to is not null)
+  and (d.high_availability or d.resize_to is not null or d.upgrade_to is not null)
 order by d.id
 limit @max_rows;
 
@@ -114,3 +118,23 @@ where (d.id = @root and o.id = @replica) or (d.id = @replica and o.id = @root);
 
 -- name: SetNodeVolume :exec
 update databases set block_volume_id = sqlc.narg(block_volume_id) where id = @id;
+
+-- name: StartUpgrade :exec
+update databases
+set upgrade_from = major_version, upgrade_to = @upgrade_to::int, upgrade_started_at = now(), upgrade_backup_id = sqlc.narg(backup_id), upgrade_failure = ''
+where id = @id and replica_of is null and upgrade_to is null;
+
+-- name: UpgradeBackup :one
+select (s.ec2_snapshot_id is not null and s.state in ('creating', 'ready'))::bool as taken,
+       (s.state in ('failed', 'deleting'))::bool as failed
+from databases d
+join block_volume_snapshots s on s.id = d.upgrade_backup_id
+where d.id = @id;
+
+-- name: SetMajorVersion :exec
+update databases set major_version = @major_version where coalesce(replica_of, id) = @id::uuid and deleted_at is null;
+
+-- name: EndUpgrade :exec
+update databases
+set upgrade_from = null, upgrade_to = null, upgrade_started_at = null, upgrade_backup_id = null, upgrade_failure = @failure
+where id = @id and replica_of is null;

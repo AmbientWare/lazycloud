@@ -43,6 +43,7 @@ const (
 	ReasonContainerLimit    Reason = "container_limit"
 	ReasonResizing          Reason = "resizing"
 	ReasonEngineUnsupported Reason = "engine_unsupported"
+	ReasonUpgrading         Reason = "upgrading"
 )
 
 type Status struct {
@@ -72,6 +73,9 @@ func settled(f DatabaseFact) (Status, bool) {
 	_, err := engineAt(apitypes.DatabaseEngine(f.Engine), f.MajorVersion)
 	unsupported := errors.Is(err, ErrNoEngineImage)
 	switch {
+	case f.UpgradeTo != nil && !lost && f.StartFailures < execution.StartFailureLimit:
+		return Status{Phase: PhaseStarting, Reason: ReasonUpgrading, Message: fmt.Sprintf(
+			"moving to %s %d: the database stops, a backup is taken and its data is converted", f.Engine, *f.UpgradeTo)}, true
 	case !wanted && (f.ContainerID != nil || f.Draining):
 		return Status{Phase: PhaseStopping}, true
 	case !wanted:

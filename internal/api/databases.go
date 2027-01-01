@@ -105,7 +105,7 @@ func (s *server) UpdateDatabase(ctx context.Context, req UpdateDatabaseRequestOb
 	db, err := s.owners.Databases.Update(ctx, ws.ID, databases.ID(req.Database), databases.UpdateRequest{
 		Size: req.Body.Size, VolumeGiB: req.Body.DiskGib,
 		VolumeAutoGrow: req.Body.DiskAutoGrow, VolumeAutoGrowLimitGiB: req.Body.DiskAutoGrowLimitGib,
-		HighAvailability: req.Body.HighAvailability, Public: req.Body.Public,
+		HighAvailability: req.Body.HighAvailability, Public: req.Body.Public, MajorVersion: req.Body.MajorVersion,
 	})
 	if err != nil {
 		return nil, err
@@ -251,6 +251,7 @@ func databaseOut(db databases.Database) apitypes.Database {
 		RestoredFrom: db.RestoredFrom, WorkloadId: uuid.UUID(db.Workload), ContainerId: (*uuid.UUID)(db.Container), CreatedAt: db.CreatedAt,
 		HighAvailability: db.HighAvailability,
 		Public:           &db.Public, PublicHost: db.PublicHost, PublicPort: db.PublicPort, PublicReadHost: db.PublicReadHost,
+		UpgradeFailure: pick.NilIfZero(db.UpgradeFailure),
 	}
 	if db.HighAvailability {
 		out.SyncState = (*apitypes.DatabaseSyncState)(db.SyncState)

@@ -58,4 +58,5 @@ type DatabaseFact struct {
 	ClusterEpoch         int64
 	Region               *string
 	Zone                 *string
+	UpgradeTo            *int32
 }

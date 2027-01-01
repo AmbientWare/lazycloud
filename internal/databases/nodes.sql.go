@@ -24,13 +24,17 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
+       f.start_failures,
+       exists (select 1 from containers c
+               where c.workload_id = f.workload_id and c.exit_code = $2::int
+                 and c.created_at > root.upgrade_started_at)::bool as unconverted,
        coalesce(h.market = 'spot', false)::bool as on_spot,
        exists (select 1 from hosts s
                where s.id = serving.spot_host_id and s.market = 'spot' and s.state = 'online' and s.phase = 'ready')::bool as spot_ready,
-       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $2::float8)
-                and host_silence_counts_at($3::float8, $4::float8) < now(), false)::bool as host_silent,
-       coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => $2::float8),
-                                                     host_silence_counts_at($3::float8, $4::float8)) - now()), 0),
+       coalesce(h.state = 'online' and h.last_seen_at < now() - make_interval(secs => $3::float8)
+                and host_silence_counts_at($4::float8, $5::float8) < now(), false)::bool as host_silent,
+       coalesce(greatest(extract(epoch from greatest(h.last_seen_at + make_interval(secs => $3::float8),
+                                                     host_silence_counts_at($4::float8, $5::float8)) - now()), 0),
                 0)::float8 as silent_in_seconds,
        coalesce(rep.role, '')::text as reported_role,
        coalesce(rep.peer_connected, false)::bool as peer_connected,
@@ -47,12 +51,13 @@ left join lateral (
 ) serving on true
 left join hosts h on h.id = serving.host_id
 left join database_node_reports rep on rep.database_id = f.id and rep.container_id = serving.id
-where root.id = $5 and root.replica_of is null and root.deleted_at is null
+where root.id = $6 and root.replica_of is null and root.deleted_at is null
 order by f.replica_of nulls first, f.id
 `
 
 type ClusterNodesParams struct {
 	ReadAlias        string
+	UnconvertedExit  int32
 	SilentSeconds    float64
 	HeartbeatSeconds float64
 	ServingSeconds   float64
@@ -79,6 +84,8 @@ type ClusterNodesRow struct {
 	Serving          bool
 	Current          bool
 	ServingReleaseID *uuid.UUID
+	StartFailures    int32
+	Unconverted      bool
 	OnSpot           bool
 	SpotReady        bool
 	HostSilent       bool
@@ -92,6 +99,7 @@ type ClusterNodesRow struct {
 func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]ClusterNodesRow, error) {
 	rows, err := q.db.Query(ctx, clusterNodes,
 		arg.ReadAlias,
+		arg.UnconvertedExit,
 		arg.SilentSeconds,
 		arg.HeartbeatSeconds,
 		arg.ServingSeconds,
@@ -124,6 +132,8 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 			&i.Serving,
 			&i.Current,
 			&i.ServingReleaseID,
+			&i.StartFailures,
+			&i.Unconverted,
 			&i.OnSpot,
 			&i.SpotReady,
 			&i.HostSilent,
@@ -145,10 +155,10 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 
 const clusters = `-- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > $1
-  and (d.high_availability or d.resize_to is not null)
+  and (d.high_availability or d.resize_to is not null or d.upgrade_to is not null)
 order by d.id
 limit $2
 `
@@ -172,6 +182,9 @@ type ClustersRow struct {
 	SyncState        *string
 	ClusterEpoch     int64
 	ResizeTo         *string
+	UpgradeFrom      *int32
+	UpgradeTo        *int32
+	UpgradeBackupID  *uuid.UUID
 }
 
 func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersRow, error) {
@@ -197,6 +210,9 @@ func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersR
 			&i.SyncState,
 			&i.ClusterEpoch,
 			&i.ResizeTo,
+			&i.UpgradeFrom,
+			&i.UpgradeTo,
+			&i.UpgradeBackupID,
 		); err != nil {
 			return nil, err
 		}
@@ -266,6 +282,22 @@ where n.id = r.database_id and coalesce(n.replica_of, n.id) = $1::uuid
 
 func (q *Queries) DeleteNodeReports(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteNodeReports, id)
+	return err
+}
+
+const endUpgrade = `-- name: EndUpgrade :exec
+update databases
+set upgrade_from = null, upgrade_to = null, upgrade_started_at = null, upgrade_backup_id = null, upgrade_failure = $1
+where id = $2 and replica_of is null
+`
+
+type EndUpgradeParams struct {
+	Failure string
+	ID      uuid.UUID
+}
+
+func (q *Queries) EndUpgrade(ctx context.Context, arg EndUpgradeParams) error {
+	_, err := q.db.Exec(ctx, endUpgrade, arg.Failure, arg.ID)
 	return err
 }
 
@@ -392,6 +424,20 @@ func (q *Queries) SetHighAvailability(ctx context.Context, arg SetHighAvailabili
 	return err
 }
 
+const setMajorVersion = `-- name: SetMajorVersion :exec
+update databases set major_version = $1 where coalesce(replica_of, id) = $2::uuid and deleted_at is null
+`
+
+type SetMajorVersionParams struct {
+	MajorVersion int32
+	ID           uuid.UUID
+}
+
+func (q *Queries) SetMajorVersion(ctx context.Context, arg SetMajorVersionParams) error {
+	_, err := q.db.Exec(ctx, setMajorVersion, arg.MajorVersion, arg.ID)
+	return err
+}
+
 const setNodeVolume = `-- name: SetNodeVolume :exec
 update databases set block_volume_id = $1 where id = $2
 `
@@ -417,6 +463,23 @@ type SetResizeParams struct {
 
 func (q *Queries) SetResize(ctx context.Context, arg SetResizeParams) error {
 	_, err := q.db.Exec(ctx, setResize, arg.ResizeTo, arg.ID)
+	return err
+}
+
+const startUpgrade = `-- name: StartUpgrade :exec
+update databases
+set upgrade_from = major_version, upgrade_to = $1::int, upgrade_started_at = now(), upgrade_backup_id = $2, upgrade_failure = ''
+where id = $3 and replica_of is null and upgrade_to is null
+`
+
+type StartUpgradeParams struct {
+	UpgradeTo int32
+	BackupID  *uuid.UUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) StartUpgrade(ctx context.Context, arg StartUpgradeParams) error {
+	_, err := q.db.Exec(ctx, startUpgrade, arg.UpgradeTo, arg.BackupID, arg.ID)
 	return err
 }
 
@@ -469,4 +532,24 @@ func (q *Queries) StoreNodeReport(ctx context.Context, arg StoreNodeReportParams
 		arg.Rebuilds,
 	)
 	return err
+}
+
+const upgradeBackup = `-- name: UpgradeBackup :one
+select (s.ec2_snapshot_id is not null and s.state in ('creating', 'ready'))::bool as taken,
+       (s.state in ('failed', 'deleting'))::bool as failed
+from databases d
+join block_volume_snapshots s on s.id = d.upgrade_backup_id
+where d.id = $1
+`
+
+type UpgradeBackupRow struct {
+	Taken  bool
+	Failed bool
+}
+
+func (q *Queries) UpgradeBackup(ctx context.Context, id uuid.UUID) (UpgradeBackupRow, error) {
+	row := q.db.QueryRow(ctx, upgradeBackup, id)
+	var i UpgradeBackupRow
+	err := row.Scan(&i.Taken, &i.Failed)
+	return i, err
 }

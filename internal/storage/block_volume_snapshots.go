@@ -28,7 +28,10 @@ type BlockVolumeSnapshotKind string
 const (
 	BlockVolumeSnapshotScheduled BlockVolumeSnapshotKind = "scheduled"
 	BlockVolumeSnapshotManual    BlockVolumeSnapshotKind = "manual"
-	BlockVolumeSnapshotFinal     BlockVolumeSnapshotKind = "final"
+	// BlockVolumeSnapshotUpgrade and BlockVolumeSnapshotFinal are taken once
+	// no container uses the volume.
+	BlockVolumeSnapshotUpgrade BlockVolumeSnapshotKind = "upgrade"
+	BlockVolumeSnapshotFinal   BlockVolumeSnapshotKind = "final"
 )
 
 type BlockVolumeSnapshotState string
@@ -382,7 +385,7 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 	case found:
 	case r.Ec2VolumeID == nil || r.VolumeState == nil || BlockVolumeState(*r.VolumeState) == BlockVolumeLost:
 		return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil, nil)
-	case BlockVolumeSnapshotKind(r.Kind) == BlockVolumeSnapshotFinal && !r.VolumeFree:
+	case !r.VolumeFree && slices.Contains([]BlockVolumeSnapshotKind{BlockVolumeSnapshotUpgrade, BlockVolumeSnapshotFinal}, BlockVolumeSnapshotKind(r.Kind)):
 		return nil
 	default:
 		out, err := p.client.CreateSnapshot(ctx, &ec2.CreateSnapshotInput{

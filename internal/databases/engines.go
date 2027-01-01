@@ -37,6 +37,7 @@ const (
 	postgresAccepted = stateDir + "/postgres-accepted"
 	postgresStandby  = stateDir + "/postgres-standby"
 	postgresSeeding  = stateDir + "/postgres-seeding"
+	postgresClosed   = "public.closed_databases"
 	postgresBarrier  = stateDir + "/postgres-barrier"
 	valkeyAnswered   = stateDir + "/valkey-answered"
 	valkeyStandby    = stateDir + "/valkey-standby"
@@ -48,6 +49,10 @@ const (
 
 	PlatformUID uint32 = 1 << 20
 )
+
+// unconvertedExit is how a primary's command ends when it could not convert
+// its data to its own major version and left it as it was.
+const unconvertedExit = 76
 
 const readStdin = `{ IFS= read -r password; IFS= read -r replication; credentials=$(cat); } || :
 exec < /dev/null
@@ -106,8 +111,14 @@ const postgresStart = `set -euo pipefail
 mount=@MOUNT@
 data=$mount/data
 init=$mount/init
+next=$mount/next
 seed=$mount/seed
 marker=$mount/platform/node
+programs=$mount/platform/programs
+converted=$mount/platform/converted
+major=@MAJOR@
+bin=
+converting=
 options='` + postgresOptions + `'
 silent=10
 keep_idle=4
@@ -116,6 +127,10 @@ keep_count=3
 
 fail() {
 	echo "lazycloud: $1" >&2
+	if [ -n "$converting" ]; then
+		unconvert
+		exit @UNCONVERTED@
+	fi
 	exit 78
 }
 
@@ -169,7 +184,7 @@ matched() {
 }
 
 control() {
-	matched "$(LC_ALL=C pg_controldata "$data" | sed -n "s/^$1: *//p")" "$2" "$1"
+	matched "$(LC_ALL=C "${bin}pg_controldata" "$data" | sed -n "s/^$1: *//p")" "$2" "$1"
 }
 
 lsn() {
@@ -190,7 +205,7 @@ primary_sql() {
 single() {
 	local dir=$1 db=$2
 	shift 2
-	gosu engine postgres --single -D "$dir" -c synchronous_standby_names= \
+	gosu engine "${bin}postgres" --single -D "$dir" -c synchronous_standby_names= \
 		-c password_encryption=scram-sha-256 -c log_statement=none -c log_min_duration_statement=-1 \
 		-c log_min_duration_sample=-1 -c log_min_error_statement=panic -c logging_collector=off -c log_destination=stderr \
 		-c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
@@ -315,6 +330,104 @@ rewind() {
 	echo "lazycloud: rewound the data directory in $(( SECONDS - began )) s" >&2
 }
 
+create_cluster() {
+	local pwfile
+	rm -rf "$1"
+	install -d -m 0700 -o engine -g engine "$1"
+	pwfile=$(mktemp)
+	printf '%s\n' "$password" > "$pwfile"
+	chown engine "$pwfile"
+	gosu engine initdb -D "$1" --username=` + engineUser + ` --pwfile="$pwfile" --auth=scram-sha-256 \
+		--data-checksums --encoding=UTF8 --locale=C.UTF-8 > /dev/null || return 1
+	rm -f "$pwfile"
+}
+
+written() {
+	matched "$(head -c 8 "$data/PG_VERSION")" "$number" version
+}
+
+unconvert() {
+	if [ -e "$data/global/pg_control.old" ]; then
+		mv -fT "$data/global/pg_control.old" "$data/global/pg_control"
+	fi
+	rm -rf "$next"
+	sync -f "$data"
+}
+
+adopt() {
+	if [ -d "$next" ]; then
+		rm -rf "$data"
+		mv -T "$next" "$data"
+	fi
+	sync -f "$data"
+	rm -f "$converted"
+	sync "${converted%/*}"
+}
+
+convert() {
+	local from=$1 began=$SECONDS old=$programs/usr/lib/postgresql/$1/bin work server
+	converting=1
+	unconvert
+	[ -x "$old/postgres" ] || fail "the disk does not hold the programs of Postgres $from yet; they are kept when the database next starts on it"
+	echo "lazycloud: converting the database from Postgres $from to $major" >&2
+	bin=$old/
+	setup "$data" ` + platformDatabase + ` "the database could not be prepared for Postgres $major" <<'SQL'
+create table if not exists ` + postgresClosed + ` (name name primary key);
+insert into ` + postgresClosed + ` select datname from pg_database where not datallowconn and datname <> 'template0' on conflict do nothing;
+update pg_database set datallowconn = true where datname in (select name from ` + postgresClosed + `);
+SQL
+	shut_down || fail "the database was not shut down on Postgres $from"
+	bin=
+	create_cluster "$next" || fail "a Postgres $major data directory could not be made"
+	work=$(mktemp -d)
+	echo 'local all ` + engineUser + ` trust' > "$work/pg_hba.conf"
+	chown -R engine:engine "$work"
+	server="-c hba_file=$work/pg_hba.conf -c ident_file=$conf/pg_ident.conf -c synchronous_standby_names="
+	if ! (cd "$work" && gosu engine env PGOPTIONS="$options" pg_upgrade --link --jobs=2 --username=` + engineUser + ` \
+		--old-bindir="$old" --new-bindir="/usr/lib/postgresql/$major/bin" --old-datadir="$data" --new-datadir="$next" \
+		--socketdir="$work" --old-options="$server" --new-options="$server") > "$work/log" 2>&1; then
+		tail -n 40 "$work/log" >&2
+		find "$next/pg_upgrade_output.d" -name '*.txt' -exec cat {} + >&2 2> /dev/null || true
+		fail "Postgres $major does not take the database as it is"
+	fi
+	sync -f "$next"
+	: > "$converted"
+	sync "$converted" "${converted%/*}"
+	converting=
+	rm -rf "$work"
+	echo "lazycloud: converted the database in $(( SECONDS - began )) s" >&2
+}
+
+# The next major version converts the data directory with the programs that
+# wrote it, which its image does not have.
+keep_programs() {
+	local version
+	version=$(postgres -V)
+	if [ "$(cat "$programs/version" 2> /dev/null)" = "$version" ]; then
+		return
+	fi
+	rm -rf "$programs" "$programs.new"
+	install -d -m 0755 "$programs.new"
+	cp -a --parents "/usr/lib/postgresql/$major" "/usr/share/postgresql/$major" /usr/share/postgresql/postgresql.conf.sample "$programs.new"
+	printf '%s\n' "$version" > "$programs.new/version"
+	sync -f "$programs.new"
+	mv -T "$programs.new" "$programs"
+}
+
+if [ -e "$converted" ]; then
+	adopt
+fi
+if [ "$role" = primary ] && [ -s "$data/PG_VERSION" ]; then
+	from=$(written) || fail "the data directory names no version"
+	if [ "$from" -gt "$major" ]; then
+		fail "the data directory is of Postgres $from, which Postgres $major cannot read"
+	elif [ "$from" -lt "$major" ]; then
+		: > ` + postgresSeeding + `
+		convert "$from"
+		adopt
+	fi
+fi
+
 recovery=()
 if [ "$role" = standby ]; then
 	: > ` + postgresStandby + `
@@ -330,6 +443,8 @@ if [ "$role" = standby ]; then
 		verdict="copy an earlier copy did not finish"
 	elif [ "$last" = rewinding ]; then
 		verdict="copy an earlier rewind did not finish"
+	elif [ "$(written)" != "$major" ]; then
+		verdict="copy the data directory is of another version"
 	elif [ "$last" = standby ] && [ -e "$data/standby.signal" ]; then
 		judged 2> /dev/null || verdict=
 	else
@@ -374,7 +489,6 @@ if [ "$role" = standby ]; then
 		sync -f "$data"
 	fi
 	mark standby
-	rm -f ` + postgresSeeding + `
 	recovery=(-c "primary_conninfo=$upstream application_name=` + standbyApplicationName + `" -c primary_slot_name=` + standbySlot + `)
 elif [ "$last" = seeding ] || [ "$last" = rewinding ]; then
 	fail "the volume holds an unfinished copy or rewind of the primary"
@@ -383,14 +497,7 @@ elif [ -e "$data/standby.signal" ]; then
 	recovery=(-c primary_conninfo=)
 elif [ ! -s "$data/PG_VERSION" ]; then
 	[ -z "$last" ] || fail "the data directory is empty and last ran as a $last"
-	rm -rf "$init"
-	install -d -m 0700 -o engine -g engine "$init"
-	pwfile=$(mktemp)
-	printf '%s\n' "$password" > "$pwfile"
-	chown engine "$pwfile"
-	gosu engine initdb -D "$init" --username=` + engineUser + ` --pwfile="$pwfile" --auth=scram-sha-256 \
-		--data-checksums --encoding=UTF8 --locale=C.UTF-8 > /dev/null
-	rm -f "$pwfile"
+	create_cluster "$init"
 	setup "$init" postgres "the database could not be set up" <<'SQL'
 ` + postgresSetup + `
 SQL
@@ -417,8 +524,11 @@ ALTER ROLE ` + replicationUser + ` PASSWORD '$replication';
 GRANT pg_use_reserved_connections TO ` + replicationUser + `;
 ALTER ROLE postgres PASSWORD '$owner';
 ALTER SYSTEM SET synchronous_standby_names = '$names';
+do \$\$ begin if to_regclass('` + postgresClosed + `') is not null then update pg_database set datallowconn = false where datname in (select name from ` + postgresClosed + `); drop table ` + postgresClosed + `; end if; end \$\$;
 SQL
 fi
+rm -f ` + postgresSeeding + `
+keep_programs
 
 limit=$(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo max)
 if [ "$limit" = max ]; then
@@ -1001,7 +1111,7 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 }
 
 func (e engine) start(durable bool) []string {
-	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port)}
+	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port), "@MAJOR@", strconv.Itoa(int(e.major)), "@UNCONVERTED@", strconv.Itoa(unconvertedExit)}
 	if e.name == apitypes.Postgres {
 		return []string{e.shell, "-c", readStdin + strings.NewReplacer(replace...).Replace(postgresStart)}
 	}

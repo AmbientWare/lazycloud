@@ -6585,6 +6585,7 @@ components:
         - container_limit
         - resizing
         - engine_unsupported
+        - upgrading
 
     DatabaseStatus:
       type: object
@@ -6695,6 +6696,9 @@ components:
         public_read_host:
           description: Present when public with high availability; the internet read address.
           type: string
+        upgrade_failure:
+          description: Why the last change of major_version did not happen. Gone once another starts.
+          type: string
         restored_from:
           description: The backup the database was created from.
           type: string
@@ -6768,6 +6772,12 @@ components:
         public:
           description: Open or close the address on the internet.
           type: boolean
+        major_version:
+          description: >-
+            A later version of the engine, set on its own. The database stops
+            for a backup and the conversion of its data, then starts.
+          type: integer
+          format: int32
 
     DatabaseCredentialName:
       type: string
@@ -6981,9 +6991,9 @@ components:
         next_cursor: { type: string }
 
     DatabaseBackupKind:
-      description: "final: taken when its database was deleted."
+      description: "upgrade: taken before its database changed version. final: taken when its database was deleted."
       type: string
-      enum: [scheduled, manual, final]
+      enum: [scheduled, manual, upgrade, final]
 
     DatabaseBackupState:
       type: string

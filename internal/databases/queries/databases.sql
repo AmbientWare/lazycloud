@@ -14,14 +14,14 @@ returning id;
 
 -- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
 from databases d
 where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
 for update;
 
 -- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = @workspace_id and d.deleted_at is null and d.replica_of is null
@@ -33,7 +33,7 @@ for update of d;
 update databases set deleted_at = now() where id = @id;
 
 -- name: DatabaseFacts :one
-select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id,
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, d.upgrade_failure, pub.public_id, ro.public_id as public_read_id,
        d.volume_auto_grow_limit_gib,
        coalesce((select max(rep.volume_used_bytes) from database_facts n
                  join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
@@ -86,7 +86,7 @@ where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and
   and w.active_release_id is not null;
 
 -- name: WorkspaceDatabaseFacts :many
-select sqlc.embed(f), sqlc.embed(p), d.resize_to, pub.public_id, ro.public_id as public_read_id,
+select sqlc.embed(f), sqlc.embed(p), d.resize_to, d.upgrade_failure, pub.public_id, ro.public_id as public_read_id,
        d.volume_auto_grow_limit_gib,
        coalesce((select max(rep.volume_used_bytes) from database_facts n
                  join database_node_reports rep on rep.database_id = n.id and rep.container_id = n.container_id
@@ -169,7 +169,7 @@ cross join lateral (
     from databases n
     join block_volumes v on v.id = n.block_volume_id
     where coalesce(n.replica_of, n.id) = d.id and n.deleted_at is null) volumes
-where d.replica_of is null and d.deleted_at is null and d.id > @after
+where d.replica_of is null and d.deleted_at is null and d.upgrade_to is null and d.id > @after
   and (sqlc.narg(database_id)::uuid is null or d.id = sqlc.narg(database_id)::uuid)
   and volumes.settled and volumes.target_gib < d.volume_auto_grow_limit_gib
   and (d.volume_grown_at is null or d.volume_grown_at <= now() - make_interval(secs => @wait_seconds::float8))
