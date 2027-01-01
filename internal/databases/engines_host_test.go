@@ -568,12 +568,17 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 	})
 
 	phase(t, "a standby with less memory copies and streams from a primary whose clients hold every connection", func() {
-		if out, err := first.execAs("0", []string{"PGPASSWORD=" + b.credential("writer").password}, "bash", "-c", fmt.Sprintf(
-			`for _ in {1..210}; do psql -XAtq "host=127.0.0.1 port=%d user=writer dbname=postgres application_name=holder" -c "select pg_sleep(3600)" > /dev/null 2>&1 & done`, b.e.port)); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
+		holders := b.prefix + "-holders"
+		t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", holders) })
+		hold := fmt.Sprintf(`psql -XAtq "host=%s port=%d user=writer dbname=postgres application_name=holder" -c "select pg_sleep(3600)"`, first.name, b.e.port+10000)
+		testkit.MustDocker(t, "run", "-d", "--name", holders, "--network", b.network, "-e", "PGPASSWORD="+b.credential("writer").password, "--entrypoint", "bash", b.e.image,
+			"-c", "for _ in {1..120}; do "+hold+" & done; exec sleep infinity")
 		first.await("no connection left for a client", func() error {
-			if out, err := first.as("writer", "postgres", "select 1"); err == nil || !strings.Contains(out, "connection slots are reserved") {
+			out, err := first.as("writer", "postgres", "select 1")
+			if err == nil {
+				testkit.MustDocker(t, "exec", "-d", holders, "bash", "-c", hold)
+			}
+			if err == nil || !strings.Contains(out, "connection slots are reserved") {
 				return fmt.Errorf("a client is answered %q", out)
 			}
 			return nil
@@ -583,7 +588,7 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		second.run()
 		second.mustApply()
 		second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
-		first.platformSQL("postgres", "select pg_catalog.pg_terminate_backend(pid) from pg_catalog.pg_stat_activity where application_name = 'holder'")
+		first.platformSQL("postgres", "select pg_catalog.pg_terminate_backend(pid, 5000) from pg_catalog.pg_stat_activity where application_name = 'holder'")
 		second.await("the orders on the standby", func() error {
 			out, err := second.as("reporting", "postgres", "select count(*) from shop.orders")
 			if err != nil || out != "3" {
