@@ -16,7 +16,7 @@ import {
 } from "@/lib/queries/databases";
 import { workspaceQueryKeys } from "@/lib/queries/workspace-keys";
 
-import { standbyMonthlyPrice } from "./database-labels";
+import { engineLabel, standbyMonthlyPrice } from "./database-labels";
 import { DatabaseSizeOptions } from "./DatabaseSizeOptions";
 
 type Database = Schemas["Database"];
@@ -307,6 +307,30 @@ export function HighAvailabilityOffDialog(props: DialogProps) {
       pending={update.isPending}
       error={update.error}
       onConfirm={() => update.mutate({ high_availability: false })}
+    />
+  );
+}
+
+export function UpgradeDatabaseDialog({ version, ...props }: DialogProps & { version: number }) {
+  const { database, onClose } = props;
+  const update = useUpdate(props);
+  const target = engineLabel({ engine: database.engine, major_version: version });
+
+  return (
+    <ConfirmDialog
+      open
+      onCancel={onClose}
+      title={`Upgrade ${database.name} to ${target}?`}
+      description={
+        database.disk
+          ? `The database stops, a backup is taken and its data is converted, so connections fail until it is ready again. Its addresses and passwords stay the same. If the data cannot be converted, it goes back to ${engineLabel(database)}. Once it runs ${target} it cannot go back.`
+          : `The cache restarts on ${target} and its data is lost. Its addresses and passwords stay the same.`
+      }
+      confirmLabel="Upgrade"
+      destructive={false}
+      pending={update.isPending}
+      error={update.error}
+      onConfirm={() => update.mutate({ major_version: version })}
     />
   );
 }

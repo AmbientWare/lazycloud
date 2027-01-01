@@ -851,6 +851,7 @@ class DatabaseStatusReason(StrEnum):
     container_limit = "container_limit"
     resizing = "resizing"
     engine_unsupported = "engine_unsupported"
+    upgrading = "upgrading"
 
 
 class DatabaseStatus(APIModel):
@@ -944,6 +945,12 @@ class Database(APIModel):
         str | None,
         Field(description="Present when public with high availability; the internet read address."),
     ] = None
+    upgrade_failure: Annotated[
+        str | None,
+        Field(
+            description="Why the last change of major_version did not happen. Gone once another starts."
+        ),
+    ] = None
     restored_from: Annotated[
         str | None, Field(description="The backup the database was created from.")
     ] = None
@@ -1004,6 +1011,12 @@ class UpdateDatabaseRequest(APIModel):
     ] = None
     public: Annotated[
         bool | None, Field(description="Open or close the address on the internet.")
+    ] = None
+    major_version: Annotated[
+        int | None,
+        Field(
+            description="A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts."
+        ),
     ] = None
 
 
@@ -1088,6 +1101,7 @@ class DatabasePage(APIModel):
 class DatabaseBackupKind(StrEnum):
     scheduled = "scheduled"
     manual = "manual"
+    upgrade = "upgrade"
     final = "final"
 
 

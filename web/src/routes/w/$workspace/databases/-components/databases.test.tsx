@@ -343,6 +343,12 @@ it.each([
     action: "Make private",
     body: { public: false },
   },
+  {
+    name: "upgrades to the newest version offered for its engine",
+    shown: () => database({ major_version: 16 }),
+    action: "Upgrade",
+    body: { major_version: 17 },
+  },
 ])("a database page $name once confirmed", async ({ shown, action, body }) => {
   const { writes } = serve(options(), () => Response.json(shown()), shown());
   await renderDatabases(`/w/dev/databases/${databaseId}`);

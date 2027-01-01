@@ -530,6 +530,30 @@ new size and counts toward the plan's disk cap, and it never shrinks, with
 auto growth off too. `lazycloud database options` prints the rule, and `database show`
 shows how much of the disk is used and the limit.
 
+### Upgrade the version
+
+When `lazycloud database options` lists a newer version of the engine, a database
+moves to it as a change of its own:
+
+```bash
+lazycloud database update shop --major-version 20
+```
+
+In code it is `db.update(major_version=20)` in Python and
+`DatabaseChange{MajorVersion: new(20)}` in Go, and in the dashboard it is Upgrade on
+the database's page. The URLs, passwords and credentials stay the same.
+
+The database is down while it upgrades. It stops, a backup is taken, its data
+is converted, and it starts on the new version. With high availability the
+standby copies the database again afterwards. A cache starts empty.
+
+If the data cannot be converted, for example because an extension isn't
+available in the new version, the database starts again on the version it had and
+`database show` says why. Once the new version runs there is no going back in
+place: restore the backup taken before the upgrade to a new database on the
+old version while the platform still runs it. Restoring that backup on a copy
+first is a way to try an upgrade.
+
 ## What you get
 
 - The CPU, memory and disk IO of its size, with the primary on a machine that

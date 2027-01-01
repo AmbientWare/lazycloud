@@ -265,6 +265,11 @@ type DatabaseChange struct {
 	DiskLimit        *string
 	HighAvailability *bool
 	Public           *bool
+	// MajorVersion upgrades the engine, on its own. The database stops, a
+	// backup is taken and its data is converted; the addresses and passwords
+	// stay. When that fails it runs the version it had, and
+	// DatabaseInfo.UpgradeFailure says why.
+	MajorVersion *int
 }
 
 // Update changes a running database.
@@ -274,6 +279,9 @@ func (d database[E]) Update(ctx context.Context, change DatabaseChange) (Databas
 	}
 	request := api.UpdateDatabaseRequest{
 		Size: change.Size, HighAvailability: change.HighAvailability, Public: change.Public,
+	}
+	if change.MajorVersion != nil {
+		request.MajorVersion = new(int32(*change.MajorVersion))
 	}
 	if change.Disk != nil {
 		size, err := databaseDiskGiB(*change.Disk)

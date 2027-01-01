@@ -58,6 +58,8 @@ TLS and its password.
 - `--high-availability` adds the standby and `--no-high-availability` deletes it with
   its disk.
 - `--public` opens the public address and `--no-public` closes it.
+- `--major-version` [upgrades](/concepts/databases#upgrade-the-version) the engine, and is
+  given on its own. The database is down while its data is backed up and converted.
 
 ```bash
 lazycloud database update shop --high-availability

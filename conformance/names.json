@@ -329,7 +329,7 @@
         "wait": [],
         "start": [],
         "stop": [],
-        "update": ["size?", "disk?", "disk_limit?", "high_availability?", "public?"],
+        "update": ["size?", "disk?", "disk_limit?", "high_availability?", "public?", "major_version?"],
         "delete": ["final_backup"],
         "backup": [],
         "backups": [],
@@ -394,7 +394,7 @@
       "fields": [
         "id", "name", "engine", "major_version", "mode", "size", "cpu_millis", "memory_bytes", "disk", "status",
         "high_availability", "sync_state", "nodes", "public", "public_host", "public_port", "public_read_host",
-        "restored_from", "workload_id", "container_id", "created_at"
+        "restored_from", "workload_id", "container_id", "created_at", "upgrade_failure"
       ]
     },
     "database_node": {"fields": ["role", "phase", "availability_zone", "streaming", "lag_bytes"]},
@@ -475,7 +475,7 @@
     "architecture": ["amd64", "arm64"],
     "artifact_state": ["uploading", "stored"],
     "backoff": ["fixed", "exponential"],
-    "backup_kind": ["scheduled", "manual", "final"],
+    "backup_kind": ["scheduled", "manual", "upgrade", "final"],
     "backup_state": ["creating", "ready", "failed"],
     "container_purpose": ["serve", "instance", "shell"],
     "container_state": ["pending", "starting", "ready", "draining", "stopped"],
@@ -488,7 +488,7 @@
     "database_status_reason": [
       "waiting_for_host", "host_failed", "waiting_for_disk", "previous_container_not_stopping", "disk_lost",
       "disk_failed", "start_failed", "restoring", "payment_required", "container_limit", "resizing",
-      "engine_unsupported"
+      "engine_unsupported", "upgrading"
     ],
     "database_sync_state": ["solo", "sync"],
     "database_unavailable_reason": ["no_cloud_fleet", "account_lacks_disks", "account_not_authorized"],

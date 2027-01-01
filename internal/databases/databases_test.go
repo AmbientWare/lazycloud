@@ -365,6 +365,35 @@ func TestUpdateResizesAndGrowsWithoutStartingAStoppedDatabase(t *testing.T) {
 	}
 }
 
+func TestAValkeyIsNotMovedToASizeItsDataDoesNotFit(t *testing.T) {
+	t.Parallel()
+	small, large := smallest(), largest()
+	for _, mode := range []databases.Mode{databases.ModeDurable, databases.ModeCache} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			req := databases.CreateRequest{Name: "orders", Engine: apitypes.Valkey, Size: large, Mode: mode}
+			if mode == databases.ModeDurable {
+				req.VolumeGiB = new(int32(20))
+			}
+			db, err := f.databases.Create(t.Context(), f.ws, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := f.run(f.nodes(db.ID)[0])
+			role := databases.RolePrimary
+			n.next(databases.NodeReport{Role: &role, MemoryUsedBytes: billing.DatabaseSizes()[0].MemoryBytes})
+			want := apitypes.ErrorCode("")
+			if mode == databases.ModeDurable {
+				want = apitypes.Conflict
+			}
+			if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{Size: &small}); apitypes.CodeOf(err) != want && (err != nil || want != "") {
+				t.Fatalf("resize = %v, want code %q", err, want)
+			}
+		})
+	}
+}
+
 func TestADatabaseWithoutAStandbyMovesItsVolumeToItsNextHostOnlyOnceTheOldOneCannotWrite(t *testing.T) {
 	t.Parallel()
 	bigger := largest()

@@ -4286,7 +4286,7 @@ type DatabaseNode struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Prints the engine's state as key=value lines and exits 0 while the
 	// engine answers: role (primary or standby), peer_connected, peer_sync and
-	// apply (each 1 or 0) and lag_bytes. apply=1 asks for apply to run.
+	// apply (each 1 or 0) and lag_bytes, and may print memory_used_bytes. apply=1 asks for apply to run.
 	Status []string `protobuf:"bytes,1,rep,name=status,proto3" json:"status,omitempty"`
 	// Makes the running engine match the directive. Exit status 75 means the
 	// engine must stop and the pod's command run again to match it. Exit 0
@@ -4647,8 +4647,10 @@ type DatabaseNodeReport struct {
 	CredentialsFailed  []string `protobuf:"bytes,11,rep,name=credentials_failed,json=credentialsFailed,proto3" json:"credentials_failed,omitempty"`
 	VolumeUsedBytes    int64    `protobuf:"varint,12,opt,name=volume_used_bytes,json=volumeUsedBytes,proto3" json:"volume_used_bytes,omitempty"`
 	VolumeTotalBytes   int64    `protobuf:"varint,13,opt,name=volume_total_bytes,json=volumeTotalBytes,proto3" json:"volume_total_bytes,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// What an engine that keeps its data in memory holds; 0 for any other.
+	MemoryUsedBytes int64 `protobuf:"varint,14,opt,name=memory_used_bytes,json=memoryUsedBytes,proto3" json:"memory_used_bytes,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *DatabaseNodeReport) Reset() {
@@ -4768,6 +4770,13 @@ func (x *DatabaseNodeReport) GetVolumeUsedBytes() int64 {
 func (x *DatabaseNodeReport) GetVolumeTotalBytes() int64 {
 	if x != nil {
 		return x.VolumeTotalBytes
+	}
+	return 0
+}
+
+func (x *DatabaseNodeReport) GetMemoryUsedBytes() int64 {
+	if x != nil {
+		return x.MemoryUsedBytes
 	}
 	return 0
 }
@@ -9426,7 +9435,7 @@ const file_host_v1_host_proto_rawDesc = "" +
 	"\busername\x18\x01 \x01(\tR\busername\x129\n" +
 	"\x06access\x18\x02 \x01(\x0e2!.lazycloud.host.v1.DatabaseAccessR\x06access\x12\x1a\n" +
 	"\bverifier\x18\x03 \x01(\tR\bverifier\x12\x0e\n" +
-	"\x02id\x18\x04 \x01(\tR\x02id\"\x98\x04\n" +
+	"\x02id\x18\x04 \x01(\tR\x02id\"\xc4\x04\n" +
 	"\x12DatabaseNodeReport\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12<\n" +
@@ -9441,7 +9450,8 @@ const file_host_v1_host_proto_rawDesc = "" +
 	" \x01(\x03R\x12credentialsApplied\x12-\n" +
 	"\x12credentials_failed\x18\v \x03(\tR\x11credentialsFailed\x12*\n" +
 	"\x11volume_used_bytes\x18\f \x01(\x03R\x0fvolumeUsedBytes\x12,\n" +
-	"\x12volume_total_bytes\x18\r \x01(\x03R\x10volumeTotalBytes\"\x96\x01\n" +
+	"\x12volume_total_bytes\x18\r \x01(\x03R\x10volumeTotalBytes\x12*\n" +
+	"\x11memory_used_bytes\x18\x0e \x01(\x03R\x0fmemoryUsedBytes\"\x96\x01\n" +
 	"\vHealthCheck\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\x05R\x04port\x12\x18\n" +

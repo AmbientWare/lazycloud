@@ -716,7 +716,7 @@ message PodWorkload {
 message DatabaseNode {
   // Prints the engine's state as key=value lines and exits 0 while the
   // engine answers: role (primary or standby), peer_connected, peer_sync and
-  // apply (each 1 or 0) and lag_bytes. apply=1 asks for apply to run.
+  // apply (each 1 or 0) and lag_bytes, and may print memory_used_bytes. apply=1 asks for apply to run.
   repeated string status = 1;
   // Makes the running engine match the directive. Exit status 75 means the
   // engine must stop and the pod's command run again to match it. Exit 0
@@ -818,6 +818,8 @@ message DatabaseNodeReport {
   repeated string credentials_failed = 11;
   int64 volume_used_bytes = 12;
   int64 volume_total_bytes = 13;
+  // What an engine that keeps its data in memory holds; 0 for any other.
+  int64 memory_used_bytes = 14;
 }
 
 // HealthCheck is an HTTP GET on a port that must answer 2xx or 3xx, or a

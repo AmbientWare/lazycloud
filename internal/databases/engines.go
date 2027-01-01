@@ -933,9 +933,10 @@ const valkeyCLI = `cli() {
 }
 `
 
-const valkeyStatus = valkeyCLI + `cli info replication | tr -d '\r' |
+const valkeyStatus = valkeyCLI + `cli info replication memory | tr -d '\r' |
 	awk -F: -v directed="${LAZYCLOUD_DATABASE_ROLE:-}" '
 $1 == "role" { role = $2 == "master" ? "primary" : "standby" }
+$1 == "used_memory" { used = $2 }
 $1 == "master_link_status" { connected = $2 == "up" }
 $1 == "master_repl_offset" { written = $2 }
 $1 ~ /^slave[0-9]+$/ && /state=online/ {
@@ -948,7 +949,7 @@ $1 ~ /^slave[0-9]+$/ && /state=online/ {
 END {
 	if (role == "") exit 1
 	lag = role == "primary" && connected && written > replicated ? written - replicated : 0
-	printf "role=%s\npeer_connected=%d\npeer_sync=0\nlag_bytes=%d\napply=%d\n", role, connected, lag, role != directed
+	printf "role=%s\npeer_connected=%d\npeer_sync=0\nlag_bytes=%d\napply=%d\nmemory_used_bytes=%.0f\n", role, connected, lag, role != directed, used
 }'
 `
 
@@ -1099,6 +1100,10 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 	if err != nil {
 		return Runtime{}, err
 	}
+	return e.runtime(port, engineUID), nil
+}
+
+func (e engine) runtime(port int, engineUID uint32) Runtime {
 	replace := strings.NewReplacer("@PORT@", strconv.Itoa(port), "@MOUNT@", VolumeMount)
 	command := func(shell, script string) []string {
 		return []string{shell, "-c", readStdin + replace.Replace(script)}
@@ -1107,7 +1112,16 @@ func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID ui
 		Image: e.image, StopSignal: e.stopSignal,
 		Probe: command("sh", e.probe), Status: command(e.shell, e.status), Apply: command(e.shell, e.apply),
 		EngineUID: engineUID, PlatformUID: PlatformUID,
-	}, nil
+	}
+}
+
+// memoryFor is the most data the engine keeps in memory at a size, or 0 when
+// its data is on disk or a cache's, which it drops to fit.
+func (e engine) memoryFor(size billing.DatabaseSize, mode Mode) int64 {
+	if e.name == apitypes.Postgres || mode != ModeDurable {
+		return 0
+	}
+	return size.MemoryBytes / 100 * valkeyDurableMemoryPercent
 }
 
 func (e engine) start(durable bool) []string {

@@ -304,7 +304,9 @@ def database_stop(
     _changed(ctx, database, f"Stopping {database.name}")
 
 
-@database_app.command("update", help="Change a database's size, disk, availability or address.")
+@database_app.command(
+    "update", help="Change a database's size, disk, availability, address or version."
+)
 def database_update(
     ctx: typer.Context,
     name: DatabaseArgument,
@@ -335,14 +337,23 @@ def database_update(
             "--public/--no-public", help="Open or close the database's address on the internet."
         ),
     ] = None,
+    major_version: Annotated[
+        int | None,
+        typer.Option(
+            "--major-version",
+            help="Upgrade to this version from `lazycloud database options`, on its own; "
+            "the database is down while its data is backed up and converted.",
+        ),
+    ] = None,
     workspace: WorkspaceOption = None,
 ) -> None:
     if no_auto_grow and disk_limit is not None:
         raise typer.BadParameter("choose only one of --disk-limit or --no-auto-grow")
-    if (size, disk, disk_limit, high_availability, public) == (None,) * 5 and not no_auto_grow:
+    changed = (size, disk, disk_limit, high_availability, public, major_version)
+    if changed == (None,) * len(changed) and not no_auto_grow:
         raise typer.BadParameter(
             "nothing to change; give --size, --disk, --disk-limit, --no-auto-grow, "
-            "--high-availability or --public"
+            "--high-availability, --public or --major-version"
         )
     try:
         request = database_update_request(
@@ -351,6 +362,7 @@ def database_update(
             disk_limit="" if no_auto_grow else disk_limit,
             high_availability=high_availability,
             public=public,
+            major_version=major_version,
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
@@ -372,6 +384,8 @@ def database_update(
         )
     if public is not None:
         changes.append("opening its public address" if public else "closing its public address")
+    if major_version is not None and major_version != before.major_version:
+        changes.append(f"upgrading it to {before.engine.value} {major_version}")
     _changed(ctx, database, f"Changing {database.name}: {', '.join(changes) or 'nothing to do'}")
 
 

@@ -32,6 +32,7 @@ func (s *Server) DatabaseNode(ctx context.Context, req *hostproto.DatabaseNodeRe
 		PeerConnected: req.GetPeerConnected(), PeerSync: req.GetPeerSync(), LagBytes: req.GetLagBytes(),
 		Rebuild: req.GetRebuild(), CredentialsApplied: req.GetCredentialsApplied(), CredentialsFailed: req.GetCredentialsFailed(),
 		VolumeUsedBytes: max(req.GetVolumeUsedBytes(), 0), VolumeTotalBytes: max(req.GetVolumeTotalBytes(), 0),
+		MemoryUsedBytes: max(req.GetMemoryUsedBytes(), 0),
 	}
 	if role, known := nodeRole(req.GetRole()); known && req.GetEngineUp() {
 		report.Role = &role

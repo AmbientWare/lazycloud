@@ -52,3 +52,5 @@ left join lateral (
     order by c.id desc limit 1
 ) failed on r.start_failures > 0
 where d.deleted_at is null;
+
+alter table database_node_reports add column memory_used_bytes bigint not null default 0;

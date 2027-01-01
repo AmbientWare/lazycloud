@@ -258,11 +258,7 @@ func (n *engineNode) execAs(user string, env []string, args ...string) (string, 
 }
 
 func (n *engineNode) runtime() Runtime {
-	r, err := RuntimeOf(n.b.e.name, n.b.e.major, n.b.e.port, testEngineUID)
-	if err != nil {
-		n.b.t.Fatal(err)
-	}
-	return r
+	return n.b.e.runtime(n.b.e.port, testEngineUID)
 }
 
 func (n *engineNode) platform(command []string) (string, error) {
@@ -769,6 +765,9 @@ func TestValkeyCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T) 
 	second.run()
 	second.mustApply()
 	second.awaitState("the replica streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+	if state, err := first.status(); err != nil || state["memory_used_bytes"] == "" || state["memory_used_bytes"] == "0" {
+		t.Errorf("status %v (%v), want the memory its data takes", state, err)
+	}
 	if out, err := second.cli(engineUser, b.password, "config", "get", "repl-diskless-load"); err != nil || !strings.Contains(out, "on-empty-db") {
 		t.Errorf("the replica loads copies %q (%v), want on-empty-db", out, err)
 	}

@@ -587,6 +587,15 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		if size, err = sizeNamed(*req.Size); err != nil {
 			return err
 		}
+		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
+		if err != nil {
+			return err
+		}
+		if room := e.memoryFor(size, Mode(row.Mode)); room > 0 && c.primary.MemoryUsedBytes > room {
+			return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+				"the database holds %d MiB in memory and %s keeps %d MiB; delete data or choose a larger size",
+				c.primary.MemoryUsedBytes>>20, size.Name, room>>20)}
+		}
 	}
 	volume := c.primary.VolumeTargetGib
 	grow := req.VolumeGiB != nil && *req.VolumeGiB != volume

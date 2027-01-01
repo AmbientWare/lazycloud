@@ -42,8 +42,14 @@ import {
   PublicAddressDialog,
   ResizeDatabaseDialog,
   StopDatabaseDialog,
+  UpgradeDatabaseDialog,
 } from "./-components/DatabaseDialogs";
-import { diskLabel, engineLabel, statusReasonLabel } from "./-components/database-labels";
+import {
+  diskLabel,
+  engineLabel,
+  newerVersion,
+  statusReasonLabel,
+} from "./-components/database-labels";
 
 type Database = Schemas["Database"];
 
@@ -88,6 +94,12 @@ function DatabasePage() {
     >
       <div className="flex min-h-full flex-col gap-3 lg:h-full lg:min-h-0">
         <StatusReason status={database.status} />
+        {database.upgrade_failure ? (
+          <Notice tone="warning" className="shrink-0">
+            <span className="font-medium">The upgrade did not finish. </span>
+            {database.upgrade_failure}
+          </Notice>
+        ) : null}
         <div className="grid shrink-0 gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(20rem,0.7fr)]">
           <div className="relative h-80 min-w-0 lg:h-auto">
             <DatabaseCredentials
@@ -267,15 +279,36 @@ function SyncState({ state }: { state: Schemas["DatabaseSyncState"] | undefined 
 }
 
 function DatabaseFacts({ workspace, database }: { workspace: string; database: Database }) {
-  const [editing, setEditing] = useState<"size" | "disk" | "high-availability" | "public" | null>(
-    null,
-  );
+  const [editing, setEditing] = useState<
+    "version" | "size" | "disk" | "high-availability" | "public" | null
+  >(null);
   const options = useQuery(databaseOptionsQueryOptions(workspace)).data;
+  const upgrade = options ? newerVersion(database, options.engines) : undefined;
   const { disk } = database;
   const close = () => setEditing(null);
 
   return (
     <dl className="divide-y divide-border/60">
+      {upgrade === undefined ? null : (
+        <FactRow
+          label="Version"
+          action={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="w-28"
+              disabled={database.status.reason === "upgrading"}
+              onClick={() => setEditing("version")}
+            >
+              Upgrade
+            </Button>
+          }
+        >
+          {engineLabel(database)}
+          <span className="ml-2 text-muted-foreground">{upgrade} is available</span>
+        </FactRow>
+      )}
       <FactRow
         label="Size"
         action={
@@ -358,6 +391,14 @@ function DatabaseFacts({ workspace, database }: { workspace: string; database: D
       <FactRow label="Created">
         <LiveRelativeTime value={database.created_at} />
       </FactRow>
+      {editing === "version" && upgrade !== undefined ? (
+        <UpgradeDatabaseDialog
+          workspace={workspace}
+          database={database}
+          version={upgrade}
+          onClose={close}
+        />
+      ) : null}
       {editing === "size" && options ? (
         <ResizeDatabaseDialog
           workspace={workspace}
