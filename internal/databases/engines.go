@@ -414,6 +414,7 @@ if [ "${#recovery[@]}" -eq 0 ]; then
 	setup "$data" ` + platformDatabase + ` "the database's passwords could not be set" <<SQL
 ALTER ROLE ` + engineUser + ` PASSWORD '$password';
 ALTER ROLE ` + replicationUser + ` PASSWORD '$replication';
+GRANT pg_use_reserved_connections TO ` + replicationUser + `;
 ALTER ROLE postgres PASSWORD '$owner';
 ALTER SYSTEM SET synchronous_standby_names = '$names';
 SQL
@@ -428,6 +429,11 @@ maintenance=$(( mb / 16 ))
 if [ "$maintenance" -gt 2048 ]; then maintenance=2048; fi
 work=$(( mb / 800 ))
 if [ "$work" -lt 4 ]; then work=4; fi
+# A standby does not start with a lower max_connections than its primary's.
+connections=200
+superuser=3
+reserved=$(( connections - superuser - mb / 10 ))
+if [ "$reserved" -lt 3 ]; then reserved=3; fi
 keep=$(( $(df -Pk "$mount" | awk 'NR == 2 { print $2 }') / 1024 / 4 ))
 
 exec gosu engine postgres -D "$data" \
@@ -436,7 +442,7 @@ exec gosu engine postgres -D "$data" \
 	-c archive_mode=off -c archive_command= -c archive_library= -c restore_command= \
 	-c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries= -c dynamic_library_path='$libdir' \
 	-c password_encryption=scram-sha-256 -c dynamic_shared_memory_type=sysv \
-	-c max_connections=200 -c shared_buffers="$(( mb / 4 ))MB" -c effective_cache_size="$(( mb * 3 / 4 ))MB" \
+	-c max_connections="$connections" -c superuser_reserved_connections="$superuser" -c reserved_connections="$reserved" -c shared_buffers="$(( mb / 4 ))MB" -c effective_cache_size="$(( mb * 3 / 4 ))MB" \
 	-c maintenance_work_mem="${maintenance}MB" -c work_mem="${work}MB" \
 	-c hot_standby=on -c full_page_writes=on -c wal_sender_timeout="${silent}s" -c wal_receiver_timeout="${silent}s" \
 	-c tcp_keepalives_idle="$keep_idle" -c tcp_keepalives_interval="$keep_every" -c tcp_keepalives_count="$keep_count" \

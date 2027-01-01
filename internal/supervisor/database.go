@@ -21,11 +21,14 @@ import (
 
 const (
 	databaseStatusInterval = time.Second
-	databaseStatusTimeout  = 5 * time.Second
-	databaseApplyTimeout   = 5 * time.Minute
-	databaseRestartExit    = 75
-	databaseRebuildExit    = 77
-	maxDatabaseOutput      = 64 << 10
+	// Each status is a new session in the engine, which a database without a
+	// standby pays for out of its own CPU and needs only to be seen up.
+	databaseAloneInterval = 10 * time.Second
+	databaseStatusTimeout = 5 * time.Second
+	databaseApplyTimeout  = 5 * time.Minute
+	databaseRestartExit   = 75
+	databaseRebuildExit   = 77
+	maxDatabaseOutput     = 64 << 10
 
 	databasePrimary = "primary"
 	databaseStandby = "standby"
@@ -194,8 +197,8 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 	var pending *hostproto.DatabaseNodeDirective
 	failed, took, refused := false, false, false
 	var refusedAt time.Time
-	ticker := time.NewTicker(databaseStatusInterval)
-	defer ticker.Stop()
+	next := time.NewTimer(databaseStatusInterval)
+	defer next.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -219,7 +222,7 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 			pending = nil
 			continue
 		case <-n.directed:
-		case <-ticker.C:
+		case <-next.C:
 		}
 		directive := n.current()
 		state, asksApply := n.status(ctx, directive)
@@ -227,7 +230,13 @@ func (n *databaseNode) manage(ctx context.Context, applied *hostproto.DatabaseNo
 			return
 		}
 		n.observe(state, directive, pending)
-		if !state.up || pending != nil || (!asksApply && !failed && took && proto.Equal(directive, applied) && (!refused || time.Since(refusedAt) < n.sup.cfg.RefusedCredentialRetry)) {
+		settled := !asksApply && !failed && took && proto.Equal(directive, applied)
+		if alone := directive.GetRole() == hostproto.DatabaseRole_DATABASE_ROLE_PRIMARY && !directive.GetStandby(); state.up && settled && !refused && alone {
+			next.Reset(databaseAloneInterval)
+		} else {
+			next.Reset(databaseStatusInterval)
+		}
+		if !state.up || pending != nil || (settled && (!refused || time.Since(refusedAt) < n.sup.cfg.RefusedCredentialRetry)) {
 			continue
 		}
 		pending = directive

@@ -64,6 +64,10 @@ const (
 	webhookSecret = "whsec_dGVzdC13ZWJob29rLXNlY3JldC1rZXk="
 )
 
+// Closing any httptest server closes the default transport's connections,
+// also under another test's request.
+var client = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
 type env struct {
 	t            *testing.T
 	pool         *pgxpool.Pool
@@ -301,7 +305,7 @@ func (e *env) send(method, path, token string, body any, header http.Header) (*h
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	return http.DefaultClient.Do(req)
+	return client.Do(req)
 }
 
 func (e *env) deploy() apitypes.Deployment {
@@ -327,7 +331,7 @@ func (e *env) deployApp(app string) apitypes.Deployment {
 	for k, v := range upload.Upload.Headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil || resp.StatusCode != 200 {
 		e.t.Fatalf("put source: %v %v", resp, err)
 	}

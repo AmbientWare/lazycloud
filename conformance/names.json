@@ -399,7 +399,7 @@
     },
     "database_node": {"fields": ["role", "phase", "availability_zone", "streaming", "lag_bytes"]},
     "database_options": {
-      "fields": ["available", "unavailable_reason", "unavailable_message", "sizes", "engines", "disk"]
+      "fields": ["available", "unavailable_reason", "unavailable_message", "sizes", "default_size", "engines", "disk"]
     },
     "database_size": {
       "fields": ["name", "cpu_millis", "memory_bytes", "monthly_nanos", "high_availability_monthly_nanos"]

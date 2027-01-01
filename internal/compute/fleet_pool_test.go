@@ -80,7 +80,11 @@ func smallestPoolType(t *testing.T, size billing.DatabaseSize) compute.CatalogTy
 	types := compute.Catalog(true)
 	slices.SortStableFunc(types, func(a, b compute.CatalogType) int { return int(a.VCPUs() - b.VCPUs()) })
 	for _, typ := range types {
-		if u := typ.Usable(0); u.CPUMillis >= size.CPUMillis && u.MemoryBytes >= size.MemoryBytes {
+		held := int64(1)
+		if typ.SharedOnly {
+			held = 2
+		}
+		if u := typ.Usable(0); int64(u.CPUMillis) >= held*int64(size.CPUMillis) && u.MemoryBytes >= held*size.MemoryBytes {
 			return typ
 		}
 	}

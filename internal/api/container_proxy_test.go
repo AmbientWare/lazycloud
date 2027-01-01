@@ -270,7 +270,7 @@ select 1`, subdomain, workspace, host)
 			}
 			req.Host = subdomain + ".lazycloud.test"
 			req.Header.Set("Authorization", "Bearer "+token)
-			return http.DefaultClient.Do(req)
+			return client.Do(req)
 		},
 	}
 

@@ -51,6 +51,7 @@ type engineBox struct {
 type engineNode struct {
 	b                *engineBox
 	name, volume     string
+	memory           string
 	role             string
 	epoch            int
 	primary          *engineNode
@@ -131,7 +132,7 @@ func (b *engineBox) dropCredential(name string) {
 }
 
 func (b *engineBox) node(suffix string) *engineNode {
-	n := &engineNode{b: b, name: b.prefix + "-" + suffix, volume: b.prefix + "-" + suffix, durable: true}
+	n := &engineNode{b: b, name: b.prefix + "-" + suffix, volume: b.prefix + "-" + suffix, memory: "1g", durable: true}
 	testkit.MustDocker(b.t, "volume", "create", n.volume)
 	b.t.Cleanup(func() {
 		_, _ = testkit.Docker(b.t, "rm", "-f", n.name+"-fwd", n.name)
@@ -189,7 +190,7 @@ func (n *engineNode) run() {
 	n.stop()
 	command := n.b.e.start(n.durable)
 	declared := testkit.MustDocker(n.b.t, "image", "inspect", "-f", "{{range $path, $_ := .Config.Volumes}}{{$path}} {{end}}", n.b.e.image)
-	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", "1g",
+	args := []string{"run", "-d", "--name", n.name, "--network", n.b.network, "--memory", n.memory,
 		"-v", n.volume + ":" + VolumeMount, "-v", n.b.passwd + ":/etc/passwd:ro", "-v", n.b.group + ":/etc/group:ro",
 		"-v", filepath.Join(n.b.dir, "tools") + ":" + toolsDir + ":ro",
 		"--read-only", "--tmpfs", fmt.Sprintf("/tmp:size=%d,mode=1777", hostproto.DatabaseTmpBytes),
@@ -566,11 +567,28 @@ func TestPostgresCredentialsCannotEscapeTheEngineOrSteerThePlatform(t *testing.T
 		}
 	})
 
-	phase(t, "a standby copies and streams from its primary", func() {
+	phase(t, "a standby with less memory copies and streams from a primary whose clients hold every connection", func() {
+		holders := b.prefix + "-holders"
+		t.Cleanup(func() { _, _ = testkit.Docker(t, "rm", "-f", holders) })
+		hold := fmt.Sprintf(`psql -XAtq "host=%s port=%d user=writer dbname=postgres application_name=holder" -c "select pg_sleep(3600)"`, first.name, b.e.port+10000)
+		testkit.MustDocker(t, "run", "-d", "--name", holders, "--network", b.network, "-e", "PGPASSWORD="+b.credential("writer").password, "--entrypoint", "bash", b.e.image,
+			"-c", "for _ in {1..120}; do "+hold+" & done; exec sleep infinity")
+		first.await("no connection left for a client", func() error {
+			out, err := first.as("writer", "postgres", "select 1")
+			if err == nil {
+				testkit.MustDocker(t, "exec", "-d", holders, "bash", "-c", hold)
+			}
+			if err == nil || !strings.Contains(out, "connection slots are reserved") {
+				return fmt.Errorf("a client is answered %q", out)
+			}
+			return nil
+		})
+		second.memory = "512m"
 		second.direct("standby", 1, first, false)
 		second.run()
 		second.mustApply()
 		second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
+		first.platformSQL("postgres", "select pg_catalog.pg_terminate_backend(pid, 5000) from pg_catalog.pg_stat_activity where application_name = 'holder'")
 		second.await("the orders on the standby", func() error {
 			out, err := second.as("reporting", "postgres", "select count(*) from shop.orders")
 			if err != nil || out != "3" {

@@ -326,9 +326,11 @@ const (
 // DatabaseOptions is which databases a workspace can create.
 type DatabaseOptions struct {
 	// Whether the workspace can create a database.
-	Available bool                   `json:"available"`
-	Disk      DatabaseDiskOptions    `json:"disk"`
-	Engines   []DatabaseEngineOption `json:"engines"`
+	Available bool `json:"available"`
+	// The size to use when none is chosen.
+	DefaultSize string                 `json:"default_size"`
+	Disk        DatabaseDiskOptions    `json:"disk"`
+	Engines     []DatabaseEngineOption `json:"engines"`
 	// Smallest first.
 	Sizes []DatabaseSize `json:"sizes"`
 	// The reason in words, for people.

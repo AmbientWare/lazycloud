@@ -22,6 +22,13 @@ function options(overrides: Partial<Schemas["DatabaseOptions"]> = {}): Schemas["
     available: true,
     sizes: [
       {
+        name: "nano",
+        cpu_millis: 125,
+        memory_bytes: gib / 2,
+        monthly_nanos: 7_000_000_000,
+        high_availability_monthly_nanos: 9_000_000_000,
+      },
+      {
         name: "small",
         cpu_millis: 500,
         memory_bytes: 4 * gib,
@@ -36,6 +43,7 @@ function options(overrides: Partial<Schemas["DatabaseOptions"]> = {}): Schemas["
         high_availability_monthly_nanos: 120_000_000_000,
       },
     ],
+    default_size: "small",
     engines: [
       { engine: "postgres", major_version: 17, port: 5432 },
       { engine: "valkey", major_version: 8, port: 6379 },

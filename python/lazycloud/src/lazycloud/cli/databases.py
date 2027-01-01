@@ -112,6 +112,10 @@ def database_list(ctx: typer.Context, workspace: WorkspaceOption = None) -> None
     emit_list(ctx, databases, table("Databases", columns, rows))
 
 
+def _monthly(nanos: int) -> str:
+    return dollars(nanos, places=0 if nanos >= 10_000_000_000 else 2)
+
+
 @database_app.command(
     "options", help="Show whether the workspace can have databases, and what one can be."
 )
@@ -122,8 +126,8 @@ def database_options(ctx: typer.Context, workspace: WorkspaceOption = None) -> N
         "available": "yes" if options.available else "no",
         "sizes": [
             f"{item.name}: {cpus(item.cpu_millis)}, {binary_size(item.memory_bytes)}, "
-            f"about {dollars(item.monthly_nanos, places=0)} a month, "
-            f"{dollars(item.high_availability_monthly_nanos, places=0)} with high availability"
+            f"about {_monthly(item.monthly_nanos)} a month, "
+            f"{_monthly(item.high_availability_monthly_nanos)} with high availability"
             for item in options.sizes
         ],
         "engines": [

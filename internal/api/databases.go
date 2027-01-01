@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
+	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/databases"
 	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/identity"
@@ -22,8 +23,8 @@ func (s *server) GetDatabaseOptions(ctx context.Context, _ GetDatabaseOptionsReq
 	}
 	out := GetDatabaseOptions200JSONResponse{
 		Available: options.Unavailable == nil,
-		Sizes:     options.Sizes,
-		Engines:   make([]apitypes.DatabaseEngineOption, len(options.Engines)),
+		Sizes:     options.Sizes, DefaultSize: billing.DefaultDatabaseSize,
+		Engines: make([]apitypes.DatabaseEngineOption, len(options.Engines)),
 		Disk: apitypes.DatabaseDiskOptions{
 			MinGib: options.MinVolumeGiB, MaxGib: options.MaxVolumeGiB, DefaultGib: options.DefaultVolumeGiB,
 			AutoGrow: apitypes.DatabaseDiskAutoGrow{

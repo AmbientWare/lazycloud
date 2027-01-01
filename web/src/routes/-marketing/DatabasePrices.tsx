@@ -1,6 +1,6 @@
 import type { Schemas } from "@/lib/api/client";
 import { formatCompute } from "@/lib/format";
-import { formatWholeDollars } from "@/lib/money";
+import { formatMonthlyNanos } from "@/lib/money";
 
 import { MarketingCard } from "./MarketingPrimitives";
 
@@ -32,10 +32,10 @@ export function DatabasePrices({ sizes }: { sizes: readonly Schemas["DatabaseSiz
                   </span>
                 </th>
                 <td className="px-3 py-2 text-right font-mono font-medium text-brand">
-                  {formatWholeDollars(size.monthly_nanos)}
+                  {formatMonthlyNanos(size.monthly_nanos)}
                 </td>
                 <td className="py-2 pl-3 text-right font-mono">
-                  {formatWholeDollars(size.high_availability_monthly_nanos)}
+                  {formatMonthlyNanos(size.high_availability_monthly_nanos)}
                 </td>
               </tr>
             ))}

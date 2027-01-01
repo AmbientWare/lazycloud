@@ -5202,6 +5202,8 @@ export interface components {
             unavailable_message?: string;
             /** @description Smallest first. */
             sizes: components["schemas"]["DatabaseSize"][];
+            /** @description The size to use when none is chosen. */
+            default_size: string;
             engines: components["schemas"]["DatabaseEngineOption"][];
             disk: components["schemas"]["DatabaseDiskOptions"];
         };
