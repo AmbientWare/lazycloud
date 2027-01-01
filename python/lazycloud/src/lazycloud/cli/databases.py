@@ -236,7 +236,7 @@ def database_show(
                     "created": timestamp(database.created_at),
                 },
                 title=f"{client.workspace}/{database.name}",
-                message=database.status.message or "",
+                message=database.status.message or database.upgrade_failure or "",
             ),
             _credential_table(credentials),
         ),

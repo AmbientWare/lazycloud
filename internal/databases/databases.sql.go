@@ -362,7 +362,7 @@ select root.id, root.workspace_id
 from databases root
 join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where root.replica_of is null and root.deleted_at is null and f.container_state = 'ready'
+where root.replica_of is null and root.deleted_at is null and root.upgrade_to is null and f.container_state = 'ready'
   and v.ec2_volume_id is not null and v.formatted_at is not null and v.delete_requested_at is null
   and v.state not in ('creating', 'deleting', 'lost')
   and root.id > $1 and ($2::uuid is null or root.id = $2::uuid)
@@ -592,7 +592,7 @@ func (q *Queries) LiveDatabaseNamed(ctx context.Context, arg LiveDatabaseNamedPa
 
 const lockDatabase = `-- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
 from databases d
 where d.workspace_id = $1 and d.id = $2 and d.deleted_at is null and d.replica_of is null
 for update
@@ -619,6 +619,7 @@ type LockDatabaseRow struct {
 	ResizeTo         *string
 	UpgradeFrom      *int32
 	UpgradeTo        *int32
+	UpgradeStep      *string
 	UpgradeBackupID  *uuid.UUID
 }
 
@@ -641,6 +642,7 @@ func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (Loc
 		&i.ResizeTo,
 		&i.UpgradeFrom,
 		&i.UpgradeTo,
+		&i.UpgradeStep,
 		&i.UpgradeBackupID,
 	)
 	return i, err
@@ -648,7 +650,7 @@ func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (Loc
 
 const lockWorkspaceDatabases = `-- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = $1 and d.deleted_at is null and d.replica_of is null
@@ -678,6 +680,7 @@ type LockWorkspaceDatabasesRow struct {
 	ResizeTo         *string
 	UpgradeFrom      *int32
 	UpgradeTo        *int32
+	UpgradeStep      *string
 	UpgradeBackupID  *uuid.UUID
 }
 
@@ -706,6 +709,7 @@ func (q *Queries) LockWorkspaceDatabases(ctx context.Context, arg LockWorkspaceD
 			&i.ResizeTo,
 			&i.UpgradeFrom,
 			&i.UpgradeTo,
+			&i.UpgradeStep,
 			&i.UpgradeBackupID,
 		); err != nil {
 			return nil, err

@@ -14,14 +14,14 @@ returning id;
 
 -- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
 from databases d
 where d.workspace_id = @workspace_id and d.id = @id and d.deleted_at is null and d.replica_of is null
 for update;
 
 -- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = @workspace_id and d.deleted_at is null and d.replica_of is null
@@ -122,7 +122,7 @@ select root.id, root.workspace_id
 from databases root
 join database_facts f on f.id = root.primary_id
 join block_volumes v on v.id = f.block_volume_id
-where root.replica_of is null and root.deleted_at is null and f.container_state = 'ready'
+where root.replica_of is null and root.deleted_at is null and root.upgrade_to is null and f.container_state = 'ready'
   and v.ec2_volume_id is not null and v.formatted_at is not null and v.delete_requested_at is null
   and v.state not in ('creating', 'deleting', 'lost')
   and root.id > @after and (sqlc.narg(only_id)::uuid is null or root.id = sqlc.narg(only_id)::uuid)

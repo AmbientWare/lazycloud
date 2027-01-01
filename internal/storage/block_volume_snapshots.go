@@ -28,11 +28,13 @@ type BlockVolumeSnapshotKind string
 const (
 	BlockVolumeSnapshotScheduled BlockVolumeSnapshotKind = "scheduled"
 	BlockVolumeSnapshotManual    BlockVolumeSnapshotKind = "manual"
-	// BlockVolumeSnapshotUpgrade and BlockVolumeSnapshotFinal are taken once
-	// no container uses the volume.
-	BlockVolumeSnapshotUpgrade BlockVolumeSnapshotKind = "upgrade"
-	BlockVolumeSnapshotFinal   BlockVolumeSnapshotKind = "final"
+	BlockVolumeSnapshotUpgrade   BlockVolumeSnapshotKind = "upgrade"
+	BlockVolumeSnapshotFinal     BlockVolumeSnapshotKind = "final"
 )
+
+func (k BlockVolumeSnapshotKind) needsFreeVolume() bool {
+	return k == BlockVolumeSnapshotUpgrade || k == BlockVolumeSnapshotFinal
+}
 
 type BlockVolumeSnapshotState string
 
@@ -97,6 +99,37 @@ func (s *Storage) RequestBlockVolumeSnapshot(ctx context.Context, tx pgx.Tx, req
 		return uuid.Nil, err
 	}
 	return id, nil
+}
+
+// BlockVolumeSnapshotTaken reports whether the snapshot holds the volume as
+// it was: EC2 fixes what a snapshot holds when it starts it, so the volume
+// may change before the snapshot is ready. ok is false for one that failed
+// or is gone.
+func (s *Storage) BlockVolumeSnapshotTaken(ctx context.Context, tx pgx.Tx, id uuid.UUID) (taken, ok bool, err error) {
+	row, err := s.queries.WithTx(tx).BlockVolumeSnapshotProgress(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("read block volume snapshot %s: %w", id, err)
+	}
+	return row.Taken, !row.Failed, nil
+}
+
+// MakeDatabaseBackupFinal makes an earlier backup the one a deleted database
+// leaves behind. ok is false for one that failed or is gone.
+func (s *Storage) MakeDatabaseBackupFinal(ctx context.Context, tx pgx.Tx, id uuid.UUID) (ok bool, err error) {
+	row, err := s.queries.WithTx(tx).MakeBlockVolumeSnapshotFinal(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("make backup %s final: %w", id, err)
+	}
+	if BlockVolumeSnapshotState(row.State) != BlockVolumeSnapshotReady {
+		return true, nil
+	}
+	return true, s.ExpireDatabaseBackups(ctx, tx, row.DatabaseID)
 }
 
 func snapshotOut(row ListBlockVolumeSnapshotsRow) BlockVolumeSnapshot {
@@ -385,7 +418,7 @@ func (p *snapshotPass) step(ctx context.Context, r ActiveBlockVolumeSnapshotsRow
 	case found:
 	case r.Ec2VolumeID == nil || r.VolumeState == nil || BlockVolumeState(*r.VolumeState) == BlockVolumeLost:
 		return p.finish(ctx, r, BlockVolumeSnapshotFailed, nil, nil)
-	case !r.VolumeFree && slices.Contains([]BlockVolumeSnapshotKind{BlockVolumeSnapshotUpgrade, BlockVolumeSnapshotFinal}, BlockVolumeSnapshotKind(r.Kind)):
+	case !r.VolumeFree && BlockVolumeSnapshotKind(r.Kind).needsFreeVolume():
 		return nil
 	default:
 		out, err := p.client.CreateSnapshot(ctx, &ec2.CreateSnapshotInput{

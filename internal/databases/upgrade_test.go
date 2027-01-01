@@ -1,6 +1,7 @@
 package databases_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -9,12 +10,11 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/control"
 	"github.com/AmbientWare/lazycloud/internal/database/dbtest"
 	"github.com/AmbientWare/lazycloud/internal/databases"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
-const unconvertedExit = 76
-
-// older makes the database one the version before its engine's made.
+// older makes the database one of the version before its engine's newest.
 func (f *fixture) older(db databases.Database) (from, to int32) {
 	f.t.Helper()
 	to = int32(db.MajorVersion)
@@ -22,19 +22,35 @@ func (f *fixture) older(db databases.Database) (from, to int32) {
 	return to - 1, to
 }
 
-func (f *fixture) version(id databases.ID) int32 {
-	f.t.Helper()
-	return dbtest.One[int32](f.t, f.pool, "select major_version from databases where id = $1", uuid.UUID(id))
+func (n *node) fails(reason string, exit int) {
+	n.f.t.Helper()
+	n.f.Release(n.engine)
+	dbtest.Exec(n.f.t, n.f.pool, "update containers set stop_reason = $2, exit_code = $3 where id = $1", n.engine.Container, reason, exit)
 }
 
-func (f *fixture) node(of *node) *node {
+// prepared runs the upgrade to where its backup is asked for and no
+// container holds the disk.
+func (f *fixture) prepared(n *node) {
 	f.t.Helper()
-	for _, n := range f.nodes(of.id) {
-		if n.ID == of.id {
-			return f.run(n)
-		}
-	}
-	return f.run(of.of)
+	f.End(n.engine)
+	old := f.run(n.of)
+	old.asPrimary(false, false)
+	f.settle()
+	f.End(old.engine)
+}
+
+// converting runs the upgrade to where the new version is started on the
+// backed up disk.
+func (f *fixture) converting(n *node) {
+	f.t.Helper()
+	f.prepared(n)
+	f.Passes()
+	f.settle()
+}
+
+func (f *fixture) script(id control.WorkloadID) string {
+	f.t.Helper()
+	return strings.Join(*f.releasedSpec(id).Pod.Command, " ")
 }
 
 func TestAnUpgradeStopsTheDatabaseBacksItUpAndServesOnTheNewVersion(t *testing.T) {
@@ -44,13 +60,14 @@ func TestAnUpgradeStopsTheDatabaseBacksItUpAndServesOnTheNewVersion(t *testing.T
 	from, to := f.older(p.db)
 
 	got := f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
-	if got.Status.Reason != databases.ReasonUpgrading || f.workload(p.primary.of.Workload) != control.WorkloadStopped || f.workload(p.standby.of.Workload) != control.WorkloadStopped {
-		t.Fatalf("a database told to upgrade is %+v, want both nodes stopped for it", got.Status)
+	if got.Status.Reason != databases.ReasonUpgrading || f.workload(p.standby.of.Workload) != control.WorkloadStopped {
+		t.Fatalf("a database told to upgrade is %+v, want it upgrading with its standby stopped", got.Status)
 	}
 	size := largest()
 	for name, call := range map[string]func() error{
-		"start": func() error { _, err := f.databases.Start(t.Context(), f.ws, p.db.ID); return err },
-		"stop":  func() error { _, err := f.databases.Stop(t.Context(), f.ws, p.db.ID); return err },
+		"start":   func() error { _, err := f.databases.Start(t.Context(), f.ws, p.db.ID); return err },
+		"stop":    func() error { _, err := f.databases.Stop(t.Context(), f.ws, p.db.ID); return err },
+		"back up": func() error { _, err := f.databases.CreateBackup(t.Context(), f.ws, p.db.ID); return err },
 		"resize": func() error {
 			_, err := f.databases.Update(t.Context(), f.ws, p.db.ID, databases.UpdateRequest{Size: &size})
 			return err
@@ -61,23 +78,30 @@ func TestAnUpgradeStopsTheDatabaseBacksItUpAndServesOnTheNewVersion(t *testing.T
 		}
 	}
 
-	f.Passes()
-	f.settle()
-	if n := len(f.ec2.Snapshots()); n != 0 || f.version(p.db.ID) != from {
-		t.Fatalf("with its engine still running the database is on %d with %d backups, want %d and none", f.version(p.db.ID), n, from)
-	}
 	f.End(p.standby.engine)
 	f.End(p.primary.engine)
+	old := f.run(p.primary.of)
+	old.asPrimary(false, false)
+	f.settle()
+	if f.workload(p.primary.of.Workload) != control.WorkloadStopped {
+		t.Fatal("the prepared database was not stopped for its backup")
+	}
+	f.Passes()
+	f.settle()
+	if n := len(f.ec2.Snapshots()); n != 0 || f.get(p.db.ID).MajorVersion != int(from) {
+		t.Fatalf("with its engine still running the database is on %d with %d backups, want %d and none", f.get(p.db.ID).MajorVersion, n, from)
+	}
+	f.End(old.engine)
 	f.Passes()
 	if n := len(f.ec2.Snapshots()); n != 1 {
 		t.Fatalf("the stopped database has %d backups, want one before it is converted", n)
 	}
 	f.settle()
-	if f.version(p.db.ID) != to || f.workload(p.primary.of.Workload) != control.WorkloadActive || f.workload(p.standby.of.Workload) != control.WorkloadStopped {
-		t.Fatalf("backed up, the database is on %d; want its primary alone started on %d", f.version(p.db.ID), to)
+	if f.get(p.db.ID).MajorVersion != int(to) || f.workload(p.primary.of.Workload) != control.WorkloadActive || f.workload(p.standby.of.Workload) != control.WorkloadStopped {
+		t.Fatalf("backed up, the database is on %d; want its primary alone started on %d", f.get(p.db.ID).MajorVersion, to)
 	}
 
-	primary := f.node(p.primary)
+	primary := f.run(p.primary.of)
 	f.settle()
 	if got := f.get(p.db.ID); got.Status.Reason != databases.ReasonUpgrading {
 		t.Fatalf("before the new version serves the database is %+v, want it still upgrading", got.Status)
@@ -92,42 +116,113 @@ func TestAnUpgradeStopsTheDatabaseBacksItUpAndServesOnTheNewVersion(t *testing.T
 	}
 }
 
-func TestAnUpgradeThatCannotHappenLeavesTheDatabaseOnItsVersion(t *testing.T) {
+func TestAnUpgradeThatFailsEndsWithTheDatabaseStartedOnTheVersionItsDataIsOf(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		arrange func(f *fixture)
-		fail    func(f *fixture, n *node)
+		name     string
+		fail     func(f *fixture, p pair)
+		upgraded bool
 	}{
-		{name: "the backup fails", arrange: (*fixture).refuseSnapshots},
-		{name: "the data cannot be converted", fail: func(f *fixture, n *node) {
-			dbtest.Exec(f.t, f.pool, "update containers set exit_code = $2 where id = $1", n.engine.Container, unconvertedExit)
-			f.Release(n.engine)
+		{name: "the old version cannot be prepared", fail: func(f *fixture, p pair) {
+			f.End(p.primary.engine)
+			f.run(p.primary.of).fails("start_failed", databases.UnconvertedExit)
+		}},
+		{name: "the old version does not start", fail: func(f *fixture, p pair) {
+			f.End(p.primary.engine)
+			for range execution.StartFailureLimit {
+				f.run(p.primary.of).fails("crashed", 1)
+			}
+		}},
+		{name: "the backup fails", fail: func(f *fixture, p pair) {
+			f.refuseSnapshots()
+			f.prepared(p.primary)
+			f.Passes()
+		}},
+		{name: "the data cannot be converted", fail: func(f *fixture, p pair) {
+			f.converting(p.primary)
+			f.run(p.primary.of).fails("start_failed", databases.UnconvertedExit)
+		}},
+		{name: "the new version does not start", upgraded: true, fail: func(f *fixture, p pair) {
+			f.converting(p.primary)
+			for range execution.StartFailureLimit {
+				f.run(p.primary.of).fails("crashed", 1)
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
-			db := f.postgres()
-			n := f.run(f.nodes(db.ID)[0])
-			n.asPrimary(false, false)
-			from, to := f.older(db)
-			f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
-			if tc.arrange != nil {
-				tc.arrange(f)
-			}
-			f.End(n.engine)
-			f.Passes()
+			p := f.streaming(apitypes.Postgres)
+			from, to := f.older(p.db)
+			f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
+			preparing := f.script(p.db.Workload)
+			f.End(p.standby.engine)
+			tc.fail(f, p)
 			f.settle()
-			if tc.fail != nil {
-				tc.fail(f, f.node(n))
-				f.settle()
+
+			got, want := f.get(p.db.ID), from
+			if tc.upgraded {
+				want = to
 			}
-			got := f.get(db.ID)
-			if got.MajorVersion != int(from) || got.UpgradeFailure == "" || got.Status.Reason == databases.ReasonUpgrading {
-				t.Fatalf("the database is on %d, %+v, with failure %q; want it on %d and the reason told", got.MajorVersion, got.Status, got.UpgradeFailure, from)
+			if got.MajorVersion != int(want) || got.UpgradeFailure == "" || got.Status.Reason == databases.ReasonUpgrading {
+				t.Fatalf("the database is on %d, %+v, with failure %q; want it on %d and the reason told", got.MajorVersion, got.Status, got.UpgradeFailure, want)
+			}
+			for _, n := range []*node{p.primary, p.standby} {
+				if f.workload(n.of.Workload) != control.WorkloadActive {
+					t.Errorf("the %s was left stopped", n.of.Role)
+				}
+			}
+			if f.script(p.primary.of.Workload) != f.script(p.standby.of.Workload) || f.script(p.primary.of.Workload) == preparing {
+				t.Error("the primary does not run its version's ordinary command")
 			}
 		})
+	}
+}
+
+func TestADatabaseDeletedWhileItsDataIsConvertedLeavesTheBackupFromBefore(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db := f.postgres()
+	n := f.run(f.nodes(db.ID)[0])
+	n.asPrimary(false, false)
+	from, to := f.older(db)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.converting(n)
+	converting := f.run(n.of)
+	if _, err := f.databases.Delete(t.Context(), f.ws, db.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	f.End(converting.engine)
+	f.Passes()
+	if kept := f.backups(); len(kept) != 1 || kept[0].MajorVersion != from || kept[0].Kind != storage.BlockVolumeSnapshotFinal ||
+		kept[0].State != storage.BlockVolumeSnapshotReady || kept[0].ExpiresAt != nil || len(f.ec2.Volumes()) != 0 {
+		t.Fatalf("backups %+v and volumes %+v, want only the backup on %d, kept until deleted", kept, f.ec2.Volumes(), from)
+	}
+}
+
+func TestACacheServesTheNewVersionOnlyOnceTheOldContainerEnded(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db, err := f.databases.Create(t.Context(), f.ws, databases.CreateRequest{Name: "orders", Engine: apitypes.Valkey, Size: smallest(), Mode: databases.ModeCache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := f.run(f.nodes(db.ID)[0])
+	old.asPrimary(false, false)
+	from, to := f.older(db)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.settle()
+	old.asPrimary(false, false)
+	f.settle()
+	if got := f.get(db.ID); got.MajorVersion != int(from) || got.Status.Reason != databases.ReasonUpgrading {
+		t.Fatalf("with the old container running the cache is on %d, %+v", got.MajorVersion, got.Status)
+	}
+	f.End(old.engine)
+	f.settle()
+	f.run(old.of).asPrimary(false, false)
+	f.settle()
+	if got := f.get(db.ID); got.MajorVersion != int(to) || got.Status.Phase != databases.PhaseReady {
+		t.Fatalf("the cache is on %d, %+v; want it ready on %d", got.MajorVersion, got.Status, to)
 	}
 }
 
@@ -136,33 +231,32 @@ func TestAnUpgradeIsRefusedWhenItCouldNotKeepTheDatabaseWorking(t *testing.T) {
 	size := largest()
 	for _, tc := range []struct {
 		name string
-		to   func(from, to int32) int32
-		also *string
-		warm bool
-		// runs is how many versions past the older one the database already is.
-		runs int32
-		want apitypes.ErrorCode
+		// runs is how many versions before the engine's newest the database
+		// is, and to how many past it the one it is told to move to.
+		runs, to int32
+		also     *string
+		cold     bool
+		want     apitypes.ErrorCode
 	}{
-		{name: "to an older version", warm: true, runs: 2, to: func(_, to int32) int32 { return to }, want: apitypes.InvalidRequest},
-		{name: "to a version the platform does not run", warm: true, to: func(_, to int32) int32 { return to + 1 }, want: apitypes.InvalidRequest},
-		{name: "with another change", warm: true, to: func(_, to int32) int32 { return to }, also: &size, want: apitypes.InvalidRequest},
-		{name: "before the database serves", to: func(_, to int32) int32 { return to }, want: apitypes.Conflict},
+		{name: "to an older version", to: -1, want: apitypes.InvalidRequest},
+		{name: "to a version the platform does not run", to: 1, want: apitypes.InvalidRequest},
+		{name: "from a version whose programs the platform no longer has", runs: 2, want: apitypes.Unsupported},
+		{name: "with another change", runs: 1, also: &size, want: apitypes.InvalidRequest},
+		{name: "before the database serves", runs: 1, cold: true, want: apitypes.Conflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newFixture(t)
 			db := f.postgres()
-			if tc.warm {
+			if !tc.cold {
 				f.run(f.nodes(db.ID)[0]).asPrimary(false, false)
 			}
-			from, to := f.older(db)
-			from += tc.runs
+			from, to := int32(db.MajorVersion)-tc.runs, int32(db.MajorVersion)+tc.to
 			dbtest.Exec(t, f.pool, "update databases set major_version = $2 where id = $1", uuid.UUID(db.ID), from)
-			to = tc.to(from, to)
 			if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{MajorVersion: &to, Size: tc.also}); apitypes.CodeOf(err) != tc.want {
 				t.Fatalf("upgrade = %v, want %s", err, tc.want)
 			}
-			if f.workload(db.Workload) != control.WorkloadActive || f.version(db.ID) != from {
+			if got := f.get(db.ID); f.workload(db.Workload) != control.WorkloadActive || got.MajorVersion != int(from) || got.Status.Reason == databases.ReasonUpgrading {
 				t.Fatal("the refused upgrade changed the database")
 			}
 		})
@@ -183,9 +277,15 @@ func TestAStoppedDatabaseIsUpgradedAndStarted(t *testing.T) {
 			f.End(n.engine)
 			_, to := f.older(db)
 			f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+			if engine == apitypes.Postgres {
+				old := f.run(n.of)
+				old.asPrimary(false, false)
+				f.settle()
+				f.End(old.engine)
+			}
 			f.Passes()
 			f.settle()
-			f.node(n).asPrimary(false, false)
+			f.run(n.of).asPrimary(false, false)
 			f.settle()
 			if got := f.get(db.ID); got.Status.Phase != databases.PhaseReady || got.MajorVersion != int(to) {
 				t.Fatalf("the database is %+v on %d, want it ready on %d", got.Status, got.MajorVersion, to)
@@ -194,5 +294,20 @@ func TestAStoppedDatabaseIsUpgradedAndStarted(t *testing.T) {
 				t.Fatalf("backups %+v, want the one taken before the upgrade", backups)
 			}
 		})
+	}
+}
+
+func TestAnUpgradeThatWaitsForPaymentSaysSo(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db := f.postgres()
+	n := f.run(f.nodes(db.ID)[0])
+	n.asPrimary(false, false)
+	_, to := f.older(db)
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.End(n.engine)
+	f.cannotPay()
+	if got := f.get(db.ID); got.Status.Reason != databases.ReasonPaymentRequired {
+		t.Fatalf("the database is %+v, want it to say a payment is missing", got.Status)
 	}
 }

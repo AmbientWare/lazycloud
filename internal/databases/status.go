@@ -73,9 +73,9 @@ func settled(f DatabaseFact) (Status, bool) {
 	_, err := engineAt(apitypes.DatabaseEngine(f.Engine), f.MajorVersion)
 	unsupported := errors.Is(err, ErrNoEngineImage)
 	switch {
-	case f.UpgradeTo != nil && !lost && f.StartFailures < execution.StartFailureLimit:
+	case f.UpgradeTo != nil && !lost:
 		return Status{Phase: PhaseStarting, Reason: ReasonUpgrading, Message: fmt.Sprintf(
-			"moving to %s %d: the database stops, a backup is taken and its data is converted", f.Engine, *f.UpgradeTo)}, true
+			"moving to %s %d: the database stops, a backup is taken and its data is converted", f.Engine, *f.UpgradeTo)}, false
 	case !wanted && (f.ContainerID != nil || f.Draining):
 		return Status{Phase: PhaseStopping}, true
 	case !wanted:
@@ -144,6 +144,7 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 				}
 			}
 			switch {
+			case f.UpgradeTo != nil:
 			case f.Superseded:
 				s.Reason, s.Message = ReasonResizing, "the engine restarts at its new size"
 			case f.StartFailures > 0:
@@ -153,10 +154,14 @@ func (d *Databases) statuses(ctx context.Context, facts []DatabaseFact) ([]Statu
 			}
 			continue
 		}
-		s.Message = hold.Message
 		if !hold.Since.IsZero() {
 			s.Since = &hold.Since
 		}
+		if f.UpgradeTo != nil {
+			s.Message += "; " + hold.Message
+			continue
+		}
+		s.Message = hold.Message
 		switch hold.Kind {
 		case execution.HoldContainerLimit:
 			s.Reason = ReasonContainerLimit

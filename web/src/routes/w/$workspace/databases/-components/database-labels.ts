@@ -53,11 +53,10 @@ export function newerVersion(
   database: Pick<Schemas["Database"], "engine" | "major_version">,
   offered: Schemas["DatabaseEngineOption"][],
 ): number | undefined {
-  const versions = offered
-    .filter(({ engine }) => engine === database.engine)
-    .map(({ major_version }) => major_version);
-  const newest = Math.max(...versions);
-  return newest > database.major_version ? newest : undefined;
+  const newest = offered.find(({ engine }) => engine === database.engine);
+  return newest && newest.major_version > database.major_version
+    ? newest.major_version
+    : undefined;
 }
 
 type SizePrices = Pick<

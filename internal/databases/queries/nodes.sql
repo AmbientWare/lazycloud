@@ -17,13 +17,13 @@ from database_node_reports where database_id = @database_id;
 insert into database_node_reports as r (database_id, container_id, sequence, role, peer_connected, peer_sync, lag_bytes, streamed_from,
                                         credentials_applied, credentials_failed, volume_used_bytes, volume_total_bytes, memory_used_bytes)
 values (@database_id, @container_id, @sequence, sqlc.narg(role), @peer_connected, @peer_sync, @lag_bytes, sqlc.narg(streamed_from),
-        @credentials_applied, @credentials_failed::text[], @volume_used_bytes, @volume_total_bytes, @memory_used_bytes)
+        @credentials_applied, @credentials_failed::text[], @volume_used_bytes, @volume_total_bytes, sqlc.narg(memory_used_bytes))
 on conflict (database_id) do update
 set container_id = excluded.container_id, sequence = excluded.sequence, role = excluded.role,
     peer_connected = excluded.peer_connected, peer_sync = excluded.peer_sync, lag_bytes = excluded.lag_bytes,
     credentials_applied = excluded.credentials_applied, credentials_failed = excluded.credentials_failed,
     volume_used_bytes = excluded.volume_used_bytes, volume_total_bytes = excluded.volume_total_bytes,
-    memory_used_bytes = excluded.memory_used_bytes,
+    memory_used_bytes = coalesce(excluded.memory_used_bytes, r.memory_used_bytes),
     streamed_from = case when r.container_id = excluded.container_id and not @rebuilds::bool
                          then coalesce(excluded.streamed_from, r.streamed_from)
                          else excluded.streamed_from end,
@@ -52,11 +52,14 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        (serving.id is not null)::bool as serving,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
-       f.start_failures,
-       coalesce((select r.memory_used_bytes from database_node_reports r where r.database_id = f.id), 0)::bigint as memory_used_bytes,
+       (select r.memory_used_bytes from database_node_reports r where r.database_id = f.id) as memory_used_bytes,
+       (f.start_failures >= @start_failure_limit::int or (
+           select count(*) from containers c
+           where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
+             and c.stop_reason in ('start_failed', 'crashed', 'out_of_memory', 'exited')) >= @start_failure_limit::int)::bool as gave_up,
        exists (select 1 from containers c
-               where c.workload_id = f.workload_id and c.exit_code = @unconverted_exit::int
-                 and c.created_at > root.upgrade_started_at)::bool as unconverted,
+               where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
+                 and c.exit_code = @unconverted_exit::int)::bool as unconverted,
        coalesce(h.market = 'spot', false)::bool as on_spot,
        exists (select 1 from hosts s
                where s.id = serving.spot_host_id and s.market = 'spot' and s.state = 'online' and s.phase = 'ready')::bool as spot_ready,
@@ -85,7 +88,7 @@ order by f.replica_of nulls first, f.id;
 
 -- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > @after
   and (d.high_availability or d.resize_to is not null or d.upgrade_to is not null)
@@ -123,20 +126,25 @@ update databases set block_volume_id = sqlc.narg(block_volume_id) where id = @id
 
 -- name: StartUpgrade :exec
 update databases
-set upgrade_from = major_version, upgrade_to = @upgrade_to::int, upgrade_started_at = now(), upgrade_backup_id = sqlc.narg(backup_id), upgrade_failure = ''
+set upgrade_from = major_version, upgrade_to = @upgrade_to::int, upgrade_step = @step::text, upgrade_step_at = now(), upgrade_failure = ''
 where id = @id and replica_of is null and upgrade_to is null;
 
--- name: UpgradeBackup :one
-select (s.ec2_snapshot_id is not null and s.state in ('creating', 'ready'))::bool as taken,
-       (s.state in ('failed', 'deleting'))::bool as failed
-from databases d
-join block_volume_snapshots s on s.id = d.upgrade_backup_id
-where d.id = @id;
+-- name: SetUpgradeStep :exec
+update databases
+set upgrade_step = @step::text, upgrade_step_at = now(), upgrade_backup_id = sqlc.narg(backup_id)
+where id = @id and upgrade_to is not null;
 
--- name: SetMajorVersion :exec
-update databases set major_version = @major_version where coalesce(replica_of, id) = @id::uuid and deleted_at is null;
+-- name: ConvertUpgrade :exec
+update databases d
+set major_version = root.upgrade_to,
+    upgrade_step = case when d.id = root.id then @step::text end,
+    upgrade_step_at = case when d.id = root.id then now() end,
+    cluster_epoch = d.cluster_epoch + case when d.id = root.id then 1 else 0 end
+from databases root
+where root.id = @id and root.upgrade_to is not null and coalesce(d.replica_of, d.id) = root.id and d.deleted_at is null;
 
 -- name: EndUpgrade :exec
-update databases
-set upgrade_from = null, upgrade_to = null, upgrade_started_at = null, upgrade_backup_id = null, upgrade_failure = @failure
-where id = @id and replica_of is null;
+update databases d
+set major_version = @major_version, upgrade_from = null, upgrade_to = null, upgrade_step = null, upgrade_step_at = null,
+    upgrade_backup_id = null, upgrade_failure = case when d.replica_of is null then @failure::text else '' end
+where coalesce(d.replica_of, d.id) = @id::uuid and d.deleted_at is null;

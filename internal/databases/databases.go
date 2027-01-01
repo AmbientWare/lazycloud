@@ -134,8 +134,7 @@ type Database struct {
 	Public                     bool
 	PublicHost, PublicReadHost *string
 	PublicPort                 *int
-	// UpgradeFailure is why the last change of MajorVersion did not happen.
-	UpgradeFailure string
+	UpgradeFailure             string
 }
 
 type Page struct {
@@ -549,6 +548,19 @@ func (d *Databases) Update(ctx context.Context, workspace identity.WorkspaceID, 
 	return d.Get(ctx, workspace, id)
 }
 
+func fitsMemory(used *int64, size billing.DatabaseSize) error {
+	room := size.MemoryBytes / 100 * valkeyDurableMemoryPercent
+	switch {
+	case used == nil:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: "the database has not reported how much memory its data takes; " +
+			"stop it, start it and choose a smaller size once it is ready"}
+	case *used > room:
+		return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
+			"the database holds %d MiB in memory and %s keeps %d MiB; delete data or choose a larger size", *used>>20, size.Name, room>>20)}
+	}
+	return nil
+}
+
 func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockDatabaseRow, req UpdateRequest) error {
 	workspace := identity.WorkspaceID(row.WorkspaceID)
 	c, err := d.cluster(ctx, q, row)
@@ -584,17 +596,14 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	}
 	resize := req.Size != nil && *req.Size != running
 	if resize {
+		from := size
 		if size, err = sizeNamed(*req.Size); err != nil {
 			return err
 		}
-		e, err := engineNamed(apitypes.DatabaseEngine(row.Engine))
-		if err != nil {
-			return err
-		}
-		if room := e.memoryFor(size, Mode(row.Mode)); room > 0 && c.primary.MemoryUsedBytes > room {
-			return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-				"the database holds %d MiB in memory and %s keeps %d MiB; delete data or choose a larger size",
-				c.primary.MemoryUsedBytes>>20, size.Name, room>>20)}
+		if apitypes.DatabaseEngine(row.Engine) == apitypes.Valkey && Mode(row.Mode) == ModeDurable && size.MemoryBytes < from.MemoryBytes {
+			if err := fitsMemory(c.primary.MemoryUsedBytes, size); err != nil {
+				return err
+			}
 		}
 	}
 	volume := c.primary.VolumeTargetGib
@@ -734,14 +743,18 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 
 func (d *Databases) startNodes(ctx context.Context, tx pgx.Tx, c cluster) error {
 	for _, n := range c.nodes() {
-		if n.Replica && !n.Placed {
-			continue
-		}
-		if err := control.SetDatabaseWorkload(ctx, tx, c.workspace(), control.WorkloadID(n.WorkloadID), control.WorkloadActive); err != nil {
+		if err := d.startNode(ctx, tx, c, n); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *Databases) startNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow) error {
+	if n.Replica && !n.Placed {
+		return nil
+	}
+	return control.SetDatabaseWorkload(ctx, tx, c.workspace(), control.WorkloadID(n.WorkloadID), control.WorkloadActive)
 }
 
 // stopNodes leaves the database committing alone, so the primary's last
@@ -818,9 +831,7 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 				return Deleted{}, err
 			}
 		} else {
-			backup, err := d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{
-				Volume: *c.primary.BlockVolumeID, Kind: storage.BlockVolumeSnapshotFinal,
-			})
+			backup, err := d.requestFinalBackup(ctx, tx, c)
 			switch {
 			case errors.Is(err, storage.ErrBlockVolumeNotSnapshottable):
 				if out.KeptBackup, err = d.storage.KeepLatestDatabaseBackup(ctx, tx, row.ID); err != nil {

@@ -40,14 +40,14 @@ type engineState struct {
 	peerConnected bool
 	peerSync      bool
 	lagBytes      int64
-	memoryUsed    int64
+	memoryUsed    *int64
 	rebuild       bool
 	credentials   int64
 	refused       []string
 }
 
 func (e engineState) withoutUse() engineState {
-	e.lagBytes, e.memoryUsed = 0, 0
+	e.lagBytes, e.memoryUsed = 0, nil
 	return e
 }
 
@@ -274,7 +274,7 @@ func (n *databaseNode) status(ctx context.Context, directive *hostproto.Database
 			}
 		case "memory_used_bytes":
 			if used, err := strconv.ParseInt(value, 10, 64); err == nil {
-				state.memoryUsed = used
+				state.memoryUsed = &used
 			}
 		}
 	}

@@ -1,0 +1,17 @@
+package databases
+
+import "github.com/AmbientWare/lazycloud/internal/apitypes"
+
+const (
+	UnconvertedExit = unconvertedExit
+
+	// postgresBefore is the major version before the one new databases run.
+	postgresBefore = "docker.io/library/postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"
+	valkeyBefore   = "ghcr.io/valkey-io/valkey:8.1@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+)
+
+// The platform offers one version of each engine until the next is out.
+func init() {
+	engineImages[apitypes.Postgres] = append(engineImages[apitypes.Postgres], postgresBefore)
+	engineImages[apitypes.Valkey] = append(engineImages[apitypes.Valkey], valkeyBefore)
+}

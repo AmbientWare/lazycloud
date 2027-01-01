@@ -50,8 +50,6 @@ const (
 	PlatformUID uint32 = 1 << 20
 )
 
-// unconvertedExit is how a primary's command ends when it could not convert
-// its data to its own major version and left it as it was.
 const unconvertedExit = 76
 
 const readStdin = `{ IFS= read -r password; IFS= read -r replication; credentials=$(cat); } || :
@@ -116,9 +114,9 @@ seed=$mount/seed
 marker=$mount/platform/node
 programs=$mount/platform/programs
 converted=$mount/platform/converted
+attempted=$mount/platform/attempted
 major=@MAJOR@
 bin=
-converting=
 options='` + postgresOptions + `'
 silent=10
 keep_idle=4
@@ -127,10 +125,6 @@ keep_count=3
 
 fail() {
 	echo "lazycloud: $1" >&2
-	if [ -n "$converting" ]; then
-		unconvert
-		exit @UNCONVERTED@
-	fi
 	exit 78
 }
 
@@ -349,9 +343,15 @@ written() {
 unconvert() {
 	if [ -e "$data/global/pg_control.old" ]; then
 		mv -fT "$data/global/pg_control.old" "$data/global/pg_control"
+		sync -f "$data"
 	fi
 	rm -rf "$next"
-	sync -f "$data"
+}
+
+unconverted() {
+	trap - EXIT
+	unconvert
+	exit @UNCONVERTED@
 }
 
 adopt() {
@@ -364,11 +364,17 @@ adopt() {
 	sync "${converted%/*}"
 }
 
+# A conversion is tried once: a container that finds it was tried under this
+# epoch and did not finish restores the data as it was, so the old version
+# can run on it however the first container ended.
 convert() {
 	local from=$1 began=$SECONDS old=$programs/usr/lib/postgresql/$1/bin work server
-	converting=1
+	trap unconverted EXIT
 	unconvert
-	[ -x "$old/postgres" ] || fail "the disk does not hold the programs of Postgres $from yet; they are kept when the database next starts on it"
+	[ "$(cat "$attempted" 2> /dev/null)" != "$epoch" ] || fail "an earlier conversion to Postgres $major did not finish"
+	printf '%s\n' "$epoch" > "$attempted"
+	sync "$attempted" "${attempted%/*}"
+	[ -x "$old/postgres" ] || fail "the disk does not hold the programs of Postgres $from"
 	echo "lazycloud: converting the database from Postgres $from to $major" >&2
 	bin=$old/
 	setup "$data" ` + platformDatabase + ` "the database could not be prepared for Postgres $major" <<'SQL'
@@ -383,35 +389,32 @@ SQL
 	echo 'local all ` + engineUser + ` trust' > "$work/pg_hba.conf"
 	chown -R engine:engine "$work"
 	server="-c hba_file=$work/pg_hba.conf -c ident_file=$conf/pg_ident.conf -c synchronous_standby_names="
+	server="$server -c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries="
 	if ! (cd "$work" && gosu engine env PGOPTIONS="$options" pg_upgrade --link --jobs=2 --username=` + engineUser + ` \
 		--old-bindir="$old" --new-bindir="/usr/lib/postgresql/$major/bin" --old-datadir="$data" --new-datadir="$next" \
 		--socketdir="$work" --old-options="$server" --new-options="$server") > "$work/log" 2>&1; then
 		tail -n 40 "$work/log" >&2
-		find "$next/pg_upgrade_output.d" -name '*.txt' -exec cat {} + >&2 2> /dev/null || true
+		gosu engine find "$next/pg_upgrade_output.d" -type f -name '*.txt' -exec cat {} + >&2 2> /dev/null || true
 		fail "Postgres $major does not take the database as it is"
 	fi
 	sync -f "$next"
 	: > "$converted"
 	sync "$converted" "${converted%/*}"
-	converting=
+	trap - EXIT
 	rm -rf "$work"
 	echo "lazycloud: converted the database in $(( SECONDS - began )) s" >&2
 }
 
-# The next major version converts the data directory with the programs that
-# wrote it, which its image does not have.
+# pg_upgrade runs the old version's programs too, which the new version's
+# image does not have. The copy and the new data directory need the space.
 keep_programs() {
-	local version
-	version=$(postgres -V)
-	if [ "$(cat "$programs/version" 2> /dev/null)" = "$version" ]; then
-		return
-	fi
-	rm -rf "$programs" "$programs.new"
-	install -d -m 0755 "$programs.new"
-	cp -a --parents "/usr/lib/postgresql/$major" "/usr/share/postgresql/$major" /usr/share/postgresql/postgresql.conf.sample "$programs.new"
-	printf '%s\n' "$version" > "$programs.new/version"
-	sync -f "$programs.new"
-	mv -T "$programs.new" "$programs"
+	local free
+	free=$(( $(df -Pk "$mount" | awk 'NR == 2 { print $4 }') / 1024 ))
+	[ "$free" -ge 300 ] || fail "an upgrade needs 300 MiB free on the disk and it has $free"
+	rm -rf "$programs"
+	install -d -m 0755 "$programs"
+	cp -a --parents "/usr/lib/postgresql/$major" "/usr/share/postgresql/$major" /usr/share/postgresql/postgresql.conf.sample "$programs"
+	sync -f "$programs"
 }
 
 if [ -e "$converted" ]; then
@@ -425,6 +428,14 @@ if [ "$role" = primary ] && [ -s "$data/PG_VERSION" ]; then
 		: > ` + postgresSeeding + `
 		convert "$from"
 		adopt
+	else
+		unconvert
+	fi
+	rm -rf "$programs" "$attempted"
+	if [ "@UPGRADES@" = 1 ]; then
+		trap unconverted EXIT
+		keep_programs
+		trap - EXIT
 	fi
 fi
 
@@ -528,7 +539,6 @@ do \$\$ begin if to_regclass('` + postgresClosed + `') is not null then update p
 SQL
 fi
 rm -f ` + postgresSeeding + `
-keep_programs
 
 limit=$(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo max)
 if [ "$limit" = max ]; then
@@ -1022,6 +1032,13 @@ type engine struct {
 	status     string
 	apply      string
 	owner      string
+	// upgrades keeps the version's programs on the volume for the next one.
+	upgrades bool
+}
+
+var engineImages = map[apitypes.DatabaseEngine][]string{
+	apitypes.Postgres: platformimages.PostgresImages(),
+	apitypes.Valkey:   platformimages.ValkeyImages(),
 }
 
 func engineNames() []apitypes.DatabaseEngine {
@@ -1059,7 +1076,7 @@ func engineNamed(name apitypes.DatabaseEngine) (engine, error) {
 	switch name {
 	case apitypes.Postgres:
 		return engine{
-			name: name, port: postgresPort, images: platformimages.PostgresImages(), stopSignal: "INT",
+			name: name, port: postgresPort, images: engineImages[name], stopSignal: "INT",
 			shell: "bash", status: postgresStatus, apply: postgresApply, owner: "postgres",
 			probe: `
 pg_isready -q -h 127.0.0.1 -p @PORT@
@@ -1072,7 +1089,7 @@ esac`,
 		}, nil
 	case apitypes.Valkey:
 		return engine{
-			name: name, port: valkeyPort, images: platformimages.ValkeyImages(), stopSignal: "TERM",
+			name: name, port: valkeyPort, images: engineImages[name], stopSignal: "TERM",
 			shell: "sh", status: valkeyStatus, apply: valkeyApply, owner: "default",
 			probe: `
 case "$(VALKEYCLI_AUTH=` + probeUser + ` valkey-cli --user ` + probeUser + ` -h 127.0.0.1 -p @PORT@ ping 2> /dev/null)" in
@@ -1115,17 +1132,11 @@ func (e engine) runtime(port int, engineUID uint32) Runtime {
 	}
 }
 
-// memoryFor is the most data the engine keeps in memory at a size, or 0 when
-// its data is on disk or a cache's, which it drops to fit.
-func (e engine) memoryFor(size billing.DatabaseSize, mode Mode) int64 {
-	if e.name == apitypes.Postgres || mode != ModeDurable {
-		return 0
-	}
-	return size.MemoryBytes / 100 * valkeyDurableMemoryPercent
-}
-
 func (e engine) start(durable bool) []string {
-	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port), "@MAJOR@", strconv.Itoa(int(e.major)), "@UNCONVERTED@", strconv.Itoa(unconvertedExit)}
+	replace := []string{"@MOUNT@", VolumeMount, "@PORT@", strconv.Itoa(e.port), "@MAJOR@", strconv.Itoa(int(e.major)), "@UNCONVERTED@", strconv.Itoa(unconvertedExit), "@UPGRADES@", "0"}
+	if e.upgrades {
+		replace[len(replace)-1] = "1"
+	}
 	if e.name == apitypes.Postgres {
 		return []string{e.shell, "-c", readStdin + strings.NewReplacer(replace...).Replace(postgresStart)}
 	}

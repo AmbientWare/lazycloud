@@ -39,7 +39,7 @@ type NodeReport struct {
 	CredentialsApplied                int64
 	CredentialsFailed                 []string
 	VolumeUsedBytes, VolumeTotalBytes int64
-	MemoryUsedBytes                   int64
+	MemoryUsedBytes                   *int64
 }
 
 type NodeCredential struct {

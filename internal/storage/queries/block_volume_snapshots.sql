@@ -15,6 +15,15 @@ returning id;
 update block_volume_snapshots set expires_at = now()
 where block_volume_id = @block_volume_id and kind <> 'final' and state = 'failed' and expires_at is null;
 
+-- name: BlockVolumeSnapshotProgress :one
+select (ec2_snapshot_id is not null)::bool as taken, (state in ('failed', 'deleting'))::bool as failed
+from block_volume_snapshots where id = @id;
+
+-- name: MakeBlockVolumeSnapshotFinal :one
+update block_volume_snapshots set kind = 'final', expires_at = null
+where id = @id and state in ('creating', 'ready')
+returning database_id, state;
+
 -- name: ListBlockVolumeSnapshots :many
 select s.id, s.block_volume_id, s.database_id, s.database_name, s.engine, s.major_version, s.kind, s.state, s.taken_at,
        s.expires_at, s.bytes, coalesce(s.data_bytes, s.bytes) as data_bytes

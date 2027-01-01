@@ -27,6 +27,9 @@ const passBatch = 100
 func (d *Databases) CreateBackup(ctx context.Context, workspace identity.WorkspaceID, id ID) (Backup, error) {
 	var backup uuid.UUID
 	err := d.change(ctx, workspace, id, "back up", func(tx pgx.Tx, q *Queries, row LockDatabaseRow) error {
+		if err := (cluster{root: row}).notUpgrading(); err != nil {
+			return err
+		}
 		primary, err := q.DatabasePrimary(ctx, row.ID)
 		if err != nil {
 			return fmt.Errorf("read the database's primary: %w", err)

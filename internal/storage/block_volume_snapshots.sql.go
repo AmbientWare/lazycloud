@@ -79,6 +79,23 @@ func (q *Queries) ActiveBlockVolumeSnapshots(ctx context.Context, arg ActiveBloc
 	return items, nil
 }
 
+const blockVolumeSnapshotProgress = `-- name: BlockVolumeSnapshotProgress :one
+select (ec2_snapshot_id is not null)::bool as taken, (state in ('failed', 'deleting'))::bool as failed
+from block_volume_snapshots where id = $1
+`
+
+type BlockVolumeSnapshotProgressRow struct {
+	Taken  bool
+	Failed bool
+}
+
+func (q *Queries) BlockVolumeSnapshotProgress(ctx context.Context, id uuid.UUID) (BlockVolumeSnapshotProgressRow, error) {
+	row := q.db.QueryRow(ctx, blockVolumeSnapshotProgress, id)
+	var i BlockVolumeSnapshotProgressRow
+	err := row.Scan(&i.Taken, &i.Failed)
+	return i, err
+}
+
 const deleteBlockVolumeSnapshotRow = `-- name: DeleteBlockVolumeSnapshotRow :exec
 delete from block_volume_snapshots where id = $1 and state = 'deleting'
 `
@@ -358,6 +375,24 @@ func (q *Queries) LockBlockVolumeSnapshot(ctx context.Context, arg LockBlockVolu
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const makeBlockVolumeSnapshotFinal = `-- name: MakeBlockVolumeSnapshotFinal :one
+update block_volume_snapshots set kind = 'final', expires_at = null
+where id = $1 and state in ('creating', 'ready')
+returning database_id, state
+`
+
+type MakeBlockVolumeSnapshotFinalRow struct {
+	DatabaseID uuid.UUID
+	State      string
+}
+
+func (q *Queries) MakeBlockVolumeSnapshotFinal(ctx context.Context, id uuid.UUID) (MakeBlockVolumeSnapshotFinalRow, error) {
+	row := q.db.QueryRow(ctx, makeBlockVolumeSnapshotFinal, id)
+	var i MakeBlockVolumeSnapshotFinalRow
+	err := row.Scan(&i.DatabaseID, &i.State)
+	return i, err
 }
 
 const markBlockVolumeSnapshotDeleting = `-- name: MarkBlockVolumeSnapshotDeleting :execrows

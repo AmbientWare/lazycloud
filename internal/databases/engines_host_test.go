@@ -953,9 +953,6 @@ func TestAValkeyCacheStandbyHoldingDataTakesAFullCopyLargerThanItsTmp(t *testing
 	}
 }
 
-// postgresBefore is the major version before the one the platform runs.
-const postgresBefore = "docker.io/library/postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc"
-
 func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T) {
 	b := newEngineBox(t, apitypes.Postgres)
 	current := b.e
@@ -972,17 +969,33 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	second.awaitState("the standby streaming", map[string]string{"role": "standby", "peer_connected": "1"})
 	owner := b.credentials[0].name
 	major := func(n *engineNode) string { return n.platformSQL("lazycloud", "show server_version_num")[:2] }
-	upgrade := func(standby bool) {
-		first.stop()
-		second.stop()
-		b.e = current
-		first.direct("primary", 1, nil, standby)
-		first.launch()
-	}
-	runs := func() {
-		first.stop()
+	runs := func(e engine) {
+		t.Helper()
+		b.e = e
 		first.run()
 		first.mustApply()
+		if now := major(first); now != strconv.Itoa(int(e.major)) {
+			t.Fatalf("the database runs Postgres %s, want %d", now, e.major)
+		}
+	}
+	upgrade := func(epoch int, standby bool) {
+		t.Helper()
+		second.stop()
+		preparing := before
+		preparing.upgrades = true
+		runs(preparing)
+		b.e = current
+		first.direct("primary", epoch, nil, standby)
+	}
+	refuses := func() string {
+		t.Helper()
+		first.launch()
+		code := testkit.MustDocker(t, "wait", first.name)
+		logs, _ := testkit.Docker(t, "logs", first.name)
+		if code != strconv.Itoa(unconvertedExit) {
+			t.Fatalf("the command exited %s, want %d: %s", code, unconvertedExit, logs)
+		}
+		return logs
 	}
 
 	first.mustAs(owner, "postgres", "create table kept (id serial, body text); insert into kept (body) select g::text from generate_series(1, 5000) g; create index on kept (body)")
@@ -1003,35 +1016,35 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 
 	phase(t, "a database the next version cannot take runs on as it was", func() {
 		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; create table public.refused (kind regproc); commit")
-		upgrade(false)
-		if code := testkit.MustDocker(t, "wait", first.name); code != strconv.Itoa(unconvertedExit) {
-			logs, _ := testkit.Docker(t, "logs", first.name)
-			t.Fatalf("the command exited %s, want %d: %s", code, unconvertedExit, logs)
-		}
-		if logs, _ := testkit.Docker(t, "logs", first.name); !strings.Contains(logs, "refused.kind") {
+		upgrade(2, false)
+		if logs := refuses(); !strings.Contains(logs, "refused.kind") {
 			t.Errorf("the log does not name the table that stops the upgrade: %s", logs)
 		}
-		b.e = before
-		runs()
-		if now := major(first); now != strconv.Itoa(int(before.major)) {
-			t.Fatalf("the database runs Postgres %s, want %d", now, before.major)
-		}
+		runs(before)
 		holds(first)
 		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; drop table public.refused; commit")
 	})
 
-	phase(t, "an upgrade cut off midway starts over and keeps the data", func() {
-		upgrade(true)
+	phase(t, "an upgrade cut off midway is not tried again and the old version runs on", func() {
+		upgrade(3, false)
+		first.launch()
 		first.await("the conversion under way", func() error {
 			_, err := first.root("test -s " + VolumeMount + "/next/PG_VERSION")
 			return err
 		})
 		testkit.MustDocker(t, "kill", first.name)
-		runs()
-		if now := major(first); now != strconv.Itoa(int(current.major)) {
-			t.Fatalf("the database runs Postgres %s, want %d", now, current.major)
-		}
+		refuses()
+		runs(before)
 		holds(first)
+	})
+
+	phase(t, "the next version serves what the old one held", func() {
+		upgrade(4, true)
+		runs(current)
+		holds(first)
+		if out, err := first.root("ls " + VolumeMount + "/platform"); err != nil || strings.Contains(out, "programs") {
+			t.Errorf("the disk still holds the old version's programs: %s (%v)", out, err)
+		}
 	})
 
 	phase(t, "the standby copies the converted primary", func() {

@@ -2,15 +2,14 @@ alter table block_volume_snapshots
     drop constraint block_volume_snapshots_kind_check,
     add constraint block_volume_snapshots_kind_check check (kind in ('scheduled', 'manual', 'upgrade', 'final'));
 
--- While upgrade_to is set, major_version becomes it once upgrade_backup_id
--- holds the stopped database's data.
 alter table databases
     add column upgrade_from integer,
     add column upgrade_to integer,
-    add column upgrade_started_at timestamptz,
+    add column upgrade_step text check (upgrade_step in ('prepare', 'back_up', 'convert')),
+    add column upgrade_step_at timestamptz,
     add column upgrade_backup_id uuid references block_volume_snapshots (id) on delete set null,
     add column upgrade_failure text not null default '',
-    add constraint databases_upgrade_check check ((upgrade_from is null) = (upgrade_to is null) and upgrade_to > upgrade_from);
+    add constraint databases_upgrade_check check (num_nulls(upgrade_from, upgrade_to, upgrade_step, upgrade_step_at) in (0, 4) and upgrade_to > upgrade_from);
 
 create index databases_upgrade_backup on databases (upgrade_backup_id) where upgrade_backup_id is not null;
 
@@ -53,4 +52,4 @@ left join lateral (
 ) failed on r.start_failures > 0
 where d.deleted_at is null;
 
-alter table database_node_reports add column memory_used_bytes bigint not null default 0;
+alter table database_node_reports add column memory_used_bytes bigint;
