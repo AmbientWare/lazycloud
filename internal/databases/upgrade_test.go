@@ -139,9 +139,11 @@ func TestAnUpgradeIsRefusedWhenItCouldNotKeepTheDatabaseWorking(t *testing.T) {
 		to   func(from, to int32) int32
 		also *string
 		warm bool
+		// runs is how many versions past the older one the database already is.
+		runs int32
 		want apitypes.ErrorCode
 	}{
-		{name: "to an older version", warm: true, to: func(from, _ int32) int32 { return from - 1 }, want: apitypes.InvalidRequest},
+		{name: "to an older version", warm: true, runs: 2, to: func(_, to int32) int32 { return to }, want: apitypes.InvalidRequest},
 		{name: "to a version the platform does not run", warm: true, to: func(_, to int32) int32 { return to + 1 }, want: apitypes.InvalidRequest},
 		{name: "with another change", warm: true, to: func(_, to int32) int32 { return to }, also: &size, want: apitypes.InvalidRequest},
 		{name: "before the database serves", to: func(_, to int32) int32 { return to }, want: apitypes.Conflict},
@@ -154,6 +156,8 @@ func TestAnUpgradeIsRefusedWhenItCouldNotKeepTheDatabaseWorking(t *testing.T) {
 				f.run(f.nodes(db.ID)[0]).asPrimary(false, false)
 			}
 			from, to := f.older(db)
+			from += tc.runs
+			dbtest.Exec(t, f.pool, "update databases set major_version = $2 where id = $1", uuid.UUID(db.ID), from)
 			to = tc.to(from, to)
 			if _, err := f.databases.Update(t.Context(), f.ws, db.ID, databases.UpdateRequest{MajorVersion: &to, Size: tc.also}); apitypes.CodeOf(err) != tc.want {
 				t.Fatalf("upgrade = %v, want %s", err, tc.want)
