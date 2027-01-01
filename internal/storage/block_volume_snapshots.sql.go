@@ -125,6 +125,32 @@ func (q *Queries) DropUntakenBlockVolumeSnapshot(ctx context.Context, id uuid.UU
 	return result.RowsAffected(), nil
 }
 
+const dropUntakenBlockVolumeSnapshotsOf = `-- name: DropUntakenBlockVolumeSnapshotsOf :many
+update block_volume_snapshots set state = 'deleting', expires_at = now()
+where block_volume_id = $1 and state = 'creating' and ec2_snapshot_id is null
+returning id
+`
+
+func (q *Queries) DropUntakenBlockVolumeSnapshotsOf(ctx context.Context, blockVolumeID *uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, dropUntakenBlockVolumeSnapshotsOf, blockVolumeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const expireBlockVolumeSnapshots = `-- name: ExpireBlockVolumeSnapshots :exec
 with due as (
     select b.id from block_volume_snapshots b

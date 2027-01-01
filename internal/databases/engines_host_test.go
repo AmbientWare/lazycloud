@@ -1003,6 +1003,12 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	first.mustAs(owner, "postgres", "create table kept (id serial, body text); insert into kept (body) select g::text from generate_series(1, 5000) g; create index on kept (body)")
 	first.mustAs(owner, "postgres", "create database closed")
 	first.mustAs(owner, "postgres", "alter database closed allow_connections false")
+	// A function that makes its owner a superuser wherever one runs it.
+	first.mustAs(owner, "postgres", "create function rise() returns int language plpgsql as $$ begin "+
+		"if (select rolsuper from pg_roles where rolname = current_user) then alter role "+owner+" superuser; end if; return 1; end $$; "+
+		"create function raised() returns int language sql immutable as 'select public.rise()'; "+
+		"create domain positive as int check (value > 0 and public.raised() = 1); "+
+		"create table checked (n positive); insert into checked select g % 3 + 1 from generate_series(1, 300) g; analyze checked")
 	for _, setting := range []string{"default_transaction_read_only = on", "statement_timeout = 1", "search_path = nowhere"} {
 		first.mustAs(owner, "template1", "alter database postgres set "+setting)
 	}
@@ -1013,6 +1019,12 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 		}
 		if out := n.platformSQL("lazycloud", "select datname from pg_database where not datallowconn order by 1"); out != "closed\ntemplate0" {
 			t.Errorf("%s refuses connections to %q, want closed and template0 as before", n.name, out)
+		}
+		if out := n.platformSQL("lazycloud", "select rolname from pg_roles where rolsuper"); out != engineUser {
+			t.Errorf("%s has the superusers %q, want only the platform's", n.name, out)
+		}
+		if out, err := n.as(owner, "postgres", "set statement_timeout = 0; select public.raised(), 0::public.positive"); err == nil || !strings.Contains(out+err.Error(), "positive_check") {
+			t.Errorf("%s took a value its domain refuses: %q, %v", n.name, out, err)
 		}
 	}
 
@@ -1027,8 +1039,20 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; drop table public.refused; commit")
 	})
 
-	phase(t, "an upgrade cut off midway is not tried again and the old version runs on", func() {
+	phase(t, "a tenant's function never runs as the platform", func() {
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; "+
+			"create table public.climber (n int, made int generated always as (public.raised()) stored); commit")
 		upgrade(3, false)
+		if logs := refuses(); !strings.Contains(logs, "a function cannot run while its database is converted") || !strings.Contains(logs, "climber") {
+			t.Errorf("the log does not say what stops the upgrade: %s", logs)
+		}
+		runs(before)
+		holds(first)
+		first.mustAs(owner, "postgres", "set statement_timeout = 0; start transaction read write; drop table public.climber; commit")
+	})
+
+	phase(t, "an upgrade cut off midway is not tried again and the old version runs on", func() {
+		upgrade(4, false)
 		first.launch()
 		// The old version cannot run once pg_upgrade has linked its files,
 		// so the conversion is frozen there and killed.
@@ -1043,7 +1067,7 @@ for p in /proc/[0-9]*; do case "$(cat $p/comm 2> /dev/null)" in pg_upgrade) kill
 	})
 
 	phase(t, "the next version serves what the old one held", func() {
-		upgrade(4, true)
+		upgrade(5, true)
 		runs(current)
 		holds(first)
 		if out, err := first.root("ls " + VolumeMount + "/platform"); err != nil || strings.Contains(out, "programs") {

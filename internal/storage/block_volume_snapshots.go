@@ -129,6 +129,21 @@ func (s *Storage) DropUntakenBlockVolumeSnapshot(ctx context.Context, tx pgx.Tx,
 	return wakeBlockVolumes(ctx, tx, id)
 }
 
+// DropUntakenBlockVolumeSnapshots withdraws every request for the volume EC2
+// has not started, for a volume that is about to hold something else.
+func (s *Storage) DropUntakenBlockVolumeSnapshots(ctx context.Context, tx pgx.Tx, volume uuid.UUID) error {
+	dropped, err := s.queries.WithTx(tx).DropUntakenBlockVolumeSnapshotsOf(ctx, &volume)
+	if err != nil {
+		return fmt.Errorf("drop snapshots of block volume %s: %w", volume, err)
+	}
+	for _, id := range dropped {
+		if err := wakeBlockVolumes(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MakeDatabaseBackupFinal makes an earlier backup one a deleted database
 // leaves behind. ok is false for one that failed or is gone.
 func (s *Storage) MakeDatabaseBackupFinal(ctx context.Context, tx pgx.Tx, id uuid.UUID) (ok bool, err error) {

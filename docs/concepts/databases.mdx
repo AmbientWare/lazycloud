@@ -546,13 +546,16 @@ the database's page. The URLs, passwords and credentials stay the same.
 The database is down while it upgrades. It stops, a backup is taken, its data
 is converted, and it starts on the new version, also when it was stopped before.
 With high availability the standby copies the database again afterwards. A cache
-starts empty. Postgres needs 300 MiB free on the disk.
+starts empty. Postgres needs 300 MiB free on the disk, and an unlogged table can
+come back empty.
 
 `database stop` ends an upgrade that waits, for example for a machine, and leaves
 the database stopped on the version it had.
 
-If the data cannot be converted, for example because an extension isn't
-available in the new version, the database starts again on the version it had.
+If the data cannot be converted, the database starts again on the version it had.
+An extension the new version doesn't have stops an upgrade, and so does a
+generated column or partition key that calls a function of yours with fixed
+arguments.
 If the data converted but the new version doesn't start, the database is stopped:
 start it to try again, give it a larger size, or restore the backup taken before
 the upgrade. `database show` says which of the two happened, and `database logs`

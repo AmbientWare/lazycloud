@@ -210,6 +210,11 @@ func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	if err != nil {
 		return false, err
 	}
+	if c.primary.BlockVolumeID != nil {
+		if err := d.storage.DropUntakenBlockVolumeSnapshots(ctx, tx, *c.primary.BlockVolumeID); err != nil {
+			return false, err
+		}
+	}
 	if err := q.ConvertUpgrade(ctx, ConvertUpgradeParams{ID: c.root.ID, Step: string(upgradeConvert)}); err != nil {
 		return false, fmt.Errorf("record the conversion of database %s: %w", c.root.ID, err)
 	}

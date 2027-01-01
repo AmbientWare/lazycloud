@@ -24,6 +24,11 @@ from block_volume_snapshots where id = @id;
 update block_volume_snapshots set state = 'deleting', expires_at = now()
 where id = @id and state = 'creating' and ec2_snapshot_id is null;
 
+-- name: DropUntakenBlockVolumeSnapshotsOf :many
+update block_volume_snapshots set state = 'deleting', expires_at = now()
+where block_volume_id = @block_volume_id and state = 'creating' and ec2_snapshot_id is null
+returning id;
+
 -- name: MakeBlockVolumeSnapshotFinal :one
 update block_volume_snapshots set kind = 'final', expires_at = null
 where id = @id and state in ('creating', 'ready')

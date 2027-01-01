@@ -204,7 +204,7 @@ single() {
 		-c log_min_duration_sample=-1 -c log_min_error_statement=panic -c logging_collector=off -c log_destination=stderr \
 		-c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
 		-c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries= \
-		-c dynamic_library_path='$libdir' "$@" "$db" 2>&1
+		-c search_path=pg_catalog,pg_temp -c dynamic_library_path='$libdir' "$@" "$db" 2>&1
 }
 
 setup() {
@@ -368,7 +368,7 @@ adopt() {
 # epoch and did not finish restores the data as it was, so the old version
 # can run on it however the first container ended.
 convert() {
-	local from=$1 began=$SECONDS old=$programs/usr/lib/postgresql/$1/bin work server
+	local from=$1 began=$SECONDS old=$programs/usr/lib/postgresql/$1/bin work server name names
 	trap unconverted EXIT
 	unconvert
 	[ "$(cat "$attempted" 2> /dev/null)" != "$epoch" ] || fail "an earlier conversion to Postgres $major did not finish"
@@ -385,22 +385,33 @@ SQL
 	shut_down || fail "the database was not shut down on Postgres $from"
 	bin=
 	create_cluster "$next" || fail "a Postgres $major data directory could not be made"
+	setup "$next" template0 "the Postgres $major data directory could not be prepared" <<'SQL'
+` + postgresHold + `
+SQL
 	work=$(mktemp -d)
 	echo 'local all ` + engineUser + ` trust' > "$work/pg_hba.conf"
 	chown -R engine:engine "$work"
 	server="-c hba_file=$work/pg_hba.conf -c ident_file=$conf/pg_ident.conf -c synchronous_standby_names="
-	server="$server -c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries="
+	server="$server -c max_locks_per_transaction=2048 -c shared_preload_libraries= -c session_preload_libraries= -c local_preload_libraries="
 	if ! (cd "$work" && gosu engine env PGOPTIONS="$options" pg_upgrade --link --jobs=2 --username=` + engineUser + ` \
 		--old-bindir="$old" --new-bindir="/usr/lib/postgresql/$major/bin" --old-datadir="$data" --new-datadir="$next" \
 		--socketdir="$work" --old-options="$server" --new-options="$server") > "$work/log" 2>&1; then
 		tail -n 40 "$work/log" >&2
 		gosu engine find "$next/pg_upgrade_output.d" -type f -name '*.txt' -exec cat {} + >&2 2> /dev/null || true
+		gosu engine find "$next/pg_upgrade_output.d" -type f -name 'pg_upgrade_dump_*.log' \
+			-exec grep -hE '(from TOC entry|error:|ERROR:|DETAIL:|HINT:)' {} + >&2 2> /dev/null || true
 		fail "Postgres $major does not take the database as it is"
 	fi
+	names=$(single "$next" ` + platformDatabase + ` <<< 'select datname from pg_database' | sed -n 's/^.* 1: datname = "\(.*\)"\t(typeid = .*$/\1/p')
+	while IFS= read -r name; do
+		setup "$next" "$name" "the converted database $name could not be released" <<'SQL'
+` + postgresRelease + `
+SQL
+	done <<< "$names"
 	sync -f "$next"
+	trap - EXIT
 	: > "$converted"
 	sync "$converted" "${converted%/*}"
-	trap - EXIT
 	rm -rf "$work"
 	echo "lazycloud: converted the database in $(( SECONDS - began )) s" >&2
 }
@@ -578,6 +589,29 @@ CREATE ROLE ` + replicationUser + ` LOGIN REPLICATION;
 GRANT pg_monitor TO ` + replicationUser + `;
 GRANT CONNECT ON DATABASE ` + platformDatabase + ` TO ` + replicationUser + `;
 CREATE ROLE ` + managedRole + ` NOLOGIN;`
+
+// pg_upgrade restores the schema as the engine's superuser, and Postgres
+// evaluates a function called with constants, and a domain's checks, where a
+// restored statement names them. Until the restore is over every function a
+// tenant could have written carries a setting Postgres does not know, which
+// fails its call before its body runs, and a domain's checks are of a kind
+// Postgres passes over.
+const (
+	postgresHeldCall  = `a function cannot run while its database is converted=1`
+	postgresHeldCheck = `-`
+
+	postgresHold = `CREATE FUNCTION pg_catalog.lazycloud_hold() RETURNS event_trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $$ begin ` +
+		`update pg_proc f set proconfig = array_append(f.proconfig, '` + postgresHeldCall + `') from pg_event_trigger_ddl_commands() made, pg_language l ` +
+		`where made.classid = 'pg_proc'::regclass and f.oid = made.objid and l.oid = f.prolang and l.lanname not in ('internal', 'c'); ` +
+		`update pg_constraint k set contype = '` + postgresHeldCheck + `' from pg_event_trigger_ddl_commands() made ` +
+		`where made.classid = 'pg_type'::regclass and k.contypid = made.objid and k.contype = 'c'; end $$;
+CREATE EVENT TRIGGER lazycloud_hold ON ddl_command_end WHEN TAG IN ('CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE DOMAIN', 'ALTER DOMAIN') EXECUTE FUNCTION pg_catalog.lazycloud_hold();`
+
+	postgresRelease = `DROP EVENT TRIGGER lazycloud_hold;
+DROP FUNCTION pg_catalog.lazycloud_hold();
+UPDATE pg_proc SET proconfig = nullif(array_remove(proconfig, '` + postgresHeldCall + `'), '{}') WHERE '` + postgresHeldCall + `' = ANY (proconfig);
+UPDATE pg_constraint SET contype = 'c' WHERE contype = '` + postgresHeldCheck + `';`
+)
 
 const postgresRewindGrants = `GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_dir(text, boolean, boolean), pg_catalog.pg_stat_file(text, boolean), ` +
 	`pg_catalog.pg_read_binary_file(text), pg_catalog.pg_read_binary_file(text, bigint, bigint, boolean) TO ` + replicationUser + `;`

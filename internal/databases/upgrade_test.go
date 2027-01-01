@@ -398,6 +398,35 @@ func TestAnUpgradeEndsOnlyOnceTheNewVersionHasLoadedItsData(t *testing.T) {
 	}
 }
 
+func TestABackupAskedForBeforeAnUpgradeIsNeverTakenOfTheConvertedDisk(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	db := f.postgres()
+	n := f.run(f.nodes(db.ID)[0])
+	n.asPrimary(false, false)
+	from, to := f.older(db)
+	before, err := f.databases.CreateBackup(t.Context(), f.ws, db.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+		return ec2fake.Error(http.StatusBadRequest, "SnapshotLimitExceeded", "refused"),
+			call.Action == "CreateSnapshot" && strings.Contains(call.Form.Encode(), before.ID.String())
+	}
+	f.update(db.ID, databases.UpdateRequest{MajorVersion: &to})
+	f.converting(n)
+	f.ec2.Refuse = nil
+	f.run(n.of).asPrimary(false, false)
+	f.settle()
+	f.Passes()
+	if got := f.get(db.ID); got.MajorVersion != int(to) || got.Status.Phase != databases.PhaseReady {
+		t.Fatalf("the database is %+v on %d, want it ready on %d", got.Status, got.MajorVersion, to)
+	}
+	if kept := f.backups(); len(kept) != 1 || kept[0].ID == before.ID || kept[0].MajorVersion != from || len(f.ec2.Snapshots()) != 1 {
+		t.Fatalf("backups %+v, want only the one taken before the disk was converted", kept)
+	}
+}
+
 func TestAnUpgradeGoesOnWhenAnOlderServerStartsTheDatabase(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
