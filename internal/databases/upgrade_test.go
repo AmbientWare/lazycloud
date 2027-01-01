@@ -73,6 +73,13 @@ func (f *fixture) converting(n *node) {
 	f.settle()
 }
 
+// neverTakesSnapshots has EC2 refuse them in the way that is tried again.
+func (f *fixture) neverTakesSnapshots() {
+	f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
+		return ec2fake.Error(http.StatusBadRequest, "SnapshotLimitExceeded", "refused"), call.Action == "CreateSnapshot"
+	}
+}
+
 func (f *fixture) script(id control.WorkloadID) string {
 	f.t.Helper()
 	return strings.Join(*f.releasedSpec(id).Pod.Command, " ")
@@ -166,9 +173,7 @@ func TestAnUpgradeThatFailsLeavesTheDatabaseStartedOnItsVersion(t *testing.T) {
 			f.run(p.primary.of).givesBack()
 		}},
 		{name: "AWS does not take the backup", fail: func(f *fixture, p pair) {
-			f.ec2.Refuse = func(call ec2fake.Call) (ec2fake.Reply, bool) {
-				return ec2fake.Error(http.StatusBadRequest, "SnapshotLimitExceeded", "refused"), call.Action == "CreateSnapshot"
-			}
+			f.neverTakesSnapshots()
 			f.prepared(p.primary)
 			f.Passes()
 			f.settle()
@@ -214,12 +219,14 @@ func TestAnUpgradeThatFailsLeavesTheDatabaseStartedOnItsVersion(t *testing.T) {
 func TestADatabaseThatDoesNotStartOnItsNewVersionWaitsForItsOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		then  func(f *fixture, n *node)
-		ready bool
+		name     string
+		then     func(f *fixture, n *node)
+		ready    bool
+		noBackup bool
 	}{
 		{name: "and serves once it starts", ready: true, then: func(_ *fixture, n *node) { n.asPrimary(false, false) }},
 		{name: "and goes back once it gives the data back", then: func(_ *fixture, n *node) { n.givesBack() }},
+		{name: "and is offered no backup that failed", noBackup: true, then: func(_ *fixture, n *node) { n.givesBack() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -229,12 +236,15 @@ func TestADatabaseThatDoesNotStartOnItsNewVersionWaitsForItsOwner(t *testing.T) 
 			f.update(p.db.ID, databases.UpdateRequest{MajorVersion: &to})
 			f.End(p.standby.engine)
 			f.converting(p.primary)
+			if tc.noBackup {
+				dbtest.Exec(t, f.pool, "update block_volume_snapshots set state = 'failed'")
+			}
 			for range execution.StartFailureLimit {
 				f.run(p.primary.of).crashes()
 			}
 			f.settle()
-			if got := f.get(p.db.ID); got.MajorVersion != int(to) || !strings.Contains(got.UpgradeFailure, "backup") || got.Status.Phase != databases.PhaseStopped {
-				t.Fatalf("the database is on %d, %+v, with failure %q; want it stopped on %d with its backup named", got.MajorVersion, got.Status, got.UpgradeFailure, to)
+			if got := f.get(p.db.ID); got.MajorVersion != int(to) || strings.Contains(got.UpgradeFailure, "backup") == tc.noBackup || got.Status.Phase != databases.PhaseStopped {
+				t.Fatalf("the database is on %d, %+v, with failure %q; want it stopped on %d and only a backup it has named", got.MajorVersion, got.Status, got.UpgradeFailure, to)
 			}
 			size := largest()
 			f.update(p.db.ID, databases.UpdateRequest{Size: &size})
@@ -317,7 +327,10 @@ func TestStoppingADatabaseEndsItsUpgradeOnTheVersionItsDataIsOf(t *testing.T) {
 		stuck bool
 	}{
 		{name: "while it waits for a machine for the old version", at: func(f *fixture, n *node) { f.End(n.engine) }},
-		{name: "while it waits for its backup", at: (*fixture).prepared},
+		{name: "while it waits for its backup", at: func(f *fixture, n *node) {
+			f.neverTakesSnapshots()
+			f.prepared(n)
+		}},
 		{name: "while it waits for a machine for the new version", at: (*fixture).converting},
 		{name: "as its data is converted", at: (*fixture).converting, stuck: true, after: func(f *fixture, n *node) { f.End(f.run(n.of).engine) }},
 	} {
@@ -397,6 +410,9 @@ func TestAnUpgradeGoesOnWhenAnOlderServerStartsTheDatabase(t *testing.T) {
 	dbtest.Exec(t, f.pool, "update workloads set desired_state = 'active' where id = $1", uuid.UUID(db.Workload))
 	started := f.run(n.of)
 	f.settle()
+	if f.workload(db.Workload) != control.WorkloadStopped {
+		t.Fatal("the started database was not stopped again, and its backup waits for that")
+	}
 	f.End(started.engine)
 	f.Passes()
 	f.settle()

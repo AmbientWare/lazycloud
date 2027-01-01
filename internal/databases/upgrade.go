@@ -156,10 +156,8 @@ func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 		_, err := d.config.Images.at(apitypes.DatabaseEngine(c.root.Engine), to)
 		stopped := !p.active() && !p.Running
 		switch {
-		case serves && errors.Is(err, ErrNoEngineImage):
-			// A scheduler older than the version leaves the upgrade to one
-			// that has it.
-			return false, nil
+		case serves && err != nil:
+			return false, err
 		case serves:
 			return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: to, run: true})
 		case stopped && (p.Unconverted || !p.DiskTaken):
@@ -209,9 +207,6 @@ func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 		return false, nil
 	}
 	e, err := d.config.Images.at(apitypes.DatabaseEngine(c.root.Engine), to)
-	if errors.Is(err, ErrNoEngineImage) {
-		return false, nil
-	}
 	if err != nil {
 		return false, err
 	}
