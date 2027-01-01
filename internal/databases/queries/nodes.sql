@@ -57,6 +57,8 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
            select count(*) from containers c
            where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
              and c.stop_reason in ('start_failed', 'crashed', 'out_of_memory', 'exited')) >= @start_failure_limit::int)::bool as gave_up,
+       exists (select 1 from block_volumes v
+               where v.id = f.block_volume_id and v.epoch > root.upgrade_volume_epoch)::bool as disk_taken,
        exists (select 1 from containers c
                where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
                  and c.exit_code = @unconverted_exit::int)::bool as unconverted,
@@ -88,7 +90,7 @@ order by f.replica_of nulls first, f.id;
 
 -- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id, d.upgrade_failure
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > @after
   and (d.high_availability or d.resize_to is not null or d.upgrade_to is not null)
@@ -139,12 +141,18 @@ update databases d
 set major_version = root.upgrade_to,
     upgrade_step = case when d.id = root.id then @step::text end,
     upgrade_step_at = case when d.id = root.id then now() end,
+    upgrade_volume_epoch = case when d.id = root.id then v.epoch end,
     cluster_epoch = d.cluster_epoch + case when d.id = root.id then 1 else 0 end
 from databases root
+join databases p on p.id = root.primary_id
+left join block_volumes v on v.id = p.block_volume_id
 where root.id = @id and root.upgrade_to is not null and coalesce(d.replica_of, d.id) = root.id and d.deleted_at is null;
+
+-- name: NoteUpgradeFailure :exec
+update databases set upgrade_failure = @failure::text where id = @id and upgrade_to is not null;
 
 -- name: EndUpgrade :exec
 update databases d
 set major_version = @major_version, upgrade_from = null, upgrade_to = null, upgrade_step = null, upgrade_step_at = null,
-    upgrade_backup_id = null, upgrade_failure = case when d.replica_of is null then @failure::text else '' end
+    upgrade_volume_epoch = null, upgrade_backup_id = null, upgrade_failure = case when d.replica_of is null then @failure::text else '' end
 where coalesce(d.replica_of, d.id) = @id::uuid and d.deleted_at is null;

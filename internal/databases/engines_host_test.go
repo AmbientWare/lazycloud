@@ -958,7 +958,9 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	current := b.e
 	before := current
 	before.image, before.major = postgresBefore, platformimages.Major(postgresBefore)
-	b.e = before
+	preparing := before
+	preparing.upgrades = true
+	b.e = preparing
 	first, second := b.node("first"), b.node("second")
 	first.memory = "512m"
 	first.direct("primary", 1, nil, true)
@@ -981,9 +983,9 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	upgrade := func(epoch int, standby bool) {
 		t.Helper()
 		second.stop()
-		preparing := before
-		preparing.upgrades = true
-		runs(preparing)
+		if b.e.major != preparing.major || !b.e.upgrades {
+			runs(preparing)
+		}
 		b.e = current
 		first.direct("primary", epoch, nil, standby)
 	}
@@ -1028,10 +1030,12 @@ func TestAPostgresDatabaseMovesToTheNextMajorVersionOrStaysAsItWas(t *testing.T)
 	phase(t, "an upgrade cut off midway is not tried again and the old version runs on", func() {
 		upgrade(3, false)
 		first.launch()
-		first.await("the conversion under way", func() error {
-			_, err := first.root("test -s " + VolumeMount + "/next/PG_VERSION")
-			return err
-		})
+		// The old version cannot run once pg_upgrade has linked its files,
+		// so the conversion is frozen there and killed.
+		if out, err := first.root(`until [ -e ` + VolumeMount + `/data/global/pg_control.old ]; do kill -0 1 || exit 1; done
+for p in /proc/[0-9]*; do case "$(cat $p/comm 2> /dev/null)" in pg_upgrade) kill -STOP "${p#/proc/}"; echo frozen ;; esac; done`); err != nil || !strings.Contains(out, "frozen") {
+			t.Fatalf("the conversion was not caught after it linked the files: %v: %s", err, out)
+		}
 		testkit.MustDocker(t, "kill", first.name)
 		refuses()
 		runs(before)

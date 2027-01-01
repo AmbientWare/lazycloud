@@ -19,6 +19,11 @@ where block_volume_id = @block_volume_id and kind <> 'final' and state = 'failed
 select (ec2_snapshot_id is not null)::bool as taken, (state in ('failed', 'deleting'))::bool as failed
 from block_volume_snapshots where id = @id;
 
+-- name: DropUntakenBlockVolumeSnapshot :execrows
+update block_volume_snapshots set state = 'deleting', expires_at = now()
+where id = @id and state = 'creating' and ec2_snapshot_id is null
+  and taken_at < now() - make_interval(secs => @limit_seconds::float8);
+
 -- name: MakeBlockVolumeSnapshotFinal :one
 update block_volume_snapshots set kind = 'final', expires_at = null
 where id = @id and state in ('creating', 'ready')
@@ -119,8 +124,10 @@ where id = @id and state = 'creating'
 returning (blocked_at <= now() - make_interval(secs => @grace_seconds::float8))::bool as overdue;
 
 -- name: RetryBlockVolumeSnapshot :exec
-update block_volume_snapshots set state = 'creating', ec2_snapshot_id = null, blocked_at = null, taken_at = now()
-where id = @id and state = 'failed';
+update block_volume_snapshots s
+set state = 'creating', ec2_snapshot_id = null, blocked_at = null, taken_at = now(),
+    major_version = (select d.major_version from databases d where d.id = s.database_id)
+where s.id = @id and s.state = 'failed';
 
 -- name: FinishBlockVolumeSnapshot :exec
 with done as (

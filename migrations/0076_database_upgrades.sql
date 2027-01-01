@@ -7,6 +7,7 @@ alter table databases
     add column upgrade_to integer,
     add column upgrade_step text check (upgrade_step in ('prepare', 'back_up', 'convert')),
     add column upgrade_step_at timestamptz,
+    add column upgrade_volume_epoch bigint,
     add column upgrade_backup_id uuid references block_volume_snapshots (id) on delete set null,
     add column upgrade_failure text not null default '',
     add constraint databases_upgrade_check check (num_nulls(upgrade_from, upgrade_to, upgrade_step, upgrade_step_at) in (0, 4) and upgrade_to > upgrade_from);
@@ -33,9 +34,9 @@ select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine,
        d.replica_of, d.high_availability, d.primary_id, d.sync_state, d.cluster_epoch,
        coalesce(v.region, launched.region) as region,
        coalesce(v.zone, launched.availability_zone) as zone,
-       coalesce(root.upgrade_to, d.upgrade_to) as upgrade_to
+       moving.upgrade_to
 from databases d
-left join databases root on root.id = d.replica_of
+left join databases moving on moving.id = coalesce(d.replica_of, d.id) and moving.upgrade_failure = ''
 join workloads w on w.id = d.workload_id
 left join releases r on r.id = w.active_release_id
 left join block_volumes v on v.id = d.block_volume_id

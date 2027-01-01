@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -11,6 +12,7 @@ import (
 	"github.com/AmbientWare/lazycloud/internal/apitypes"
 	"github.com/AmbientWare/lazycloud/internal/billing"
 	"github.com/AmbientWare/lazycloud/internal/control"
+	"github.com/AmbientWare/lazycloud/internal/execution"
 	"github.com/AmbientWare/lazycloud/internal/storage"
 )
 
@@ -22,11 +24,21 @@ const (
 	upgradeConvert upgradeStep = "convert"
 )
 
+// The database is down while its backup is asked for.
+const upgradeBackupLimit = 15 * time.Minute
+
 func (c cluster) upgrading() bool { return c.root.UpgradeTo != nil }
 
+// stuck reports whether the disk went to the new version, which has not
+// started. The upgrade stays recorded until it does or gives the disk back.
+func (c cluster) stuck() bool { return c.upgrading() && c.root.UpgradeFailure != "" }
+
 func (c cluster) notUpgrading() error {
-	if !c.upgrading() {
+	switch {
+	case !c.upgrading():
 		return nil
+	case c.stuck():
+		return &apitypes.Error{Code: apitypes.Conflict, Message: c.root.UpgradeFailure}
 	}
 	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
 		"the database is moving to %s %d; try again once it has", c.root.Engine, *c.root.UpgradeTo)}
@@ -78,7 +90,11 @@ func (d *Databases) runPrimary(ctx context.Context, tx pgx.Tx, c cluster, e engi
 	if err != nil {
 		return err
 	}
-	if _, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(c.primary.WorkloadName, size, Mode(c.root.Mode) == ModeDurable)); err != nil {
+	release, err := control.DeployDatabase(ctx, tx, c.workspace(), e.spec(c.primary.WorkloadName, size, Mode(c.root.Mode) == ModeDurable))
+	if err != nil {
+		return err
+	}
+	if err := execution.ForgetStartFailures(ctx, tx, release.Release.Id); err != nil {
 		return err
 	}
 	return control.SetDatabaseWorkload(ctx, tx, c.workspace(), control.WorkloadID(c.primary.WorkloadID), control.WorkloadActive)
@@ -108,9 +124,6 @@ func (d *Databases) backUpForUpgrade(ctx context.Context, tx pgx.Tx, q *Queries,
 }
 
 func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
-	if !c.upgrading() {
-		return false, nil
-	}
 	from, to, p := *c.root.UpgradeFrom, *c.root.UpgradeTo, c.primary
 	if storage.BlockVolumeState(p.VolumeState) == storage.BlockVolumeLost {
 		return true, d.endUpgrade(ctx, tx, q, c, c.root.MajorVersion, ErrVolumeLost.Error())
@@ -135,12 +148,15 @@ func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 			return true, d.endUpgrade(ctx, tx, q, c, to, "")
 		case p.Unconverted:
 			return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf("%s %d could not convert the data; the database's logs say why", c.root.Engine, to))
-		case p.GaveUp:
-			failure := fmt.Sprintf("the database does not start on %s %d; its logs say why", c.root.Engine, to)
-			if c.root.UpgradeBackupID != nil {
-				failure += fmt.Sprintf(", and the backup taken on %s %d before the change holds its data", c.root.Engine, from)
+		case p.GaveUp && !p.DiskTaken:
+			return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf("the database could not be started on %s %d", c.root.Engine, to))
+		case p.GaveUp && !c.stuck():
+			if err := q.NoteUpgradeFailure(ctx, NoteUpgradeFailureParams{ID: c.root.ID, Failure: fmt.Sprintf(
+				"the database does not start on %s %d; its logs say why, and the backup taken before the change holds its data on %s %d",
+				c.root.Engine, to, c.root.Engine, from)}); err != nil {
+				return false, fmt.Errorf("record that database %s does not start: %w", c.root.ID, err)
 			}
-			return true, d.endUpgrade(ctx, tx, q, c, to, failure)
+			return true, nil
 		}
 	default:
 		return false, fmt.Errorf("database %s is at the unknown upgrade step %q", c.root.ID, step)
@@ -153,7 +169,7 @@ func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 		var taken, ok bool
 		if id := c.root.UpgradeBackupID; id != nil {
 			var err error
-			if taken, ok, err = d.storage.BlockVolumeSnapshotTaken(ctx, tx, *id); err != nil {
+			if taken, ok, err = d.storage.AwaitBlockVolumeSnapshot(ctx, tx, *id, upgradeBackupLimit); err != nil {
 				return false, err
 			}
 		}

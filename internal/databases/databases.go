@@ -724,7 +724,7 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 		if err != nil {
 			return err
 		}
-		if err := c.notUpgrading(); err != nil {
+		if err := c.notUpgrading(); err != nil && !c.stuck() {
 			return err
 		}
 		if storage.BlockVolumeState(c.primary.VolumeState) == storage.BlockVolumeLost {
@@ -732,6 +732,9 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 		}
 		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}); err != nil {
 			return err
+		}
+		if c.stuck() {
+			return d.startNode(ctx, tx, c, c.primary)
 		}
 		return d.startNodes(ctx, tx, c)
 	})
@@ -780,7 +783,7 @@ func (d *Databases) Stop(ctx context.Context, workspace identity.WorkspaceID, id
 		if err != nil {
 			return err
 		}
-		if err := c.notUpgrading(); err != nil {
+		if err := c.notUpgrading(); err != nil && !c.stuck() {
 			return err
 		}
 		return d.stopNodes(ctx, tx, q, c)

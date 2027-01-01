@@ -310,29 +310,38 @@ func (d *Databases) settleIfDue(ctx context.Context, root LockDatabaseRow) (wait
 	}
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 		q := d.queries.WithTx(tx)
-		type step func(context.Context, pgx.Tx, *Queries, cluster) (bool, error)
-		steps := []step{
-			d.replaceStandby, d.placeStandby, d.leaveSpot, d.returnToSpot, d.failOver, d.resize,
-		}
-		if root.UpgradeTo != nil {
-			steps = []step{d.upgrade}
-		}
-		for _, step := range steps {
-			root, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: root.WorkspaceID, ID: root.ID})
+		locked := func() (c cluster, live bool, err error) {
+			row, err := q.LockDatabase(ctx, LockDatabaseParams{WorkspaceID: root.WorkspaceID, ID: root.ID})
 			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
+				return cluster{}, false, nil
 			}
 			if err != nil {
-				return fmt.Errorf("lock database: %w", err)
+				return cluster{}, false, fmt.Errorf("lock database: %w", err)
 			}
-			if c, err = d.cluster(ctx, q, root); err != nil {
+			c, err = d.cluster(ctx, q, row)
+			return c, err == nil, err
+		}
+		c, live, err := locked()
+		if err != nil || !live {
+			return err
+		}
+		if c.upgrading() {
+			if settled, err = d.upgrade(ctx, tx, q, c); err != nil {
 				return err
 			}
-			did, err := step(ctx, tx, q, c)
-			if err != nil {
-				return err
+		} else {
+			for _, step := range []func(context.Context, pgx.Tx, *Queries, cluster) (bool, error){
+				d.replaceStandby, d.placeStandby, d.leaveSpot, d.returnToSpot, d.failOver, d.resize,
+			} {
+				if c, _, err = locked(); err != nil {
+					return err
+				}
+				did, err := step(ctx, tx, q, c)
+				if err != nil {
+					return err
+				}
+				settled = settled || did
 			}
-			settled = settled || did
 		}
 		if !settled {
 			return nil

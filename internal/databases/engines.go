@@ -432,11 +432,6 @@ if [ "$role" = primary ] && [ -s "$data/PG_VERSION" ]; then
 		unconvert
 	fi
 	rm -rf "$programs" "$attempted"
-	if [ "@UPGRADES@" = 1 ]; then
-		trap unconverted EXIT
-		keep_programs
-		trap - EXIT
-	fi
 fi
 
 recovery=()
@@ -522,6 +517,11 @@ if [ "$(stat -c %U:%G "$data")" != engine:engine ]; then
 	chown -hR engine:engine "$data"
 fi
 chmod 0700 "$data"
+if [ "$role" = primary ] && [ "@UPGRADES@" = 1 ]; then
+	trap unconverted EXIT
+	keep_programs
+	trap - EXIT
+fi
 
 if [ "${#recovery[@]}" -eq 0 ]; then
 	mark primary

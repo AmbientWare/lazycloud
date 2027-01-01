@@ -29,6 +29,8 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
            select count(*) from containers c
            where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
              and c.stop_reason in ('start_failed', 'crashed', 'out_of_memory', 'exited')) >= $2::int)::bool as gave_up,
+       exists (select 1 from block_volumes v
+               where v.id = f.block_volume_id and v.epoch > root.upgrade_volume_epoch)::bool as disk_taken,
        exists (select 1 from containers c
                where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
                  and c.exit_code = $3::int)::bool as unconverted,
@@ -91,6 +93,7 @@ type ClusterNodesRow struct {
 	ServingReleaseID *uuid.UUID
 	MemoryUsedBytes  *int64
 	GaveUp           bool
+	DiskTaken        bool
 	Unconverted      bool
 	OnSpot           bool
 	SpotReady        bool
@@ -141,6 +144,7 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 			&i.ServingReleaseID,
 			&i.MemoryUsedBytes,
 			&i.GaveUp,
+			&i.DiskTaken,
 			&i.Unconverted,
 			&i.OnSpot,
 			&i.SpotReady,
@@ -163,7 +167,7 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 
 const clusters = `-- name: Clusters :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id, d.upgrade_failure
 from databases d
 where d.replica_of is null and d.deleted_at is null and d.id > $1
   and (d.high_availability or d.resize_to is not null or d.upgrade_to is not null)
@@ -194,6 +198,7 @@ type ClustersRow struct {
 	UpgradeTo        *int32
 	UpgradeStep      *string
 	UpgradeBackupID  *uuid.UUID
+	UpgradeFailure   string
 }
 
 func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersRow, error) {
@@ -223,6 +228,7 @@ func (q *Queries) Clusters(ctx context.Context, arg ClustersParams) ([]ClustersR
 			&i.UpgradeTo,
 			&i.UpgradeStep,
 			&i.UpgradeBackupID,
+			&i.UpgradeFailure,
 		); err != nil {
 			return nil, err
 		}
@@ -289,8 +295,11 @@ update databases d
 set major_version = root.upgrade_to,
     upgrade_step = case when d.id = root.id then $1::text end,
     upgrade_step_at = case when d.id = root.id then now() end,
+    upgrade_volume_epoch = case when d.id = root.id then v.epoch end,
     cluster_epoch = d.cluster_epoch + case when d.id = root.id then 1 else 0 end
 from databases root
+join databases p on p.id = root.primary_id
+left join block_volumes v on v.id = p.block_volume_id
 where root.id = $2 and root.upgrade_to is not null and coalesce(d.replica_of, d.id) = root.id and d.deleted_at is null
 `
 
@@ -318,7 +327,7 @@ func (q *Queries) DeleteNodeReports(ctx context.Context, id uuid.UUID) error {
 const endUpgrade = `-- name: EndUpgrade :exec
 update databases d
 set major_version = $1, upgrade_from = null, upgrade_to = null, upgrade_step = null, upgrade_step_at = null,
-    upgrade_backup_id = null, upgrade_failure = case when d.replica_of is null then $2::text else '' end
+    upgrade_volume_epoch = null, upgrade_backup_id = null, upgrade_failure = case when d.replica_of is null then $2::text else '' end
 where coalesce(d.replica_of, d.id) = $3::uuid and d.deleted_at is null
 `
 
@@ -415,6 +424,20 @@ func (q *Queries) NodeReport(ctx context.Context, databaseID uuid.UUID) (NodeRep
 		&i.Streamed,
 	)
 	return i, err
+}
+
+const noteUpgradeFailure = `-- name: NoteUpgradeFailure :exec
+update databases set upgrade_failure = $1::text where id = $2 and upgrade_to is not null
+`
+
+type NoteUpgradeFailureParams struct {
+	Failure string
+	ID      uuid.UUID
+}
+
+func (q *Queries) NoteUpgradeFailure(ctx context.Context, arg NoteUpgradeFailureParams) error {
+	_, err := q.db.Exec(ctx, noteUpgradeFailure, arg.Failure, arg.ID)
+	return err
 }
 
 const placeNode = `-- name: PlaceNode :exec

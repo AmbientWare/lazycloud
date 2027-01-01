@@ -592,7 +592,7 @@ func (q *Queries) LiveDatabaseNamed(ctx context.Context, arg LiveDatabaseNamedPa
 
 const lockDatabase = `-- name: LockDatabase :one
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id, d.upgrade_failure
 from databases d
 where d.workspace_id = $1 and d.id = $2 and d.deleted_at is null and d.replica_of is null
 for update
@@ -621,6 +621,7 @@ type LockDatabaseRow struct {
 	UpgradeTo        *int32
 	UpgradeStep      *string
 	UpgradeBackupID  *uuid.UUID
+	UpgradeFailure   string
 }
 
 func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (LockDatabaseRow, error) {
@@ -644,13 +645,14 @@ func (q *Queries) LockDatabase(ctx context.Context, arg LockDatabaseParams) (Loc
 		&i.UpgradeTo,
 		&i.UpgradeStep,
 		&i.UpgradeBackupID,
+		&i.UpgradeFailure,
 	)
 	return i, err
 }
 
 const lockWorkspaceDatabases = `-- name: LockWorkspaceDatabases :many
 select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine, d.major_version, d.mode,
-       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id
+       d.high_availability, d.primary_id::uuid as primary_id, d.sync_state, d.cluster_epoch, d.resize_to, d.upgrade_from, d.upgrade_to, d.upgrade_step, d.upgrade_backup_id, d.upgrade_failure
 from databases d
 join workspaces w on w.id = d.workspace_id
 where d.workspace_id = $1 and d.deleted_at is null and d.replica_of is null
@@ -682,6 +684,7 @@ type LockWorkspaceDatabasesRow struct {
 	UpgradeTo        *int32
 	UpgradeStep      *string
 	UpgradeBackupID  *uuid.UUID
+	UpgradeFailure   string
 }
 
 func (q *Queries) LockWorkspaceDatabases(ctx context.Context, arg LockWorkspaceDatabasesParams) ([]LockWorkspaceDatabasesRow, error) {
@@ -711,6 +714,7 @@ func (q *Queries) LockWorkspaceDatabases(ctx context.Context, arg LockWorkspaceD
 			&i.UpgradeTo,
 			&i.UpgradeStep,
 			&i.UpgradeBackupID,
+			&i.UpgradeFailure,
 		); err != nil {
 			return nil, err
 		}
