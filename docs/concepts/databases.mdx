@@ -544,18 +544,24 @@ In code it is `db.update(major_version=20)` in Python and
 the database's page. The URLs, passwords and credentials stay the same.
 
 The database is down while it upgrades. It stops, a backup is taken, its data
-is converted, and it starts on the new version. With high availability the
-standby copies the database again afterwards. A cache starts empty.
+is converted, and it starts on the new version, also when it was stopped before.
+With high availability the standby copies the database again afterwards. A cache
+starts empty. Postgres needs 300 MiB free on the disk.
+
+`database stop` ends an upgrade that waits, for example for a machine, and leaves
+the database stopped on the version it had.
 
 If the data cannot be converted, for example because an extension isn't
-available in the new version, the database starts again on the version it had and
-`database show` says why. If the data converted but the new version doesn't
-start, the database stays down: stop and start it to try again, or restore the
-backup taken before the upgrade.
+available in the new version, the database starts again on the version it had.
+If the data converted but the new version doesn't start, the database is stopped:
+start it to try again, give it a larger size, or restore the backup taken before
+the upgrade. `database show` says which of the two happened, and `database logs`
+has the engine's reason.
 
 Once the new version runs there is no going back in place. The backup restores
 to a new database on the old version while the platform still runs it, and
-upgrading a restored copy first is a way to try it.
+upgrading a restored copy first is a way to try it. It counts as one of the
+database's [backups](#backups-and-restore), so later ones replace it.
 
 ## What you get
 

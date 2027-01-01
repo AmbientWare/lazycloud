@@ -101,30 +101,35 @@ func (s *Storage) RequestBlockVolumeSnapshot(ctx context.Context, tx pgx.Tx, req
 	return id, nil
 }
 
-// AwaitBlockVolumeSnapshot reports whether the snapshot holds the volume as
+// BlockVolumeSnapshotTaken reports whether the snapshot holds the volume as
 // it was: EC2 fixes what a snapshot holds when it starts it, so the volume
 // may change before the snapshot is ready. ok is false for one that failed
-// or is gone, and for one EC2 did not start within limit, which is dropped.
-func (s *Storage) AwaitBlockVolumeSnapshot(ctx context.Context, tx pgx.Tx, id uuid.UUID, limit time.Duration) (taken, ok bool, err error) {
-	q := s.queries.WithTx(tx)
-	dropped, err := q.DropUntakenBlockVolumeSnapshot(ctx, DropUntakenBlockVolumeSnapshotParams{ID: id, LimitSeconds: limit.Seconds()})
-	if err != nil {
-		return false, false, fmt.Errorf("drop overdue block volume snapshot %s: %w", id, err)
-	}
-	if dropped > 0 {
-		return false, false, wakeBlockVolumes(ctx, tx, id)
-	}
-	row, err := q.BlockVolumeSnapshotProgress(ctx, id)
+// or is gone, and for one EC2 did not start within limit.
+func (s *Storage) BlockVolumeSnapshotTaken(ctx context.Context, tx pgx.Tx, id uuid.UUID, limit time.Duration) (taken, ok bool, err error) {
+	row, err := s.queries.WithTx(tx).BlockVolumeSnapshotProgress(ctx, BlockVolumeSnapshotProgressParams{ID: id, LimitSeconds: limit.Seconds()})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, fmt.Errorf("read block volume snapshot %s: %w", id, err)
 	}
-	return row.Taken, !row.Failed, nil
+	state := BlockVolumeSnapshotState(row.State)
+	return row.Taken, state != BlockVolumeSnapshotFailed && state != BlockVolumeSnapshotDeleting && (row.Taken || !row.Overdue), nil
 }
 
-// MakeDatabaseBackupFinal makes an earlier backup the one a deleted database
+// DropUntakenBlockVolumeSnapshot withdraws a request EC2 has not started.
+func (s *Storage) DropUntakenBlockVolumeSnapshot(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+	dropped, err := s.queries.WithTx(tx).DropUntakenBlockVolumeSnapshot(ctx, id)
+	if err != nil {
+		return fmt.Errorf("drop block volume snapshot %s: %w", id, err)
+	}
+	if dropped == 0 {
+		return nil
+	}
+	return wakeBlockVolumes(ctx, tx, id)
+}
+
+// MakeDatabaseBackupFinal makes an earlier backup one a deleted database
 // leaves behind. ok is false for one that failed or is gone.
 func (s *Storage) MakeDatabaseBackupFinal(ctx context.Context, tx pgx.Tx, id uuid.UUID) (ok bool, err error) {
 	row, err := s.queries.WithTx(tx).MakeBlockVolumeSnapshotFinal(ctx, id)

@@ -236,7 +236,9 @@ def database_show(
                     "created": timestamp(database.created_at),
                 },
                 title=f"{client.workspace}/{database.name}",
-                message=database.status.message or database.upgrade_failure or "",
+                message="\n".join(
+                    filter(None, (database.status.message, database.upgrade_failure))
+                ),
             ),
             _credential_table(credentials),
         ),
@@ -342,7 +344,8 @@ def database_update(
         typer.Option(
             "--major-version",
             help="Upgrade to this version from `lazycloud database options`, on its own; "
-            "the database is down while its data is backed up and converted.",
+            "the database is down while its data is backed up and converted, and a cache "
+            "starts empty.",
         ),
     ] = None,
     workspace: WorkspaceOption = None,
@@ -546,6 +549,8 @@ def backup_list(
     rows = [
         [
             item.database_name,
+            item.kind.value,
+            f"{item.engine.value} {item.major_version}",
             item.state.value,
             timestamp(item.created_at),
             "" if item.data_bytes is None else binary_size(item.data_bytes),
@@ -553,7 +558,11 @@ def backup_list(
         ]
         for item in backups
     ]
-    emit_list(ctx, backups, table("Backups", ["database", "status", "taken", "size", "id"], rows))
+    emit_list(
+        ctx,
+        backups,
+        table("Backups", ["database", "kind", "engine", "status", "taken", "size", "id"], rows),
+    )
 
 
 @backup_app.command("create", help="Take a backup of a database now.")

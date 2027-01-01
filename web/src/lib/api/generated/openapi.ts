@@ -5012,7 +5012,7 @@ export interface components {
             public_port?: number;
             /** @description Present when public with high availability; the internet read address. */
             public_read_host?: string;
-            /** @description Why the last change of major_version did not happen. Gone once another starts. */
+            /** @description Why the last change of major_version has not succeeded, and what to do. The database runs the version it had, or is stopped when major_version is already the new one. Gone once the new version serves or another change starts. */
             upgrade_failure?: string;
             /**
              * Format: uuid
@@ -5082,7 +5082,7 @@ export interface components {
             public?: boolean;
             /**
              * Format: int32
-             * @description A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts.
+             * @description A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change.
              */
             major_version?: number;
         };

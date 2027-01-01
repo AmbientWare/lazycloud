@@ -162,7 +162,9 @@ type DatabaseInfo struct {
 	Status DatabaseStatus `json:"status"`
 	// Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
-	// Why the last change of major_version did not happen. Gone once another
+	// Why the last change of major_version has not succeeded, and what to do.
+	// The database runs the version it had, or is stopped when major_version is
+	// already the new one. Gone once the new version serves or another change
 	// starts.
 	UpgradeFailure *string `json:"upgrade_failure,omitempty"`
 	// The workload that runs the engine.

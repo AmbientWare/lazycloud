@@ -96,7 +96,6 @@ function DatabasePage() {
         <StatusReason status={database.status} />
         {database.upgrade_failure ? (
           <Notice tone="warning" className="shrink-0">
-            <span className="font-medium">The upgrade did not finish. </span>
             {database.upgrade_failure}
           </Notice>
         ) : null}

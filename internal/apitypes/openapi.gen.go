@@ -4019,7 +4019,7 @@ type Database struct {
 	// SyncState Present for Postgres with high availability.
 	SyncState *DatabaseSyncState `json:"sync_state,omitempty"`
 
-	// UpgradeFailure Why the last change of major_version did not happen. Gone once another starts.
+	// UpgradeFailure Why the last change of major_version has not succeeded, and what to do. The database runs the version it had, or is stopped when major_version is already the new one. Gone once the new version serves or another change starts.
 	UpgradeFailure *string `json:"upgrade_failure,omitempty"`
 
 	// WorkloadId The workload that runs the engine.
@@ -6379,7 +6379,7 @@ type UpdateDatabaseRequest struct {
 	// HighAvailability True adds a standby in another availability zone; false removes it.
 	HighAvailability *bool `json:"high_availability,omitempty"`
 
-	// MajorVersion A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts.
+	// MajorVersion A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change.
 	MajorVersion *int32 `json:"major_version,omitempty"`
 
 	// Public Open or close the address on the internet.

@@ -69,6 +69,7 @@ type Config struct {
 	SyncLagBytes                 int64
 	Public                       *edge.TCPAddress
 	MaxCredentials               int
+	Images                       EngineImages
 }
 
 // EC2 refuses a second change to a volume within six hours of the last, so
@@ -85,7 +86,7 @@ func DefaultConfig() Config {
 	return Config{
 		MinVolumeGiB: 10, MaxVolumeGiB: 16384, DefaultVolumeGiB: 20, VolumeIOPS: 3000, VolumeThroughput: 125,
 		AutoGrow:    AutoGrow{AtPercent: 80, StepPercent: 10, StepMinGiB: 10, Wait: 6 * time.Hour},
-		BackupEvery: 24 * time.Hour, BackupRetry: time.Hour, SyncLagBytes: 16 << 20, MaxCredentials: 32,
+		BackupEvery: 24 * time.Hour, BackupRetry: time.Hour, SyncLagBytes: 16 << 20, MaxCredentials: 32, Images: pinnedImages(),
 	}
 }
 
@@ -216,7 +217,7 @@ func (d *Databases) checkVolume(gib int32) error {
 }
 
 func (d *Databases) Create(ctx context.Context, workspace identity.WorkspaceID, req CreateRequest) (Database, error) {
-	e, err := engineOf(req.Engine)
+	e, err := d.config.Images.newest(req.Engine)
 	if err != nil {
 		return Database{}, err
 	}
@@ -253,7 +254,7 @@ func (d *Databases) Restore(ctx context.Context, workspace identity.WorkspaceID,
 	if err != nil {
 		return Database{}, fmt.Errorf("read backup: %w", err)
 	}
-	e, err := engineAt(apitypes.DatabaseEngine(backup.Engine), backup.MajorVersion)
+	e, err := d.config.Images.at(apitypes.DatabaseEngine(backup.Engine), backup.MajorVersion)
 	if errors.Is(err, ErrNoEngineImage) {
 		return Database{}, &apitypes.Error{Code: apitypes.Unsupported, Message: fmt.Sprintf(
 			"the backup is of %s %d, which the platform no longer runs", backup.Engine, backup.MajorVersion)}
@@ -466,7 +467,7 @@ func (d *Databases) views(ctx context.Context, all []DatabaseFactsRow) ([]Databa
 
 func (d *Databases) view(f DatabaseFactsRow, status Status) (Database, error) {
 	root, primary := f.DatabaseFact, f.DatabaseFact_2
-	e, err := engineOf(apitypes.DatabaseEngine(root.Engine))
+	e, err := d.config.Images.newest(apitypes.DatabaseEngine(root.Engine))
 	if err != nil {
 		return Database{}, err
 	}
@@ -577,7 +578,7 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 	if storage.BlockVolumeState(c.primary.VolumeState) == storage.BlockVolumeLost {
 		return ErrVolumeLost
 	}
-	if err := c.notUpgrading(); err != nil {
+	if err := c.notUpgrading(); err != nil && (!c.failed() || req.HighAvailability != nil || req.MajorVersion != nil) {
 		return err
 	}
 	if to := req.MajorVersion; to != nil {
@@ -666,7 +667,7 @@ func (d *Databases) update(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 		}
 	}
 	if add {
-		e, err := runnableEngine(row.Engine, row.MajorVersion)
+		e, err := d.runnableEngine(row.Engine, row.MajorVersion)
 		if err != nil {
 			return err
 		}
@@ -724,7 +725,7 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 		if err != nil {
 			return err
 		}
-		if err := c.notUpgrading(); err != nil && !c.stuck() {
+		if err := c.notUpgrading(); err != nil && !c.failed() {
 			return err
 		}
 		if storage.BlockVolumeState(c.primary.VolumeState) == storage.BlockVolumeLost {
@@ -733,8 +734,8 @@ func (d *Databases) Start(ctx context.Context, workspace identity.WorkspaceID, i
 		if err := billing.AdmitDatabase(ctx, tx, billing.DatabaseRequest{Workspace: row.WorkspaceID, Database: &row.ID}); err != nil {
 			return err
 		}
-		if c.stuck() {
-			return d.startNode(ctx, tx, c, c.primary)
+		if c.failed() {
+			return d.retryUpgrade(ctx, tx, q, c)
 		}
 		return d.startNodes(ctx, tx, c)
 	})
@@ -783,10 +784,7 @@ func (d *Databases) Stop(ctx context.Context, workspace identity.WorkspaceID, id
 		if err != nil {
 			return err
 		}
-		if err := c.notUpgrading(); err != nil && !c.stuck() {
-			return err
-		}
-		return d.stopNodes(ctx, tx, q, c)
+		return d.stop(ctx, tx, q, c)
 	})
 	if err != nil {
 		return Database{}, err
@@ -834,8 +832,16 @@ func (d *Databases) remove(ctx context.Context, tx pgx.Tx, q *Queries, row LockD
 				return Deleted{}, err
 			}
 		} else {
-			backup, err := d.requestFinalBackup(ctx, tx, c)
+			before, err := d.keepBackupFromBefore(ctx, tx, c)
+			if err != nil {
+				return Deleted{}, err
+			}
+			backup, err := d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{
+				Volume: *c.primary.BlockVolumeID, Kind: storage.BlockVolumeSnapshotFinal,
+			})
 			switch {
+			case errors.Is(err, storage.ErrBlockVolumeNotSnapshottable) && before != nil:
+				out.KeptBackup = before
 			case errors.Is(err, storage.ErrBlockVolumeNotSnapshottable):
 				if out.KeptBackup, err = d.storage.KeepLatestDatabaseBackup(ctx, tx, row.ID); err != nil {
 					return Deleted{}, err

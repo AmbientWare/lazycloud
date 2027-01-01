@@ -20,6 +20,7 @@ lazycloud database url DATABASE [CREDENTIAL] [--read]
 lazycloud database start DATABASE [--wait]
 lazycloud database stop DATABASE
 lazycloud database update DATABASE [--size SIZE] [--disk SIZE] [--disk-limit SIZE | --no-auto-grow] [--high-availability | --no-high-availability] [--public | --no-public]
+lazycloud database update DATABASE --major-version VERSION
 lazycloud database logs DATABASE [--tail N] [--follow] [--timestamps]
 lazycloud database delete DATABASE [--no-final-backup] [--yes]
 ```
@@ -59,7 +60,8 @@ TLS and its password.
   its disk.
 - `--public` opens the public address and `--no-public` closes it.
 - `--major-version` [upgrades](/concepts/databases#upgrade-the-version) the engine, and is
-  given on its own. The database is down while its data is backed up and converted.
+  given on its own. The database is down while its data is backed up and converted,
+  and a cache starts empty. `stop` ends an upgrade that waits.
 
 ```bash
 lazycloud database update shop --high-availability

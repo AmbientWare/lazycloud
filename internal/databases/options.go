@@ -56,7 +56,7 @@ func (d *Databases) Options(ctx context.Context, workspace identity.WorkspaceID)
 		AutoGrow: d.config.AutoGrow,
 	}
 	for _, name := range engineNames() {
-		e, err := engineOf(name)
+		e, err := d.config.Images.newest(name)
 		if err != nil {
 			return Options{}, err
 		}

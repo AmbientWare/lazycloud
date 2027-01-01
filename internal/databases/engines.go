@@ -1023,7 +1023,6 @@ const valkeyPermissions = `permissions() {
 type engine struct {
 	name       apitypes.DatabaseEngine
 	port       int
-	images     []string
 	major      int32
 	image      string
 	stopSignal string
@@ -1036,21 +1035,27 @@ type engine struct {
 	upgrades bool
 }
 
-var engineImages = map[apitypes.DatabaseEngine][]string{ //nolint:gochecknoglobals // A constant table; the tests add an older version before they start.
-	apitypes.Postgres: platformimages.PostgresImages(),
-	apitypes.Valkey:   platformimages.ValkeyImages(),
+// EngineImages pins each engine's images by major version, the one new
+// databases run first.
+type EngineImages map[apitypes.DatabaseEngine][]string
+
+func pinnedImages() EngineImages {
+	return EngineImages{
+		apitypes.Postgres: platformimages.PostgresImages(),
+		apitypes.Valkey:   platformimages.ValkeyImages(),
+	}
 }
 
 func engineNames() []apitypes.DatabaseEngine {
 	return []apitypes.DatabaseEngine{apitypes.Postgres, apitypes.Valkey}
 }
 
-func engineOf(name apitypes.DatabaseEngine) (engine, error) {
+func (images EngineImages) newest(name apitypes.DatabaseEngine) (engine, error) {
 	e, err := engineNamed(name)
 	if err != nil {
 		return engine{}, err
 	}
-	e.image, e.major = e.images[0], platformimages.Major(e.images[0])
+	e.image, e.major = images[name][0], platformimages.Major(images[name][0])
 	return e, nil
 }
 
@@ -1058,12 +1063,12 @@ func engineOf(name apitypes.DatabaseEngine) (engine, error) {
 // of the engine, so a database of it cannot start.
 var ErrNoEngineImage = errors.New("the platform runs no image of that version of the engine")
 
-func engineAt(name apitypes.DatabaseEngine, major int32) (engine, error) {
+func (images EngineImages) at(name apitypes.DatabaseEngine, major int32) (engine, error) {
 	e, err := engineNamed(name)
 	if err != nil {
 		return engine{}, err
 	}
-	for _, image := range e.images {
+	for _, image := range images[name] {
 		if platformimages.Major(image) == major {
 			e.image, e.major = image, major
 			return e, nil
@@ -1076,7 +1081,7 @@ func engineNamed(name apitypes.DatabaseEngine) (engine, error) {
 	switch name {
 	case apitypes.Postgres:
 		return engine{
-			name: name, port: postgresPort, images: engineImages[name], stopSignal: "INT",
+			name: name, port: postgresPort, stopSignal: "INT",
 			shell: "bash", status: postgresStatus, apply: postgresApply, owner: "postgres",
 			probe: `
 pg_isready -q -h 127.0.0.1 -p @PORT@
@@ -1089,7 +1094,7 @@ esac`,
 		}, nil
 	case apitypes.Valkey:
 		return engine{
-			name: name, port: valkeyPort, images: engineImages[name], stopSignal: "TERM",
+			name: name, port: valkeyPort, stopSignal: "TERM",
 			shell: "sh", status: valkeyStatus, apply: valkeyApply, owner: "default",
 			probe: `
 case "$(VALKEYCLI_AUTH=` + probeUser + ` valkey-cli --user ` + probeUser + ` -h 127.0.0.1 -p @PORT@ ping 2> /dev/null)" in
@@ -1113,7 +1118,7 @@ type Runtime struct {
 }
 
 func RuntimeOf(name apitypes.DatabaseEngine, major int32, port int, engineUID uint32) (Runtime, error) {
-	e, err := engineAt(name, major)
+	e, err := pinnedImages().at(name, major)
 	if err != nil {
 		return Runtime{}, err
 	}

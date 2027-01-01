@@ -19,9 +19,14 @@ import (
 type upgradeStep string
 
 const (
+	// upgradePrepare runs the old version once more, which copies its
+	// programs to the disk for the conversion.
 	upgradePrepare upgradeStep = "prepare"
 	upgradeBackUp  upgradeStep = "back_up"
 	upgradeConvert upgradeStep = "convert"
+	// upgradeFailed is a stopped database whose disk went to the new version,
+	// which did not serve. Starting it converts again.
+	upgradeFailed upgradeStep = "failed"
 )
 
 // The database is down while its backup is asked for.
@@ -29,19 +34,26 @@ const upgradeBackupLimit = 15 * time.Minute
 
 func (c cluster) upgrading() bool { return c.root.UpgradeTo != nil }
 
-// stuck reports whether the disk went to the new version, which has not
-// started. The upgrade stays recorded until it does or gives the disk back.
-func (c cluster) stuck() bool { return c.upgrading() && c.root.UpgradeFailure != "" }
+func (c cluster) upgradeAt(steps ...upgradeStep) bool {
+	for _, step := range steps {
+		if c.upgrading() && upgradeStep(*c.root.UpgradeStep) == step {
+			return true
+		}
+	}
+	return false
+}
+
+func (c cluster) failed() bool { return c.upgradeAt(upgradeFailed) }
 
 func (c cluster) notUpgrading() error {
 	switch {
 	case !c.upgrading():
 		return nil
-	case c.stuck():
+	case c.failed():
 		return &apitypes.Error{Code: apitypes.Conflict, Message: c.root.UpgradeFailure}
 	}
 	return &apitypes.Error{Code: apitypes.Conflict, Message: fmt.Sprintf(
-		"the database is moving to %s %d; try again once it has", c.root.Engine, *c.root.UpgradeTo)}
+		"the database is moving to %s %d; try again once it has, or stop it to end the upgrade", c.root.Engine, *c.root.UpgradeTo)}
 }
 
 func (d *Databases) startUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, to int32) error {
@@ -49,7 +61,7 @@ func (d *Databases) startUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c c
 	if to == from {
 		return nil
 	}
-	next, err := engineAt(apitypes.DatabaseEngine(c.root.Engine), to)
+	next, err := d.config.Images.at(apitypes.DatabaseEngine(c.root.Engine), to)
 	switch {
 	case errors.Is(err, ErrNoEngineImage):
 		return apitypes.Invalid("the platform does not run %s %d", c.root.Engine, to)
@@ -65,7 +77,7 @@ func (d *Databases) startUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c c
 	var old engine
 	prepare := next.name == apitypes.Postgres
 	if prepare {
-		if old, err = runnableEngine(c.root.Engine, from); err != nil {
+		if old, err = d.runnableEngine(c.root.Engine, from); err != nil {
 			return err
 		}
 	}
@@ -101,7 +113,7 @@ func (d *Databases) runPrimary(ctx context.Context, tx pgx.Tx, c cluster, e engi
 }
 
 func (d *Databases) backUpForUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
-	if err := control.SetDatabaseWorkload(ctx, tx, c.workspace(), control.WorkloadID(c.primary.WorkloadID), control.WorkloadStopped); err != nil {
+	if err := d.stopNodes(ctx, tx, q, c); err != nil {
 		return err
 	}
 	step := SetUpgradeStepParams{ID: c.root.ID, Step: string(upgradeBackUp)}
@@ -126,7 +138,7 @@ func (d *Databases) backUpForUpgrade(ctx context.Context, tx pgx.Tx, q *Queries,
 func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) (bool, error) {
 	from, to, p := *c.root.UpgradeFrom, *c.root.UpgradeTo, c.primary
 	if storage.BlockVolumeState(p.VolumeState) == storage.BlockVolumeLost {
-		return true, d.endUpgrade(ctx, tx, q, c, c.root.MajorVersion, ErrVolumeLost.Error())
+		return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: c.root.MajorVersion, failure: ErrVolumeLost.Error(), run: true})
 	}
 	serves := p.leading() && p.Current
 	switch step := upgradeStep(*c.root.UpgradeStep); step {
@@ -135,28 +147,34 @@ func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 		case serves:
 			return true, d.backUpForUpgrade(ctx, tx, q, c)
 		case p.Unconverted || p.GaveUp:
-			return true, d.abandonUpgrade(ctx, tx, q, c, "the database could not be prepared for it; its logs say why")
+			return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf(
+				"%s %d did not get ready for it; the database's logs say why", c.root.Engine, from))
 		}
 	case upgradeBackUp:
-		if p.Running || c.standby != nil && c.standby.Running {
-			return false, nil
-		}
 		return d.convert(ctx, tx, q, c, to)
-	case upgradeConvert:
+	case upgradeConvert, upgradeFailed:
+		_, err := d.config.Images.at(apitypes.DatabaseEngine(c.root.Engine), to)
+		stopped := !p.active() && !p.Running
 		switch {
+		case serves && errors.Is(err, ErrNoEngineImage):
+			// A scheduler older than the version leaves the upgrade to one
+			// that has it.
+			return false, nil
 		case serves:
-			return true, d.endUpgrade(ctx, tx, q, c, to, "")
-		case p.Unconverted:
-			return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf("%s %d could not convert the data; the database's logs say why", c.root.Engine, to))
+			return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: to, run: true})
+		case stopped && (p.Unconverted || !p.DiskTaken):
+			return true, d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: from})
+		case p.active() && p.Unconverted:
+			return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf(
+				"%s %d could not convert the data; the database's logs say why", c.root.Engine, to))
+		case step == upgradeFailed || p.Running:
+			return false, nil
 		case p.GaveUp && !p.DiskTaken:
 			return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf("the database could not be started on %s %d", c.root.Engine, to))
-		case p.GaveUp && !c.stuck():
-			if err := q.NoteUpgradeFailure(ctx, NoteUpgradeFailureParams{ID: c.root.ID, Failure: fmt.Sprintf(
-				"the database does not start on %s %d; its logs say why, and the backup taken before the change holds its data on %s %d",
-				c.root.Engine, to, c.root.Engine, from)}); err != nil {
-				return false, fmt.Errorf("record that database %s does not start: %w", c.root.ID, err)
-			}
-			return true, nil
+		case stopped:
+			return true, d.failUpgrade(ctx, tx, q, c, "was stopped while it moved to")
+		case p.GaveUp:
+			return true, d.failUpgrade(ctx, tx, q, c, "does not start on")
 		}
 	default:
 		return false, fmt.Errorf("database %s is at the unknown upgrade step %q", c.root.ID, step)
@@ -164,25 +182,35 @@ func (d *Databases) upgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	return false, nil
 }
 
+// An older server may start a database it does not know is being upgraded,
+// and the backup waits for a stopped one.
 func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, to int32) (bool, error) {
+	taken := true
 	if c.primary.BlockVolumeID != nil {
-		var taken, ok bool
+		ok := false
 		if id := c.root.UpgradeBackupID; id != nil {
 			var err error
-			if taken, ok, err = d.storage.AwaitBlockVolumeSnapshot(ctx, tx, *id, upgradeBackupLimit); err != nil {
+			if taken, ok, err = d.storage.BlockVolumeSnapshotTaken(ctx, tx, *id, upgradeBackupLimit); err != nil {
 				return false, err
 			}
 		}
-		switch {
-		case !ok:
-			return true, d.abandonUpgrade(ctx, tx, q, c, "the backup that comes before it failed")
-		case !taken:
-			return false, nil
+		if !ok {
+			return true, d.abandonUpgrade(ctx, tx, q, c, "the backup that comes before it could not be taken")
 		}
 	}
-	e, err := engineAt(apitypes.DatabaseEngine(c.root.Engine), to)
+	running := false
+	for _, n := range c.nodes() {
+		if n.active() {
+			return true, d.stopNodes(ctx, tx, q, c)
+		}
+		running = running || n.Running
+	}
+	if running || !taken {
+		return false, nil
+	}
+	e, err := d.config.Images.at(apitypes.DatabaseEngine(c.root.Engine), to)
 	if errors.Is(err, ErrNoEngineImage) {
-		return true, d.abandonUpgrade(ctx, tx, q, c, fmt.Sprintf("the platform no longer runs %s %d", c.root.Engine, to))
+		return false, nil
 	}
 	if err != nil {
 		return false, err
@@ -193,32 +221,76 @@ func (d *Databases) convert(ctx context.Context, tx pgx.Tx, q *Queries, c cluste
 	return true, d.runPrimary(ctx, tx, c, e)
 }
 
-func (d *Databases) abandonUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, why string) error {
-	from := *c.root.UpgradeFrom
-	return d.endUpgrade(ctx, tx, q, c, from, fmt.Sprintf("%s, so it stays on %s %d", why, c.root.Engine, from))
+func (d *Databases) failUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, what string) error {
+	if err := d.stopNodes(ctx, tx, q, c); err != nil {
+		return err
+	}
+	backup := ""
+	if id := c.root.UpgradeBackupID; id != nil {
+		_, ok, err := d.storage.BlockVolumeSnapshotTaken(ctx, tx, *id, upgradeBackupLimit)
+		if err != nil {
+			return err
+		}
+		if ok {
+			backup = fmt.Sprintf(", or restore the backup of %s %d taken before the upgrade to a new database", c.root.Engine, *c.root.UpgradeFrom)
+		}
+	}
+	err := q.FailUpgrade(ctx, FailUpgradeParams{ID: c.root.ID, Step: string(upgradeFailed), Failure: fmt.Sprintf(
+		"the database %s %s %d; its logs say why. Start it to try again%s", what, c.root.Engine, *c.root.UpgradeTo, backup)})
+	if err != nil {
+		return fmt.Errorf("record the failed upgrade of database %s: %w", c.root.ID, err)
+	}
+	return nil
 }
 
-func (d *Databases) endUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, version int32, failure string) error {
-	if err := q.EndUpgrade(ctx, EndUpgradeParams{ID: c.root.ID, MajorVersion: version, Failure: failure}); err != nil {
+func (d *Databases) retryUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
+	e, err := d.runnableEngine(c.root.Engine, *c.root.UpgradeTo)
+	if err != nil {
+		return err
+	}
+	if err := q.RetryUpgrade(ctx, RetryUpgradeParams{ID: c.root.ID, Step: string(upgradeConvert)}); err != nil {
+		return fmt.Errorf("retry the upgrade of database %s: %w", c.root.ID, err)
+	}
+	return d.runPrimary(ctx, tx, c, e)
+}
+
+func (d *Databases) abandonUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, why string) error {
+	from, to := *c.root.UpgradeFrom, *c.root.UpgradeTo
+	return d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: from, run: true, failure: fmt.Sprintf(
+		"the upgrade to %s %d did not happen and the database stays on %d: %s", c.root.Engine, to, from, why)})
+}
+
+type upgradeEnd struct {
+	version int32
+	failure string
+	run     bool
+}
+
+func (d *Databases) endUpgrade(ctx context.Context, tx pgx.Tx, q *Queries, c cluster, end upgradeEnd) error {
+	if id := c.root.UpgradeBackupID; id != nil {
+		if err := d.storage.DropUntakenBlockVolumeSnapshot(ctx, tx, *id); err != nil {
+			return err
+		}
+	}
+	if err := q.EndUpgrade(ctx, EndUpgradeParams{ID: c.root.ID, MajorVersion: end.version, Failure: end.failure}); err != nil {
 		return fmt.Errorf("end the upgrade of database %s: %w", c.root.ID, err)
 	}
-	c.root.MajorVersion = version
-	if _, err := engineAt(apitypes.DatabaseEngine(c.root.Engine), version); errors.Is(err, ErrNoEngineImage) {
+	c.root.MajorVersion = end.version
+	if _, err := d.config.Images.at(apitypes.DatabaseEngine(c.root.Engine), end.version); errors.Is(err, ErrNoEngineImage) {
 		return d.stopNodes(ctx, tx, q, c)
 	}
-	return d.runNodes(ctx, tx, c)
-}
-
-func (d *Databases) runNodes(ctx context.Context, tx pgx.Tx, c cluster) error {
 	for _, n := range c.nodes() {
 		size, err := sizeNamed(n.Size)
 		if err != nil {
 			return err
 		}
+		if !end.run {
+			n.DesiredState = string(control.WorkloadStopped)
+		}
 		if err := d.deployNode(ctx, tx, c, n, size); err != nil {
 			return err
 		}
-		if n.active() {
+		if n.active() || !end.run {
 			continue
 		}
 		if err := d.startNode(ctx, tx, c, n); err != nil {
@@ -228,16 +300,27 @@ func (d *Databases) runNodes(ctx context.Context, tx pgx.Tx, c cluster) error {
 	return nil
 }
 
-// requestFinalBackup keeps the backup from before an upgrade while the
-// volume may be half converted.
-func (d *Databases) requestFinalBackup(ctx context.Context, tx pgx.Tx, c cluster) (uuid.UUID, error) {
-	if c.upgrading() && upgradeStep(*c.root.UpgradeStep) == upgradeConvert && c.root.UpgradeBackupID != nil && !c.primary.leading() {
-		kept, err := d.storage.MakeDatabaseBackupFinal(ctx, tx, *c.root.UpgradeBackupID)
-		if kept || err != nil {
-			return *c.root.UpgradeBackupID, err
-		}
+// stop ends an upgrade that has not given the disk to the new version. From
+// then on a container may be converting the data, so the settle loop ends it
+// once none runs.
+func (d *Databases) stop(ctx context.Context, tx pgx.Tx, q *Queries, c cluster) error {
+	if c.upgradeAt(upgradePrepare, upgradeBackUp) {
+		return d.endUpgrade(ctx, tx, q, c, upgradeEnd{version: *c.root.UpgradeFrom})
 	}
-	return d.storage.RequestBlockVolumeSnapshot(ctx, tx, storage.BlockVolumeSnapshotRequest{
-		Volume: *c.primary.BlockVolumeID, Kind: storage.BlockVolumeSnapshotFinal,
-	})
+	return d.stopNodes(ctx, tx, q, c)
+}
+
+// keepBackupFromBefore makes the upgrade's backup outlive a database deleted
+// before its new version is known to serve. The disk may be half converted,
+// or hold writes that backup does not, so the disk is backed up too.
+func (d *Databases) keepBackupFromBefore(ctx context.Context, tx pgx.Tx, c cluster) (*uuid.UUID, error) {
+	id := c.root.UpgradeBackupID
+	if id == nil || !c.upgradeAt(upgradeConvert, upgradeFailed) {
+		return nil, nil
+	}
+	kept, err := d.storage.MakeDatabaseBackupFinal(ctx, tx, *id)
+	if err != nil || !kept {
+		return nil, err
+	}
+	return id, nil
 }

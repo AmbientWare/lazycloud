@@ -163,3 +163,21 @@ def test_database_url_prints_only_the_url_of_a_public_database(
         assert result.exception.details.type == "not_public"
     else:
         assert result.stdout == "postgres://x\n"
+
+
+def test_showing_a_database_says_what_it_waits_for_and_why_its_upgrade_failed(
+    fake_api: FakeApi,
+) -> None:
+    shown = database_record(
+        "orders",
+        status=DatabaseStatus(phase=DatabasePhase.failed, message="its disk is gone"),
+        upgrade_failure="its data was not converted",
+    )
+    fake_api.route("GET", DATABASES)(lambda _: json_reply({"databases": [shown]}))
+    fake_api.route("GET", f"{DATABASES}/{shown['id']}")(lambda _: json_reply(shown))
+    fake_api.route("GET", CREDENTIALS)(lambda _: json_reply({"credentials": []}))
+
+    printed = invoke_cli("database", "show", "orders").stdout
+
+    assert "its disk is gone" in printed
+    assert "its data was not converted" in printed

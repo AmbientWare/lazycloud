@@ -6697,7 +6697,11 @@ components:
           description: Present when public with high availability; the internet read address.
           type: string
         upgrade_failure:
-          description: Why the last change of major_version did not happen. Gone once another starts.
+          description: >-
+            Why the last change of major_version has not succeeded, and what to
+            do. The database runs the version it had, or is stopped when
+            major_version is already the new one. Gone once the new version
+            serves or another change starts.
           type: string
         restored_from:
           description: The backup the database was created from.
@@ -6775,7 +6779,8 @@ components:
         major_version:
           description: >-
             A later version of the engine, set on its own. The database stops
-            for a backup and the conversion of its data, then starts.
+            for a backup and the conversion of its data, then starts, also when
+            it was stopped. A cache starts empty. Stopping it ends the change.
           type: integer
           format: int32
 

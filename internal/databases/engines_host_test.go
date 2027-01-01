@@ -62,7 +62,7 @@ type engineNode struct {
 
 func newEngineBox(t *testing.T, name apitypes.DatabaseEngine) *engineBox {
 	t.Helper()
-	e, err := engineOf(name)
+	e, err := pinnedImages().newest(name)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -22,9 +22,12 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        exists (select 1 from containers c
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
+       coalesce(serving.state = 'ready', false)::bool as ready,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
        (select r.memory_used_bytes from database_node_reports r where r.database_id = f.id) as memory_used_bytes,
+       -- A container is ready while it copies or converts, so execution
+       -- counts no failed start for one that ends after that.
        (f.start_failures >= $2::int or (
            select count(*) from containers c
            where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
@@ -51,7 +54,7 @@ join database_facts f on coalesce(f.replica_of, f.id) = root.id
 join databases n on n.id = f.id
 join workloads w on w.id = f.workload_id
 left join lateral (
-    select c.id, c.host_id, c.release_id, c.spot_host_id from containers c
+    select c.id, c.host_id, c.release_id, c.spot_host_id, c.state from containers c
     where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
     order by c.id desc limit 1
 ) serving on true
@@ -89,6 +92,7 @@ type ClusterNodesRow struct {
 	ReadsHere        bool
 	Running          bool
 	Serving          bool
+	Ready            bool
 	Current          bool
 	ServingReleaseID *uuid.UUID
 	MemoryUsedBytes  *int64
@@ -140,6 +144,7 @@ func (q *Queries) ClusterNodes(ctx context.Context, arg ClusterNodesParams) ([]C
 			&i.ReadsHere,
 			&i.Running,
 			&i.Serving,
+			&i.Ready,
 			&i.Current,
 			&i.ServingReleaseID,
 			&i.MemoryUsedBytes,
@@ -359,6 +364,21 @@ func (q *Queries) ExchangeWorkloads(ctx context.Context, arg ExchangeWorkloadsPa
 	return err
 }
 
+const failUpgrade = `-- name: FailUpgrade :exec
+update databases set upgrade_step = $1::text, upgrade_failure = $2::text where id = $3 and upgrade_to is not null
+`
+
+type FailUpgradeParams struct {
+	Step    string
+	Failure string
+	ID      uuid.UUID
+}
+
+func (q *Queries) FailUpgrade(ctx context.Context, arg FailUpgradeParams) error {
+	_, err := q.db.Exec(ctx, failUpgrade, arg.Step, arg.Failure, arg.ID)
+	return err
+}
+
 const forgetStreaming = `-- name: ForgetStreaming :exec
 update database_node_reports r set streamed_from = null
 from databases n
@@ -426,20 +446,6 @@ func (q *Queries) NodeReport(ctx context.Context, databaseID uuid.UUID) (NodeRep
 	return i, err
 }
 
-const noteUpgradeFailure = `-- name: NoteUpgradeFailure :exec
-update databases set upgrade_failure = $1::text where id = $2 and upgrade_to is not null
-`
-
-type NoteUpgradeFailureParams struct {
-	Failure string
-	ID      uuid.UUID
-}
-
-func (q *Queries) NoteUpgradeFailure(ctx context.Context, arg NoteUpgradeFailureParams) error {
-	_, err := q.db.Exec(ctx, noteUpgradeFailure, arg.Failure, arg.ID)
-	return err
-}
-
 const placeNode = `-- name: PlaceNode :exec
 update databases set place_region = $1::text, avoid_zone = $2::text
 where id = $3 and replica_of is not null
@@ -462,6 +468,20 @@ update databases set block_volume_id = null where id = $1 and deleted_at is not 
 
 func (q *Queries) ReleaseDeletedNodeVolume(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, releaseDeletedNodeVolume, id)
+	return err
+}
+
+const retryUpgrade = `-- name: RetryUpgrade :exec
+update databases set upgrade_step = $1::text, upgrade_step_at = now(), upgrade_failure = '' where id = $2 and upgrade_to is not null
+`
+
+type RetryUpgradeParams struct {
+	Step string
+	ID   uuid.UUID
+}
+
+func (q *Queries) RetryUpgrade(ctx context.Context, arg RetryUpgradeParams) error {
+	_, err := q.db.Exec(ctx, retryUpgrade, arg.Step, arg.ID)
 	return err
 }
 

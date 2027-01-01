@@ -53,6 +53,7 @@ func newFixture(t *testing.T, options ...option) *fixture {
 	store := storage.Config{}
 	store.BlockVolumes, f.ec2 = databasestest.BlockVolumes(t)
 	config := databases.DefaultConfig()
+	config.Images = databases.WithOlderImages()
 	tcp, err := edge.ParseTCPAddress("tls://tcp.lazycloud.test:1995")
 	if err != nil {
 		t.Fatal(err)

@@ -948,7 +948,7 @@ class Database(APIModel):
     upgrade_failure: Annotated[
         str | None,
         Field(
-            description="Why the last change of major_version did not happen. Gone once another starts."
+            description="Why the last change of major_version has not succeeded, and what to do. The database runs the version it had, or is stopped when major_version is already the new one. Gone once the new version serves or another change starts."
         ),
     ] = None
     restored_from: Annotated[
@@ -1015,7 +1015,7 @@ class UpdateDatabaseRequest(APIModel):
     major_version: Annotated[
         int | None,
         Field(
-            description="A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts."
+            description="A later version of the engine, set on its own. The database stops for a backup and the conversion of its data, then starts, also when it was stopped. A cache starts empty. Stopping it ends the change."
         ),
     ] = None
 

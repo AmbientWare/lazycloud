@@ -50,9 +50,12 @@ select f.id, f.name, f.workload_id, w.name as workload_name, f.block_volume_id, 
        exists (select 1 from containers c
                where c.workload_id = f.workload_id and c.state in ('starting', 'ready', 'draining'))::bool as running,
        (serving.id is not null)::bool as serving,
+       coalesce(serving.state = 'ready', false)::bool as ready,
        (serving.id is not null and serving.release_id = w.active_release_id)::bool as current,
        serving.release_id as serving_release_id,
        (select r.memory_used_bytes from database_node_reports r where r.database_id = f.id) as memory_used_bytes,
+       -- A container is ready while it copies or converts, so execution
+       -- counts no failed start for one that ends after that.
        (f.start_failures >= @start_failure_limit::int or (
            select count(*) from containers c
            where c.workload_id = f.workload_id and c.created_at >= root.upgrade_step_at
@@ -79,7 +82,7 @@ join database_facts f on coalesce(f.replica_of, f.id) = root.id
 join databases n on n.id = f.id
 join workloads w on w.id = f.workload_id
 left join lateral (
-    select c.id, c.host_id, c.release_id, c.spot_host_id from containers c
+    select c.id, c.host_id, c.release_id, c.spot_host_id, c.state from containers c
     where c.workload_id = f.workload_id and c.state in ('starting', 'ready')
     order by c.id desc limit 1
 ) serving on true
@@ -148,8 +151,11 @@ join databases p on p.id = root.primary_id
 left join block_volumes v on v.id = p.block_volume_id
 where root.id = @id and root.upgrade_to is not null and coalesce(d.replica_of, d.id) = root.id and d.deleted_at is null;
 
--- name: NoteUpgradeFailure :exec
-update databases set upgrade_failure = @failure::text where id = @id and upgrade_to is not null;
+-- name: FailUpgrade :exec
+update databases set upgrade_step = @step::text, upgrade_failure = @failure::text where id = @id and upgrade_to is not null;
+
+-- name: RetryUpgrade :exec
+update databases set upgrade_step = @step::text, upgrade_step_at = now(), upgrade_failure = '' where id = @id and upgrade_to is not null;
 
 -- name: EndUpgrade :exec
 update databases d

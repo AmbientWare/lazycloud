@@ -150,7 +150,7 @@ func (n ClusterNodesRow) standing() bool {
 }
 
 func (n ClusterNodesRow) leading() bool {
-	return n.Serving && Role(n.ReportedRole) == RolePrimary
+	return n.Ready && Role(n.ReportedRole) == RolePrimary
 }
 
 func (n ClusterNodesRow) streaming() bool { return n.standing() && n.PeerConnected }
@@ -234,7 +234,7 @@ func (c cluster) resizeNext() (next *ClusterNodesRow, done bool) {
 
 func (c cluster) due() bool {
 	if c.upgrading() {
-		return true
+		return !c.failed() || c.primary.active()
 	}
 	if c.root.ResizeTo != nil {
 		if next, done := c.resizeNext(); next != nil || done {
@@ -464,7 +464,7 @@ func (d *Databases) resize(ctx context.Context, tx pgx.Tx, q *Queries, c cluster
 }
 
 func (d *Databases) deployNode(ctx context.Context, tx pgx.Tx, c cluster, n ClusterNodesRow, size billing.DatabaseSize) error {
-	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
+	e, err := d.runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {
 		return err
 	}
@@ -565,7 +565,7 @@ func (d *Databases) replaceStandby(ctx context.Context, tx pgx.Tx, q *Queries, c
 	if !c.misplaced() {
 		return false, nil
 	}
-	e, err := runnableEngine(c.root.Engine, c.root.MajorVersion)
+	e, err := d.runnableEngine(c.root.Engine, c.root.MajorVersion)
 	if err != nil {
 		return false, err
 	}

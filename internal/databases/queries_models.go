@@ -59,4 +59,5 @@ type DatabaseFact struct {
 	Region               *string
 	Zone                 *string
 	UpgradeTo            *int32
+	UpgradeStep          *string
 }

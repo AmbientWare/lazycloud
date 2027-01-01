@@ -323,7 +323,7 @@ export function UpgradeDatabaseDialog({ version, ...props }: DialogProps & { ver
       title={`Upgrade ${database.name} to ${target}?`}
       description={
         database.disk
-          ? `The database stops, a backup is taken and its data is converted, so connections fail until it is ready again. Its addresses and passwords stay the same. If the data cannot be converted, it goes back to ${engineLabel(database)}. Once it runs ${target} it cannot go back.`
+          ? `The database stops, a backup is taken and its data is converted, then it starts, so connections fail until it is ready again. Its addresses and passwords stay the same. If the data cannot be converted, it goes back to ${engineLabel(database)}. Once it runs ${target} it cannot go back.`
           : `The cache restarts on ${target} and its data is lost. Its addresses and passwords stay the same.`
       }
       confirmLabel="Upgrade"

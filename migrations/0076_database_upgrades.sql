@@ -1,16 +1,19 @@
+alter table databases
+    add column upgrade_from integer,
+    add column upgrade_to integer,
+    add column upgrade_step text check (upgrade_step in ('prepare', 'back_up', 'convert', 'failed')),
+    add column upgrade_step_at timestamptz,
+    add column upgrade_volume_epoch bigint,
+    add column upgrade_backup_id uuid,
+    add column upgrade_failure text not null default '',
+    add constraint databases_upgrade_check check (num_nulls(upgrade_from, upgrade_to, upgrade_step, upgrade_step_at) in (0, 4) and upgrade_to > upgrade_from);
+
 alter table block_volume_snapshots
     drop constraint block_volume_snapshots_kind_check,
     add constraint block_volume_snapshots_kind_check check (kind in ('scheduled', 'manual', 'upgrade', 'final'));
 
 alter table databases
-    add column upgrade_from integer,
-    add column upgrade_to integer,
-    add column upgrade_step text check (upgrade_step in ('prepare', 'back_up', 'convert')),
-    add column upgrade_step_at timestamptz,
-    add column upgrade_volume_epoch bigint,
-    add column upgrade_backup_id uuid references block_volume_snapshots (id) on delete set null,
-    add column upgrade_failure text not null default '',
-    add constraint databases_upgrade_check check (num_nulls(upgrade_from, upgrade_to, upgrade_step, upgrade_step_at) in (0, 4) and upgrade_to > upgrade_from);
+    add constraint databases_upgrade_backup_id_fkey foreign key (upgrade_backup_id) references block_volume_snapshots (id) on delete set null;
 
 create index databases_upgrade_backup on databases (upgrade_backup_id) where upgrade_backup_id is not null;
 
@@ -34,9 +37,9 @@ select d.id, d.workspace_id, d.name, d.workload_id, d.block_volume_id, d.engine,
        d.replica_of, d.high_availability, d.primary_id, d.sync_state, d.cluster_epoch,
        coalesce(v.region, launched.region) as region,
        coalesce(v.zone, launched.availability_zone) as zone,
-       moving.upgrade_to
+       root.upgrade_to, root.upgrade_step
 from databases d
-left join databases moving on moving.id = coalesce(d.replica_of, d.id) and moving.upgrade_failure = ''
+join databases root on root.id = coalesce(d.replica_of, d.id)
 join workloads w on w.id = d.workload_id
 left join releases r on r.id = w.active_release_id
 left join block_volumes v on v.id = d.block_volume_id

@@ -207,7 +207,8 @@ func (d database[E]) Info(ctx context.Context) (DatabaseInfo, error) {
 }
 
 // Wait returns the database once it serves. The error is a
-// DatabaseNotReadyError when it fails or stops instead.
+// DatabaseNotReadyError when it fails or stops instead. After an upgrade that
+// went back it serves the version it had and UpgradeFailure is set.
 func (d database[E]) Wait(ctx context.Context) (DatabaseInfo, error) {
 	c, found, err := d.use().locate(ctx)
 	if err != nil && ctx.Err() != nil {
@@ -267,9 +268,11 @@ type DatabaseChange struct {
 	HighAvailability *bool
 	Public           *bool
 	// MajorVersion upgrades the engine, on its own. The database stops, a
-	// backup is taken and its data is converted; the addresses and passwords
-	// stay. When that fails it runs the version it had, and
-	// DatabaseInfo.UpgradeFailure says why.
+	// backup is taken and its data is converted, then it starts; a cache
+	// starts empty. The addresses and passwords stay. After a failure
+	// DatabaseInfo.UpgradeFailure says why and what to do, and the database
+	// serves the version it had or, when the new version does not start, is
+	// stopped.
 	MajorVersion *int
 }
 

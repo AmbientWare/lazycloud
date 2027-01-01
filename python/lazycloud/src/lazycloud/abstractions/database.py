@@ -247,7 +247,8 @@ class _ManagedDatabase:
         """Wait until the database serves and return it.
 
         Raises `DatabaseNotReadyError` when it fails or stops instead, and
-        `TimeoutError` when `timeout` seconds pass first.
+        `TimeoutError` when `timeout` seconds pass first. After an upgrade that
+        went back it serves the version it had and `upgrade_failure` is set.
         """
         from lazycloud.terminal import Terminal
 
@@ -281,9 +282,10 @@ class _ManagedDatabase:
         grow by itself as it fills, never past that size, and ``""`` stops that.
 
         `major_version` upgrades the engine, on its own. The database stops, a
-        backup is taken and its data is converted; the addresses and passwords
-        stay. When that fails it runs the version it had, and
-        `info().upgrade_failure` says why.
+        backup is taken and its data is converted, then it starts; a cache starts
+        empty. The addresses and passwords stay. After a failure
+        `info().upgrade_failure` says why and what to do, and the database serves
+        the version it had or, when the new version does not start, is stopped.
         """
         request = database_update_request(
             size=size,

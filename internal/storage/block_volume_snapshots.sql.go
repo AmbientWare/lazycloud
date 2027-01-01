@@ -80,19 +80,26 @@ func (q *Queries) ActiveBlockVolumeSnapshots(ctx context.Context, arg ActiveBloc
 }
 
 const blockVolumeSnapshotProgress = `-- name: BlockVolumeSnapshotProgress :one
-select (ec2_snapshot_id is not null)::bool as taken, (state in ('failed', 'deleting'))::bool as failed
-from block_volume_snapshots where id = $1
+select (ec2_snapshot_id is not null)::bool as taken, state,
+       (taken_at < now() - make_interval(secs => $1::float8))::bool as overdue
+from block_volume_snapshots where id = $2
 `
 
-type BlockVolumeSnapshotProgressRow struct {
-	Taken  bool
-	Failed bool
+type BlockVolumeSnapshotProgressParams struct {
+	LimitSeconds float64
+	ID           uuid.UUID
 }
 
-func (q *Queries) BlockVolumeSnapshotProgress(ctx context.Context, id uuid.UUID) (BlockVolumeSnapshotProgressRow, error) {
-	row := q.db.QueryRow(ctx, blockVolumeSnapshotProgress, id)
+type BlockVolumeSnapshotProgressRow struct {
+	Taken   bool
+	State   string
+	Overdue bool
+}
+
+func (q *Queries) BlockVolumeSnapshotProgress(ctx context.Context, arg BlockVolumeSnapshotProgressParams) (BlockVolumeSnapshotProgressRow, error) {
+	row := q.db.QueryRow(ctx, blockVolumeSnapshotProgress, arg.LimitSeconds, arg.ID)
 	var i BlockVolumeSnapshotProgressRow
-	err := row.Scan(&i.Taken, &i.Failed)
+	err := row.Scan(&i.Taken, &i.State, &i.Overdue)
 	return i, err
 }
 
@@ -108,16 +115,10 @@ func (q *Queries) DeleteBlockVolumeSnapshotRow(ctx context.Context, id uuid.UUID
 const dropUntakenBlockVolumeSnapshot = `-- name: DropUntakenBlockVolumeSnapshot :execrows
 update block_volume_snapshots set state = 'deleting', expires_at = now()
 where id = $1 and state = 'creating' and ec2_snapshot_id is null
-  and taken_at < now() - make_interval(secs => $2::float8)
 `
 
-type DropUntakenBlockVolumeSnapshotParams struct {
-	ID           uuid.UUID
-	LimitSeconds float64
-}
-
-func (q *Queries) DropUntakenBlockVolumeSnapshot(ctx context.Context, arg DropUntakenBlockVolumeSnapshotParams) (int64, error) {
-	result, err := q.db.Exec(ctx, dropUntakenBlockVolumeSnapshot, arg.ID, arg.LimitSeconds)
+func (q *Queries) DropUntakenBlockVolumeSnapshot(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, dropUntakenBlockVolumeSnapshot, id)
 	if err != nil {
 		return 0, err
 	}
@@ -489,10 +490,8 @@ func (q *Queries) RecordBlockVolumeSnapshotID(ctx context.Context, arg RecordBlo
 }
 
 const retryBlockVolumeSnapshot = `-- name: RetryBlockVolumeSnapshot :exec
-update block_volume_snapshots s
-set state = 'creating', ec2_snapshot_id = null, blocked_at = null, taken_at = now(),
-    major_version = (select d.major_version from databases d where d.id = s.database_id)
-where s.id = $1 and s.state = 'failed'
+update block_volume_snapshots set state = 'creating', ec2_snapshot_id = null, blocked_at = null, taken_at = now()
+where id = $1 and state = 'failed'
 `
 
 func (q *Queries) RetryBlockVolumeSnapshot(ctx context.Context, id uuid.UUID) error {
